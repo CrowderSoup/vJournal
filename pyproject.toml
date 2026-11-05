@@ -1,0 +1,23 @@
+[project]
+name = "vjournal"
+version = "0.1.0"
+requires-python = ">=3.13"
+dependencies = [
+    "django>=6.0",
+    "django-environ>=0.11",
+    "psycopg[binary]>=3.2",
+    "boto3>=1.36",
+    "gunicorn>=23.0",
+    "whitenoise>=6.8",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-django>=4.9",
+]
+
+[tool.pytest.ini_options]
+DJANGO_SETTINGS_MODULE = "config.test_settings"
+python_files = ["test_*.py"]
+pythonpath = ["."]
