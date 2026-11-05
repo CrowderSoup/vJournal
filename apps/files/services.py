@@ -98,6 +98,29 @@ def get_list(user, file_id) -> ListState:
     return ListState(file=file, doc=_load(file))
 
 
+def delete_list(user, file_id) -> dict:
+    """Remove a list from the index. Only the owner can.
+
+    Shares go with it, so anyone it was shared with loses access. The
+    revision objects stay in the store: this drops the database rows, not
+    the history written for each revision.
+    """
+    with transaction.atomic():
+        file = _get_list_file(file_id, lock=True)
+        if not can_read(user, file):
+            raise File.DoesNotExist
+        if file.owner_id != user.pk:
+            raise PermissionDenied("only the owner can delete a list")
+        result = {"id": str(file.id), "path": file.path, "revision": file.revision}
+        file_id = file.id
+        revision = file.revision
+        file.delete()
+        # Open pages re-check access and end. robust: a failed announcement
+        # is logged and never fails the delete.
+        transaction.on_commit(lambda: events.publish(file_id, revision), robust=True)
+    return result
+
+
 def edit_list(user, file_id, ops: list[dict], *, base_revision: int | None = None) -> EditResult:
     """Apply a batch of item edits atomically: all of them or none."""
     if not isinstance(ops, list) or not ops:

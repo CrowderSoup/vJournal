@@ -27,6 +27,12 @@
         </form>
       </details>
       {% if is_owner %}<a class="panel" href="{% url 'share' 'list' state.file.id %}">Share…</a>{% endif %}
+      {% if is_owner %}
+        <form method="post" action="{% url 'delete-list' state.file.id %}">
+          {% csrf_token %}
+          <button class="danger" type="submit">Delete list</button>
+        </form>
+      {% endif %}
     </div>
 
     <div class="add-bar">

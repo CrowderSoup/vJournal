@@ -8,7 +8,7 @@ from .conftest import McpClient, McpError, get, oauth_token
 
 TOOLS = {
     "list_files", "get_list", "create_list", "add_items", "check_item", "uncheck_item", "update_item",
-    "remove_item", "clear_checked", "share", "unshare", "list_shared", "create_shared_folder",
+    "remove_item", "clear_checked", "delete_list", "share", "unshare", "list_shared", "create_shared_folder",
 }
 
 
@@ -91,6 +91,7 @@ def test_all_the_tools_are_there(aaron, connect):
     by_name = {t["name"]: t for t in tools}
     assert by_name["get_list"]["annotations"]["readOnlyHint"] is True
     assert by_name["clear_checked"]["annotations"]["destructiveHint"] is True
+    assert by_name["delete_list"]["annotations"]["destructiveHint"] is True
     assert "user" not in by_name["add_items"]["inputSchema"]["properties"]
 
 
@@ -210,6 +211,25 @@ def test_a_create_shared_folder_that_fails_creates_nothing(aaron, connect):
     with pytest.raises(McpError, match="sign in once"):
         mine.call("create_shared_folder", name="Household", usernames=["nobody"])
     assert mine.call("create_shared_folder", name="Household")["path"] == "Household"
+
+
+def test_delete_list_removes_it_for_everyone_it_was_shared_with(aaron, avery, connect):
+    mine, theirs = connect(aaron), connect(avery)
+    made = mine.call("create_list", title="Groceries", items=["Milk"])
+    mine.call("share", path="Groceries", username="avery", role="edit")
+    assert theirs.call("get_list", list="Shared/aaron/Groceries")["id"] == made["id"]
+
+    with pytest.raises(McpError, match="only the owner"):
+        theirs.call("delete_list", list="Shared/aaron/Groceries")
+    assert mine.call("get_list", list="Groceries")["revision"] == made["revision"]
+
+    deleted = mine.call("delete_list", list="Groceries")
+    assert deleted["id"] == made["id"] and deleted["path"] == "Groceries.list"
+    assert mine.call("list_files")["files"] == []
+    with pytest.raises(McpError, match="Nothing there"):
+        mine.call("get_list", list="Groceries")
+    with pytest.raises(McpError, match="Nothing there"):
+        theirs.call("get_list", list="Shared/aaron/Groceries")
 
 
 def test_someone_elses_private_list_is_invisible(aaron, avery, connect):

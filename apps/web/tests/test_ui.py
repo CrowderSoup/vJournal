@@ -150,10 +150,36 @@ def test_read_only_viewers_see_no_controls_and_cant_post(client, aaron, avery, g
     assert resp.status_code == 400
 
 
+def test_delete_asks_before_it_removes_the_list(me, groceries):
+    page = me.get(f"/l/{groceries.file.id}/").content.decode()
+    assert "Delete list" in page and "Delete this list" not in page
+
+    asked = me.post(f"/l/{groceries.file.id}/delete")
+    assert asked.status_code == 200
+    assert "Delete Groceries?" in asked.content.decode() and "Delete this list" in asked.content.decode()
+    assert File.objects.filter(pk=groceries.file.id).exists()
+
+    gone = me.post(f"/l/{groceries.file.id}/delete", {"confirm": "yes"}, follow=True)
+    assert "List deleted." in gone.content.decode()
+    assert not File.objects.filter(pk=groceries.file.id).exists()
+    assert me.get(f"/l/{groceries.file.id}/").status_code == 404
+
+
+def test_an_editor_sees_no_delete_and_cant_delete(client, aaron, avery, groceries):
+    sharing.share(aaron, groceries.file, "avery", "edit")
+    client.force_login(avery)
+    page = client.get(f"/l/{groceries.file.id}/").content.decode()
+    assert "Delete list" not in page and "Add an item" in page
+    resp = client.post(f"/l/{groceries.file.id}/delete", {"confirm": "yes"}, follow=True)
+    assert "only the owner" in resp.content.decode()
+    assert File.objects.filter(pk=groceries.file.id).exists()
+
+
 def test_strangers_get_404s(client, avery, groceries):
     client.force_login(avery)
     assert client.get(f"/l/{groceries.file.id}/").status_code == 404
     assert client.post(op_url(groceries), {"op": "clear_checked"}).status_code == 404
+    assert client.post(f"/l/{groceries.file.id}/delete", {"confirm": "yes"}).status_code == 404
     assert client.get(f"/l/{groceries.file.id}/items").status_code == 404
 
 
