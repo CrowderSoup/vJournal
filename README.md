@@ -12,6 +12,9 @@ MCP first, UI second. The spec lives in the vault (`Projects/vJournal spec`).
   writes files: row lock, base-revision check, new object per revision.
 - `apps/files/storage.py`: where file contents live (a local directory, or
   the private Spaces bucket in production).
+- `apps/files/permissions.py` and `apps/files/sharing.py`: who can read and
+  edit what. Share a file, or a folder and everything in it, by username.
+  Things shared with you show up as `Shared/<owner>/<path>`.
 - `apps/files/models.py`: the index over the files (paths, owners,
   revisions). Postgres never holds file contents.
 

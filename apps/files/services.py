@@ -25,7 +25,7 @@ from django.db import transaction
 
 from . import listfmt
 from .models import File, Folder, Revision, validate_name
-from .permissions import can_edit, can_read
+from .permissions import can_add_to_folder, can_edit, can_read
 from .storage import get_store, revision_key
 
 LIST_SUFFIX = ".list"
@@ -71,8 +71,12 @@ def default_list_name(title: str) -> str:
 
 
 def create_list(user, title: str, *, folder: Folder | None = None, name: str | None = None) -> ListState:
-    if folder is not None and folder.owner_id != user.pk:
-        raise PermissionDenied("you can only create files in your own folders")
+    """Create a list. In a folder shared with you for editing, the new list
+    belongs to the folder's owner, like everything else in it; you show up as
+    the author of its first revision."""
+    if folder is not None and not can_add_to_folder(user, folder):
+        raise PermissionDenied("you can't add files to that folder")
+    owner = folder.owner if folder is not None else user
     doc = listfmt.new_list(title)
     name = name or default_list_name(doc.title)
     if not name.endswith(LIST_SUFFIX):
@@ -81,7 +85,7 @@ def create_list(user, title: str, *, folder: Folder | None = None, name: str | N
     data = listfmt.serialize(doc).encode()
 
     with transaction.atomic():
-        file = File.objects.create(owner=user, folder=folder, name=name, kind=File.Kind.LIST, revision=1)
+        file = File.objects.create(owner=owner, folder=folder, name=name, kind=File.Kind.LIST, revision=1)
         get_store().put(revision_key(file.id, 1), data)
         Revision.objects.create(file=file, number=1, author=user, ops=[{"op": "create"}], size=len(data))
     return ListState(file=file, doc=doc)

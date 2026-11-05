@@ -103,3 +103,36 @@ class Revision(models.Model):
     @property
     def storage_key(self) -> str:
         return revision_key(self.file_id, self.number)
+
+
+class Share(models.Model):
+    """Access for one person to one file, or to a folder and everything in it.
+
+    Only the owner shares. A share grants access, never ownership: removing
+    it removes the access and nothing else.
+    """
+
+    class Role(models.TextChoices):
+        READ = "read"
+        EDIT = "edit"
+
+    file = models.ForeignKey(File, null=True, blank=True, on_delete=models.CASCADE, related_name="shares")
+    folder = models.ForeignKey(Folder, null=True, blank=True, on_delete=models.CASCADE, related_name="shares")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="shares")
+    role = models.CharField(max_length=8, choices=Role.choices)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=(Q(file__isnull=False) & Q(folder__isnull=True))
+                | (Q(file__isnull=True) & Q(folder__isnull=False)),
+                name="share_file_xor_folder",
+            ),
+            models.UniqueConstraint(fields=["file", "user"], name="share_unique_file_user"),
+            models.UniqueConstraint(fields=["folder", "user"], name="share_unique_folder_user"),
+        ]
+
+    @property
+    def target(self):
+        return self.file if self.file_id else self.folder
