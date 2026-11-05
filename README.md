@@ -64,6 +64,14 @@ One ASGI app serves the site and `/mcp` (`config/asgi.py`):
 uv run uvicorn config.asgi:application
 ```
 
+## Deploying
+
+`kamal deploy` (config `config/deploy.yml`, secrets in the gitignored
+`.kamal/secrets`, see `.kamal/secrets.example`). The image builds on the
+droplet. Infrastructure and first-deploy steps live in the crowder-cloud
+repo (`docs/vjournal.md`). `python manage.py export_files --output -` writes
+every file's current revision as a tar.gz; the droplet runs it nightly.
+
 ## Development
 
 ```sh

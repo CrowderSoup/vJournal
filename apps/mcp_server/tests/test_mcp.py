@@ -254,3 +254,9 @@ def test_consent_needs_a_signed_in_person(transactional_db):
 
     resp = Client().get("/o/authorize/", {"response_type": "code", "client_id": "x"})
     assert resp.status_code == 302 and resp["Location"].startswith("/login/?next=")
+
+
+def test_healthz_answers_whatever_the_host(transactional_db):
+    """kamal-proxy's probe may not send an allowed Host; it still gets a 200."""
+    resp = get("/healthz")
+    assert (resp.status_code, resp.text) == (200, "ok")

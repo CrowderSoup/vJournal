@@ -13,6 +13,10 @@ environ.Env.read_env(BASE_DIR / ".env")
 
 SECRET_KEY = env("SECRET_KEY", default="django-insecure-change-me-in-production")
 DEBUG = env("DEBUG")
+# Production sets REQUIRE_SECRET_KEY (config/deploy.yml). The build doesn't,
+# so collectstatic runs without one.
+if env.bool("REQUIRE_SECRET_KEY", default=False) and (not SECRET_KEY or SECRET_KEY.startswith("django-insecure")):
+    raise RuntimeError("SECRET_KEY must be set")
 ALLOWED_HOSTS = env("ALLOWED_HOSTS")
 CSRF_TRUSTED_ORIGINS = env("CSRF_TRUSTED_ORIGINS")
 
