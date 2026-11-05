@@ -178,5 +178,5 @@ def test_home_page_shows_shared_lists(client, aaron, avery, household):
     services.create_list(aaron, "Groceries", folder=household)
     client.force_login(avery)
     page = client.get("/").content.decode()
-    assert "Shared/aaron/Household/Groceries.list" in page
-    assert "read-only" in page
+    assert "Shared with you" in page and ">Groceries<" in page
+    assert "aaron · Household · read-only" in page

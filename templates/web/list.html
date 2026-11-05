@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% load static %}
+{% block title %}{{ state.doc.title }} · vJournal{% endblock %}
+{% block head %}<script src="{% static 'web/app.js' %}" defer></script>{% endblock %}
+{% block content %}
+  <header>
+    <a href="{% url 'home' %}">‹ Lists</a>
+    <span class="live" data-live hidden></span>
+  </header>
+  <h1 data-title>{{ state.doc.title }}</h1>
+  <p class="muted">{{ path|cut:".list" }}{% if not can_edit %} · read-only{% endif %}</p>
+
+  <div id="items" data-list="{{ state.file.id }}" data-revision="{{ state.revision }}"
+       data-items-url="{% url 'list-items' state.file.id %}">
+    {% include "web/_items.html" %}
+  </div>
+
+  {% if can_edit %}
+    <div class="toolbar">
+      <details class="panel">
+        <summary>Rename list</summary>
+        <form method="post" action="{% url 'list-op' state.file.id %}">
+          {% csrf_token %}<input type="hidden" name="op" value="set_title">
+          <input type="text" name="title" value="{{ state.doc.title }}" required maxlength="200">
+          <button type="submit">Save</button>
+        </form>
+      </details>
+      {% if is_owner %}<a class="panel" href="{% url 'share' 'list' state.file.id %}">Share…</a>{% endif %}
+    </div>
+
+    <div class="add-bar">
+      <form method="post" action="{% url 'list-op' state.file.id %}" data-op data-add>
+        {% csrf_token %}<input type="hidden" name="op" value="add">
+        <input type="text" name="text" placeholder="Add an item" required maxlength="500" autocomplete="off" enterkeyhint="done" aria-label="New item">
+        {% if sections %}
+          <select name="section" aria-label="Section">
+            <option value="">No section</option>
+            {% for name in sections %}<option>{{ name }}</option>{% endfor %}
+          </select>
+        {% endif %}
+        <button type="submit" aria-label="Add">Add</button>
+      </form>
+    </div>
+  {% endif %}
+{% endblock %}

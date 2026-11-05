@@ -1,25 +1,16 @@
-<!doctype html>
+{% load static %}<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#2f6f4f">
   <title>{% block title %}vJournal{% endblock %}</title>
-  <style>
-    :root { color-scheme: light dark; --fg: #1d1d1f; --bg: #fafaf7; --muted: #6b6b6b; --accent: #2f6f4f; --line: #e3e2dc; }
-    @media (prefers-color-scheme: dark) { :root { --fg: #ececea; --bg: #161615; --muted: #9a9a96; --accent: #7fc19c; --line: #2c2c2a; } }
-    body { margin: 0; font: 16px/1.5 system-ui, sans-serif; color: var(--fg); background: var(--bg); }
-    main { max-width: 40rem; margin: 0 auto; padding: 1.5rem 1rem; }
-    header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
-    h1 { font-size: 1.4rem; margin: 0; }
-    button { font: inherit; padding: .6rem 1rem; border-radius: .5rem; border: 1px solid var(--accent); background: var(--accent); color: var(--bg); cursor: pointer; }
-    button.quiet { background: none; color: var(--muted); border-color: var(--line); padding: .3rem .7rem; }
-    ul.files { list-style: none; padding: 0; } ul.files li { padding: .6rem 0; border-bottom: 1px solid var(--line); }
-    .muted { color: var(--muted); } .error { color: #b3261e; }
-  </style>
+  <link rel="stylesheet" href="{% static 'web/app.css' %}">
+  {% block head %}{% endblock %}
 </head>
 <body>
   <main>
-    {% if messages %}{% for message in messages %}<p class="{{ message.tags }}">{{ message }}</p>{% endfor %}{% endif %}
+    {% if messages %}<div class="messages">{% for message in messages %}<p class="{{ message.tags }}">{{ message }}</p>{% endfor %}</div>{% endif %}
     {% block content %}{% endblock %}
   </main>
 </body>

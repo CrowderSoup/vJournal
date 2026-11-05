@@ -1,0 +1,192 @@
+import pytest
+
+from apps.files import services, sharing
+from apps.files.models import File, Folder
+from apps.users.models import User
+
+FETCH = {"HTTP_X_REQUESTED_WITH": "fetch"}
+
+
+@pytest.fixture
+def aaron(db):
+    return User.objects.create_user("aaron", first_name="Aaron")
+
+
+@pytest.fixture
+def avery(db):
+    return User.objects.create_user("avery")
+
+
+@pytest.fixture
+def me(client, aaron):
+    client.force_login(aaron)
+    return client
+
+
+@pytest.fixture
+def groceries(aaron):
+    state = services.create_list(aaron, "Groceries")
+    return services.edit_list(
+        aaron, state.file.id, [{"op": "add", "text": "Bananas", "section": "Produce"}, {"op": "add", "text": "Milk"}]
+    )
+
+
+def item(state, text):
+    return next(i for i in state.doc.items if i.text == text)
+
+
+def op_url(state):
+    return f"/l/{state.file.id}/op"
+
+
+# --- home ------------------------------------------------------------------
+
+
+def test_home_lists_yours_and_shared(me, aaron, avery):
+    services.create_list(aaron, "Groceries")
+    theirs = services.create_list(avery, "Art supplies")
+    sharing.share(avery, theirs.file, "aaron", "read")
+    page = me.get("/").content.decode()
+    assert "Groceries" in page and "Art supplies" in page
+    assert "avery" in page and "read-only" in page
+
+
+def test_create_a_list_and_land_on_it(me, aaron):
+    resp = me.post("/lists/new", {"title": "Packing"})
+    file = File.objects.get(owner=aaron)
+    assert resp.status_code == 302 and resp["Location"] == f"/l/{file.id}/"
+    assert "Packing" in me.get(resp["Location"]).content.decode()
+
+
+def test_create_a_list_in_a_folder_shared_with_you(client, aaron, avery):
+    home = sharing.create_folder(aaron, "Household")
+    sharing.share(aaron, home, "avery", "edit")
+    client.force_login(avery)
+    assert "Shared/aaron/Household" in client.get("/").content.decode()  # offered in the folder picker
+    client.post("/lists/new", {"title": "Costco", "folder": str(home.id)})
+    assert File.objects.get(name="Costco.list").owner == aaron
+
+
+def test_duplicate_names_get_a_message_not_a_500(me, aaron):
+    me.post("/lists/new", {"title": "Groceries"})
+    resp = me.post("/lists/new", {"title": "Groceries"}, follow=True)
+    assert "already a list with that name" in resp.content.decode()
+    assert File.objects.filter(owner=aaron).count() == 1
+
+
+def test_create_folder(me, aaron):
+    me.post("/folders/new", {"name": "Household"})
+    assert Folder.objects.get(owner=aaron).name == "Household"
+    resp = me.post("/folders/new", {"name": "Household"}, follow=True)
+    assert "already a folder" in resp.content.decode()
+
+
+# --- the list page --------------------------------------------------------------
+
+
+def test_list_page_shows_items_by_section(me, groceries):
+    page = me.get(f"/l/{groceries.file.id}/").content.decode()
+    assert page.index("Milk") < page.index("Produce") < page.index("Bananas")
+    assert 'name="text" placeholder="Add an item"' in page
+
+
+def test_tapping_without_javascript_redirects_back(me, groceries):
+    milk = item(groceries, "Milk")
+    resp = me.post(op_url(groceries), {"op": "toggle", "id": milk.id, "checked": "0"})
+    assert resp.status_code == 302 and resp["Location"] == f"/l/{groceries.file.id}/"
+    assert item(services.get_list(groceries.file.owner, groceries.file.id), "Milk").checked
+
+
+def test_tapping_in_the_background_returns_the_new_items(me, groceries):
+    milk = item(groceries, "Milk")
+    resp = me.post(op_url(groceries), {"op": "toggle", "id": milk.id, "checked": "0"}, **FETCH)
+    data = resp.json()
+    assert data["revision"] == 3 and data["sections"] == ["Produce"]
+    assert 'class="item checked" data-id="%s"' % milk.id in data["html"]
+
+
+def test_a_stale_double_tap_doesnt_flip_it_back(me, groceries):
+    milk = item(groceries, "Milk")
+    for _ in range(2):  # both taps were made on a page showing it unchecked
+        me.post(op_url(groceries), {"op": "toggle", "id": milk.id, "checked": "0"}, **FETCH)
+    assert item(services.get_list(groceries.file.owner, groceries.file.id), "Milk").checked
+
+
+def test_add_rename_move_remove_and_clear(me, groceries):
+    url = op_url(groceries)
+    me.post(url, {"op": "add", "text": "Cheese", "new_section": "Dairy"}, **FETCH)
+    state = services.get_list(groceries.file.owner, groceries.file.id)
+    cheese = item(state, "Cheese")
+    assert cheese.section == "Dairy"
+    me.post(url, {"op": "rename", "id": cheese.id, "text": "Cheddar"}, **FETCH)
+    me.post(url, {"op": "move", "id": cheese.id, "section": "Produce", "new_section": ""}, **FETCH)
+    me.post(url, {"op": "toggle", "id": cheese.id, "checked": "0"}, **FETCH)
+    data = me.post(url, {"op": "clear_checked"}, **FETCH).json()
+    assert "Cheddar" not in data["html"]
+    me.post(url, {"op": "remove", "id": item(groceries, "Milk").id}, **FETCH)
+    me.post(url, {"op": "set_title", "title": "Store run"}, **FETCH)
+    final = services.get_list(groceries.file.owner, groceries.file.id)
+    assert final.doc.title == "Store run" and [i.text for i in final.doc.items] == ["Bananas"]
+
+
+def test_bad_edits_come_back_as_messages(me, groceries):
+    resp = me.post(op_url(groceries), {"op": "add", "text": "  "}, **FETCH)
+    assert resp.status_code == 400 and "empty" in resp.json()["error"]
+    resp = me.post(op_url(groceries), {"op": "add", "text": "  "}, follow=True)
+    assert "empty" in resp.content.decode()
+
+
+def test_items_endpoint_for_refreshing(me, groceries):
+    data = me.get(f"/l/{groceries.file.id}/items").json()
+    assert data["revision"] == 2 and "Bananas" in data["html"]
+
+
+def test_read_only_viewers_see_no_controls_and_cant_post(client, aaron, avery, groceries):
+    sharing.share(aaron, groceries.file, "avery", "read")
+    client.force_login(avery)
+    page = client.get(f"/l/{groceries.file.id}/").content.decode()
+    assert "read-only" in page and "Add an item" not in page and 'name="op"' not in page
+    resp = client.post(op_url(groceries), {"op": "add", "text": "Sneaky"}, **FETCH)
+    assert resp.status_code == 400
+
+
+def test_strangers_get_404s(client, avery, groceries):
+    client.force_login(avery)
+    assert client.get(f"/l/{groceries.file.id}/").status_code == 404
+    assert client.post(op_url(groceries), {"op": "clear_checked"}).status_code == 404
+    assert client.get(f"/l/{groceries.file.id}/items").status_code == 404
+
+
+def test_signed_out_people_are_sent_to_sign_in(client, groceries):
+    resp = client.get(f"/l/{groceries.file.id}/")
+    assert resp.status_code == 302 and resp["Location"].startswith("/login/")
+
+
+# --- sharing --------------------------------------------------------------------
+
+
+def test_share_page_adds_and_removes_people(me, avery, groceries):
+    url = f"/share/list/{groceries.file.id}/"
+    page = me.post(url, {"username": "Avery", "role": "read"}, follow=True).content.decode()
+    assert "Shared with avery (read)" in page
+    assert "Remove" in page
+    page = me.post(url, {"action": "remove", "username": "avery"}, follow=True).content.decode()
+    assert "avery no longer has access" in page and "Only you can see this" in page
+
+
+def test_share_page_explains_unknown_people(me, groceries):
+    page = me.post(f"/share/list/{groceries.file.id}/", {"username": "nobody"}, follow=True).content.decode()
+    assert "sign in once" in page
+
+
+def test_folder_share_page(me, aaron, avery):
+    home = sharing.create_folder(aaron, "Household")
+    me.post(f"/share/folder/{home.id}/", {"username": "avery", "role": "edit"})
+    assert sharing.shares_of(aaron, home)[0].user == avery
+
+
+def test_only_the_owner_gets_a_share_page(client, aaron, avery, groceries):
+    sharing.share(aaron, groceries.file, "avery", "edit")
+    client.force_login(avery)
+    assert client.get(f"/share/list/{groceries.file.id}/").status_code == 404
+    assert "Share…" not in client.get(f"/l/{groceries.file.id}/").content.decode()

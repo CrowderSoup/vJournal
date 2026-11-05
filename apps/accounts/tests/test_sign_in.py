@@ -99,7 +99,7 @@ def test_signing_in_again_updates_the_profile_and_keeps_the_lists(client):
     assert User.objects.count() == 1
     user.refresh_from_db()
     assert (user.email, user.last_name) == ("new@example.test", "C.")
-    assert b"Groceries.list" in client.get("/").content
+    assert b">Groceries<" in client.get("/").content
 
 
 @pytest.mark.django_db
