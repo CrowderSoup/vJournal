@@ -58,3 +58,5 @@ details.panel form { display: grid; gap: .5rem; margin: .5rem 0 1rem; }
 .toolbar { align-items: flex-start; }
 .toolbar > details.panel { margin-top: 0; }
 .toolbar > a.panel { padding: .4rem 0; }
+/* With the keyboard up, the home-indicator inset is under the keyboard. */
+.add-bar.keyboard { padding-bottom: .6rem; }

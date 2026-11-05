@@ -97,3 +97,21 @@
     window.vjournalRefresh();
   });
 })();
+
+// Keep the add bar above the on-screen keyboard. Android Chrome shrinks the
+// layout for the keyboard (interactive-widget=resizes-content in base.html),
+// but iOS Safari only shrinks the visual viewport and leaves fixed elements
+// behind the keyboard, so lift the bar by however much is covered.
+(() => {
+  const bar = document.querySelector(".add-bar");
+  const vv = window.visualViewport;
+  if (!bar || !vv) return;
+  const place = () => {
+    const covered = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
+    bar.style.transform = covered ? `translateY(-${covered}px)` : "";
+    bar.classList.toggle("keyboard", covered > 0);
+  };
+  vv.addEventListener("resize", place);
+  vv.addEventListener("scroll", place);
+  place();
+})();
