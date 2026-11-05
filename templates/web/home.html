@@ -1,13 +1,54 @@
 {% extends "base.html" %}
 {% block content %}
   <header>
-    <h1>Your lists</h1>
+    <h1>Lists</h1>
     <form method="post" action="{% url 'logout' %}">{% csrf_token %}<button class="quiet" type="submit">Sign out</button></form>
   </header>
   <p class="muted">Signed in as {{ user.get_full_name|default:user.username }}.</p>
-  {% if entries %}
-    <ul class="files">{% for entry in entries %}<li>{{ entry.path }}{% if entry.role == "read" %} <span class="muted">· read-only</span>{% endif %}</li>{% endfor %}</ul>
+
+  <h2>Yours</h2>
+  {% if own %}
+    <ul class="plain card files">{% for entry in own %}
+      <li><a href="{% url 'list' entry.file.id %}"><span>{{ entry.file.name|cut:".list" }}</span>{% if entry.file.folder %}<span class="where">{{ entry.file.folder.path }}</span>{% endif %}</a></li>
+    {% endfor %}</ul>
   {% else %}
-    <p class="muted">No lists yet.</p>
+    <p class="muted">No lists yet. Start one below.</p>
   {% endif %}
+
+  {% if shared %}
+    <h2>Shared with you</h2>
+    <ul class="plain card files">{% for entry in shared %}
+      <li><a href="{% url 'list' entry.file.id %}"><span>{{ entry.file.name|cut:".list" }}</span><span class="where">{{ entry.file.owner.username }}{% if entry.file.folder %} · {{ entry.file.folder.path }}{% endif %}{% if entry.role == "read" %} · read-only{% endif %}</span></a></li>
+    {% endfor %}</ul>
+  {% endif %}
+
+  <details class="panel" {% if not own and not shared %}open{% endif %}>
+    <summary>New list</summary>
+    <form method="post" action="{% url 'create-list' %}">
+      {% csrf_token %}
+      <input type="text" name="title" placeholder="Groceries" required maxlength="200" autocomplete="off">
+      {% if folders %}
+        <select name="folder" aria-label="Folder">
+          <option value="">No folder</option>
+          {% for folder, path in folders %}<option value="{{ folder.id }}">{{ path }}</option>{% endfor %}
+        </select>
+      {% endif %}
+      <button type="submit">Create list</button>
+    </form>
+  </details>
+
+  <details class="panel">
+    <summary>Folders</summary>
+    {% if own_folders %}
+      <ul class="plain card files">{% for folder, path in own_folders %}
+        <li><a href="{% url 'share' 'folder' folder.id %}"><span>{{ path }}</span><span class="where">Share…</span></a></li>
+      {% endfor %}</ul>
+    {% endif %}
+    <form method="post" action="{% url 'create-folder' %}">
+      {% csrf_token %}
+      <input type="text" name="name" placeholder="Household" required maxlength="255" autocomplete="off">
+      <button type="submit">Create folder</button>
+      <p class="muted">Share a folder and everything in it is shared, including lists added later.</p>
+    </form>
+  </details>
 {% endblock %}

@@ -43,7 +43,10 @@ def create_folder(user, name: str, *, parent: Folder | None = None) -> Folder:
         raise PermissionDenied("you can't add folders there")
     validate_name(name)
     owner = parent.owner if parent is not None else user
-    return Folder.objects.create(owner=owner, parent=parent, name=name)
+    # Its own savepoint, so a name clash (IntegrityError) doesn't poison the
+    # caller's transaction.
+    with transaction.atomic():
+        return Folder.objects.create(owner=owner, parent=parent, name=name)
 
 
 def share(user, target: File | Folder, username: str, role: str) -> Share:
@@ -135,3 +138,15 @@ def _folder_roles_for(user) -> dict:
 def _require_owner(user, target):
     if target.owner_id != user.pk:
         raise PermissionDenied("only the owner can share")
+
+
+def addable_folders(user) -> list[tuple[Folder, str]]:
+    """Folders this person can create lists in, with the path they see:
+    their own, then folders shared with them for editing."""
+    own = [(f, f.path) for f in Folder.objects.filter(owner=user).select_related("parent")]
+    edit_ids = [fid for fid, role in _folder_roles_for(user).items() if role == permissions.EDIT]
+    shared = [
+        (f, f"{SHARED_ROOT}/{f.owner.username}/{f.path}")
+        for f in Folder.objects.filter(pk__in=edit_ids).select_related("owner", "parent")
+    ]
+    return sorted(own, key=lambda p: p[1].lower()) + sorted(shared, key=lambda p: p[1].lower())

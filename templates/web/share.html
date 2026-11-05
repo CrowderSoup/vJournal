@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}Share {{ path }} · vJournal{% endblock %}
+{% block content %}
+  <header><a href="{{ back }}">‹ Back</a></header>
+  <h1>Share {{ path }}</h1>
+  {% if kind == "folder" %}<p class="muted">Everything in this folder is shared, including lists added later.</p>{% endif %}
+
+  {% if shares %}
+    <h2>People with access</h2>
+    <ul class="plain card">{% for share in shares %}
+      <li class="item">
+        <span class="tick">{{ share.user.get_full_name|default:share.user.username }} <span class="muted">· {{ share.role }}</span></span>
+        <form method="post">{% csrf_token %}
+          <input type="hidden" name="action" value="remove"><input type="hidden" name="username" value="{{ share.user.username }}">
+          <button class="danger" type="submit">Remove</button>
+        </form>
+      </li>
+    {% endfor %}</ul>
+  {% else %}
+    <p class="muted">Only you can see this.</p>
+  {% endif %}
+
+  <h2>Add someone</h2>
+  <form method="post" class="row">
+    {% csrf_token %}
+    <input type="text" name="username" placeholder="Username" required autocomplete="off" autocapitalize="none" aria-label="Username">
+    <select name="role" aria-label="Access" style="width:auto"><option value="edit">Can edit</option><option value="read">Can view</option></select>
+    <button type="submit">Share</button>
+  </form>
+  <p class="muted">They need to have signed in to vJournal once.</p>
+{% endblock %}

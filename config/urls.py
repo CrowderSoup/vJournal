@@ -4,8 +4,6 @@ from django.urls import include, path
 from django.views.generic import RedirectView
 from oauth2_provider.urls import metadata_urlpatterns as oauth2_metadata_urlpatterns
 
-from apps.web import views as web
-
 
 def healthz(request):
     return HttpResponse("ok", content_type="text/plain")
@@ -13,7 +11,7 @@ def healthz(request):
 
 urlpatterns = [
     path("healthz", healthz),
-    path("", web.home, name="home"),
+    path("", include("apps.web.urls")),
     path("", include("apps.accounts.urls")),
     # allauth's provider routes, including the Pocket ID callback at
     # /accounts/oidc/pocketid/login/callback/.
