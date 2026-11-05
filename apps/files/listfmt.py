@@ -1,0 +1,336 @@
+"""The `.list` file format: parse, serialize, and per-item edits.
+
+A list is a plain-text file, so it reads fine anywhere and greps cleanly:
+
+    ---
+    type: list
+    title: Groceries
+    ---
+    - [ ] Paper towels ^k3m9qa
+    ## Produce
+    - [ ] Bananas ^a1b2c3
+    - [x] Spinach ^c3d4e5
+
+A list can only be a list: frontmatter, then items, optionally grouped under
+`## Section` headings. Anything else (prose, other headings, nested items) is
+rejected rather than silently kept, so the app can always rewrite the file.
+Each item ends with a stable `^id` (Obsidian's block-reference syntax).
+Items written by hand without one get an id the first time they're parsed.
+
+Everything here is pure: no database, no storage. apps.files.services does
+the locking and revisions around it.
+"""
+
+from __future__ import annotations
+
+import re
+import secrets
+import string
+from dataclasses import dataclass, field
+
+ID_ALPHABET = string.ascii_lowercase + string.digits
+ID_LENGTH = 6
+MAX_TEXT_LENGTH = 500
+
+_ITEM_RE = re.compile(r"^- \[( |x|X)\] (.*?)(?: \^([a-z0-9]+))?$")
+_SECTION_RE = re.compile(r"^## (.+)$")
+_FRONTMATTER_KEY_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*):(?: (.*))?$")
+
+
+class ListFormatError(ValueError):
+    """The text isn't a valid list, or an edit would make it invalid."""
+
+
+class ItemNotFound(LookupError):
+    def __init__(self, item_id: str):
+        super().__init__(f"no item with id {item_id!r}")
+        self.item_id = item_id
+
+
+@dataclass
+class Item:
+    id: str
+    text: str
+    checked: bool = False
+    section: str | None = None
+
+    def as_dict(self) -> dict:
+        return {"id": self.id, "text": self.text, "checked": self.checked, "section": self.section}
+
+
+@dataclass
+class ListDoc:
+    title: str
+    items: list[Item] = field(default_factory=list)
+    # Frontmatter keys other than type and title, kept in order so a key
+    # someone added by hand survives a rewrite.
+    extra: dict[str, str] = field(default_factory=dict)
+
+    def find(self, item_id: str) -> Item:
+        for item in self.items:
+            if item.id == item_id:
+                return item
+        raise ItemNotFound(item_id)
+
+    def sections(self) -> list[str]:
+        """Section names in the order they first appear."""
+        seen: list[str] = []
+        for item in self.items:
+            if item.section is not None and item.section not in seen:
+                seen.append(item.section)
+        return seen
+
+    def normalize(self) -> None:
+        """Put items in file order: unsectioned first, then each section in
+        the order it first appears. Keeps positions in memory the same as
+        positions in the file."""
+        order = {None: 0, **{name: n for n, name in enumerate(self.sections(), start=1)}}
+        self.items.sort(key=lambda item: order[item.section])
+
+    def new_id(self) -> str:
+        taken = {item.id for item in self.items}
+        while True:
+            candidate = "".join(secrets.choice(ID_ALPHABET) for _ in range(ID_LENGTH))
+            if candidate not in taken:
+                return candidate
+
+
+def clean_text(text: str) -> str:
+    if not isinstance(text, str):
+        raise ListFormatError("item text must be a string")
+    text = text.strip()
+    if not text:
+        raise ListFormatError("item text can't be empty")
+    if "\n" in text or "\r" in text:
+        raise ListFormatError("item text can't contain a line break")
+    if len(text) > MAX_TEXT_LENGTH:
+        raise ListFormatError(f"item text is longer than {MAX_TEXT_LENGTH} characters")
+    # A trailing " ^abc" would be read back as an item id.
+    if re.search(r" \^[a-z0-9]+$", text):
+        raise ListFormatError("item text can't end with a ^id")
+    return text
+
+
+def clean_section(section: str | None) -> str | None:
+    if section is None:
+        return None
+    if not isinstance(section, str):
+        raise ListFormatError("section must be a string")
+    section = section.strip()
+    if not section:
+        return None
+    if "\n" in section or "\r" in section:
+        raise ListFormatError("section can't contain a line break")
+    if len(section) > 100:
+        raise ListFormatError("section is longer than 100 characters")
+    return section
+
+
+def clean_title(title: str) -> str:
+    if not isinstance(title, str) or not title.strip():
+        raise ListFormatError("title can't be empty")
+    title = title.strip()
+    if "\n" in title or "\r" in title:
+        raise ListFormatError("title can't contain a line break")
+    if len(title) > 200:
+        raise ListFormatError("title is longer than 200 characters")
+    return title
+
+
+def parse(text: str) -> ListDoc:
+    lines = text.replace("\r\n", "\n").split("\n")
+    if not lines or lines[0].strip() != "---":
+        raise ListFormatError("a list starts with frontmatter (---)")
+    try:
+        end = next(i for i in range(1, len(lines)) if lines[i].strip() == "---")
+    except StopIteration:
+        raise ListFormatError("frontmatter isn't closed with ---") from None
+
+    meta: dict[str, str] = {}
+    for n, line in enumerate(lines[1:end], start=2):
+        if not line.strip():
+            continue
+        m = _FRONTMATTER_KEY_RE.match(line)
+        if not m:
+            raise ListFormatError(f"line {n}: frontmatter must be key: value")
+        meta[m.group(1)] = (m.group(2) or "").strip()
+
+    if meta.get("type") != "list":
+        raise ListFormatError("frontmatter must say type: list")
+    if "title" not in meta:
+        raise ListFormatError("frontmatter must have a title")
+    doc = ListDoc(
+        title=clean_title(_unquote(meta["title"])),
+        extra={k: v for k, v in meta.items() if k not in ("type", "title")},
+    )
+
+    section: str | None = None
+    missing_ids: list[Item] = []
+    for n, line in enumerate(lines[end + 1 :], start=end + 2):
+        if not line.strip():
+            continue
+        if m := _SECTION_RE.match(line):
+            section = clean_section(m.group(1))
+            continue
+        if m := _ITEM_RE.match(line):
+            item = Item(
+                id=m.group(3) or "",
+                text=m.group(2).strip(),
+                checked=m.group(1) != " ",
+                section=section,
+            )
+            if not item.text:
+                raise ListFormatError(f"line {n}: item has no text")
+            if item.id and any(other.id == item.id for other in doc.items):
+                raise ListFormatError(f"line {n}: item id ^{item.id} is used twice")
+            doc.items.append(item)
+            if not item.id:
+                missing_ids.append(item)
+            continue
+        raise ListFormatError(f"line {n}: a list can only hold - [ ] items and ## sections")
+
+    for item in missing_ids:
+        item.id = doc.new_id()
+    return doc
+
+
+def serialize(doc: ListDoc) -> str:
+    out = ["---", "type: list", f"title: {_quote(doc.title)}"]
+    out += [f"{k}: {v}" if v else f"{k}:" for k, v in doc.extra.items()]
+    out.append("---")
+    for item in doc.items:
+        if item.section is None:
+            out.append(_item_line(item))
+    for section in doc.sections():
+        out.append(f"## {section}")
+        out += [_item_line(item) for item in doc.items if item.section == section]
+    return "\n".join(out) + "\n"
+
+
+def new_list(title: str) -> ListDoc:
+    return ListDoc(title=clean_title(title))
+
+
+# --- per-item edits -------------------------------------------------------
+#
+# Each takes a ListDoc and changes it in place. apply_op() is the single entry
+# point the service layer, the API, and the MCP tools all go through.
+
+
+def add_item(doc: ListDoc, text: str, section: str | None = None, checked: bool = False) -> Item:
+    item = Item(id=doc.new_id(), text=clean_text(text), checked=bool(checked), section=clean_section(section))
+    doc.items.append(item)
+    return item
+
+
+def set_checked(doc: ListDoc, item_id: str, checked: bool) -> Item:
+    item = doc.find(item_id)
+    item.checked = checked
+    return item
+
+
+def rename_item(doc: ListDoc, item_id: str, text: str) -> Item:
+    item = doc.find(item_id)
+    item.text = clean_text(text)
+    return item
+
+
+def move_item(doc: ListDoc, item_id: str, section: str | None = None, position: int | None = None) -> Item:
+    """Move an item to a section (None for no section), at a 0-based position
+    within that section. No position means the end of the section."""
+    item = doc.find(item_id)
+    doc.items.remove(item)
+    item.section = clean_section(section)
+    peers = [i for i, other in enumerate(doc.items) if other.section == item.section]
+    if position is None or position >= len(peers):
+        index = peers[-1] + 1 if peers else len(doc.items)
+    else:
+        if position < 0:
+            raise ListFormatError("position can't be negative")
+        index = peers[position]
+    doc.items.insert(index, item)
+    return item
+
+
+def remove_item(doc: ListDoc, item_id: str) -> Item:
+    item = doc.find(item_id)
+    doc.items.remove(item)
+    return item
+
+
+def clear_checked(doc: ListDoc) -> list[Item]:
+    removed = [item for item in doc.items if item.checked]
+    doc.items = [item for item in doc.items if not item.checked]
+    return removed
+
+
+def set_title(doc: ListDoc, title: str) -> None:
+    doc.title = clean_title(title)
+
+
+OPS = {"add", "check", "uncheck", "rename", "move", "remove", "clear_checked", "set_title"}
+
+
+def apply_op(doc: ListDoc, op: dict) -> dict:
+    """Apply one edit, given as a dict such as {"op": "check", "id": "a1b2c3"}.
+
+    Returns a small result for the caller (the new item's id for "add").
+    """
+    result = _apply_op(doc, op)
+    doc.normalize()
+    return result
+
+
+def _apply_op(doc: ListDoc, op: dict) -> dict:
+    if not isinstance(op, dict):
+        raise ListFormatError("an edit must be an object")
+    kind = op.get("op")
+    if kind not in OPS:
+        raise ListFormatError(f"unknown edit {kind!r}; expected one of {sorted(OPS)}")
+    if kind == "add":
+        item = add_item(doc, op.get("text"), op.get("section"), op.get("checked", False))
+        return {"op": kind, "id": item.id}
+    if kind == "clear_checked":
+        removed = clear_checked(doc)
+        return {"op": kind, "removed": [item.id for item in removed]}
+    if kind == "set_title":
+        set_title(doc, op.get("title"))
+        return {"op": kind}
+
+    item_id = op.get("id")
+    if not isinstance(item_id, str) or not item_id:
+        raise ListFormatError(f"{kind} needs an item id")
+    if kind == "check":
+        set_checked(doc, item_id, True)
+    elif kind == "uncheck":
+        set_checked(doc, item_id, False)
+    elif kind == "rename":
+        rename_item(doc, item_id, op.get("text"))
+    elif kind == "move":
+        position = op.get("position")
+        if position is not None and not isinstance(position, int):
+            raise ListFormatError("position must be a whole number")
+        move_item(doc, item_id, op.get("section"), position)
+    elif kind == "remove":
+        remove_item(doc, item_id)
+    return {"op": kind, "id": item_id}
+
+
+def _item_line(item: Item) -> str:
+    return f"- [{'x' if item.checked else ' '}] {item.text} ^{item.id}"
+
+
+def _quote(value: str) -> str:
+    # Quote titles a YAML reader would otherwise misread, so the file still
+    # opens cleanly in Obsidian.
+    if re.search(r"[:#\[\]{}&*!|>'\"%@`]|^[-?\s]|\s$", value):
+        return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    return value
+
+
+def _unquote(value: str) -> str:
+    if len(value) >= 2 and value[0] == value[-1] == '"':
+        return value[1:-1].replace('\\"', '"').replace("\\\\", "\\")
+    if len(value) >= 2 and value[0] == value[-1] == "'":
+        return value[1:-1].replace("''", "'")
+    return value
