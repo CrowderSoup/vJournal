@@ -64,3 +64,36 @@
     return resp.status;
   };
 })();
+
+// Live updates: when someone else changes the list, fetch the new items.
+(() => {
+  const items = document.getElementById("items");
+  const badge = document.querySelector("[data-live]");
+  if (!items || !items.dataset.eventsUrl || !window.EventSource) return;
+
+  const status = (state, text) => { if (badge) { badge.hidden = false; badge.dataset.state = state; badge.textContent = text; } };
+  let source;
+
+  function connect() {
+    source = new EventSource(items.dataset.eventsUrl);
+    source.addEventListener("open", () => status("live", "Live"));
+    source.addEventListener("revision", (event) => {
+      status("live", "Live");
+      if (Number(event.data) > Number(items.dataset.revision)) window.vjournalRefresh();
+    });
+    source.addEventListener("gone", () => {
+      source.close();
+      status("offline", "You no longer have access to this list");
+    });
+    // EventSource reconnects on its own; just say so while it does.
+    source.addEventListener("error", () => { if (source.readyState !== EventSource.OPEN) status("offline", "Reconnecting…"); });
+  }
+
+  connect();
+  // Phones suspend background tabs. Coming back, catch up straight away.
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible") return;
+    if (source.readyState === EventSource.CLOSED) connect();
+    window.vjournalRefresh();
+  });
+})();

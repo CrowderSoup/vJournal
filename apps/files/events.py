@@ -1,0 +1,153 @@
+"""Live updates: tell open pages when a list gets a new revision.
+
+When an edit commits, publish() announces "file X is at revision N". Pages
+watching that file (apps/web live view) then fetch the new items through the
+normal, permission-checked endpoint. An event carries only an id and a
+number, so it can never leak a list's contents.
+
+Across processes this uses Postgres LISTEN/NOTIFY: every worker process keeps
+one listening connection and fans notifications out to the streams open in
+that process, so the number of database connections doesn't grow with the
+number of phones. Without Postgres (local SQLite), events stay in-process.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections import defaultdict
+from contextlib import asynccontextmanager
+
+from django.db import connection, connections
+
+log = logging.getLogger(__name__)
+
+CHANNEL = "vjournal_files"
+# Sent to every stream after the listener reconnects: events may have been
+# missed, so pages should re-check.
+RESYNC = None
+
+
+def publish(file_id, revision: int) -> None:
+    """Announce a new revision. Call it after the commit (on_commit)."""
+    payload = f"{file_id}:{revision}"
+    if connection.vendor == "postgresql":
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT pg_notify(%s, %s)", [CHANNEL, payload])
+    else:
+        _broker.publish_threadsafe(str(file_id), revision)
+
+
+@asynccontextmanager
+async def subscribe(file_id):
+    """Yield a queue that receives the file's new revision numbers (or RESYNC)."""
+    queue: asyncio.Queue = asyncio.Queue(maxsize=100)
+    await _broker.add(str(file_id), queue)
+    try:
+        yield queue
+    finally:
+        _broker.remove(str(file_id), queue)
+
+
+class _Broker:
+    LISTEN_WAIT_SECONDS = 5
+
+    def __init__(self):
+        self.queues: dict[str, set[asyncio.Queue]] = defaultdict(set)
+        self.loop: asyncio.AbstractEventLoop | None = None
+        self.listener: asyncio.Task | None = None
+        self.listening: asyncio.Event | None = None
+
+    async def add(self, file_id: str, queue: asyncio.Queue) -> None:
+        loop = asyncio.get_running_loop()
+        if self.loop is not loop:  # first use, or a new loop (tests)
+            self.loop, self.listener, self.listening = loop, None, asyncio.Event()
+            self.queues.clear()
+        self.queues[file_id].add(queue)
+        if self.listener is None and _uses_postgres():
+            self.listener = loop.create_task(self._listen())
+        if self.listener is not None:
+            # Don't return until LISTEN is active, or an edit landing in
+            # between would be missed. If the database is slow, carry on: the
+            # stream sends the current revision, and reconnects resync.
+            try:
+                await asyncio.wait_for(self.listening.wait(), self.LISTEN_WAIT_SECONDS)
+            except TimeoutError:
+                log.warning("live updates: listener not ready after %ss", self.LISTEN_WAIT_SECONDS)
+
+    async def aclose(self) -> None:
+        """Stop the listener (tests; the process exiting does it otherwise)."""
+        if self.listener is not None:
+            self.listener.cancel()
+            try:
+                await self.listener
+            except asyncio.CancelledError:
+                pass
+        self.loop = self.listener = self.listening = None
+        self.queues.clear()
+
+    def remove(self, file_id: str, queue: asyncio.Queue) -> None:
+        subscribers = self.queues.get(file_id)
+        if subscribers is not None:
+            subscribers.discard(queue)
+            if not subscribers:
+                del self.queues[file_id]
+
+    def dispatch(self, file_id: str, revision) -> None:
+        for queue in list(self.queues.get(file_id, ())):
+            _offer(queue, revision)
+
+    def resync(self) -> None:
+        for subscribers in list(self.queues.values()):
+            for queue in list(subscribers):
+                _offer(queue, RESYNC)
+
+    def publish_threadsafe(self, file_id: str, revision: int) -> None:
+        if self.loop is not None and not self.loop.is_closed():
+            self.loop.call_soon_threadsafe(self.dispatch, file_id, revision)
+
+    async def _listen(self) -> None:
+        import psycopg
+
+        delay = 1
+        first = True
+        while True:
+            try:
+                async with await psycopg.AsyncConnection.connect(_conninfo(), autocommit=True) as conn:
+                    await conn.execute(f"LISTEN {CHANNEL}")
+                    self.listening.set()
+                    if not first:
+                        self.resync()
+                    first, delay = False, 1
+                    async for note in conn.notifies():
+                        file_id, _, revision = note.payload.partition(":")
+                        self.dispatch(file_id, int(revision))
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                self.listening.clear()
+                log.warning("live updates: listener lost its connection; retrying in %ss", delay, exc_info=True)
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 30)
+
+
+def _offer(queue: asyncio.Queue, item) -> None:
+    try:
+        queue.put_nowait(item)
+    except asyncio.QueueFull:
+        pass  # a stuck page; it'll catch up from the latest revision
+
+
+def _uses_postgres() -> bool:
+    return connections["default"].vendor == "postgresql"
+
+
+def _conninfo() -> str:
+    import psycopg.conninfo
+
+    params = connections["default"].get_connection_params()
+    plain = {k: v for k, v in params.items() if isinstance(v, (str, int)) and v != ""}
+    return psycopg.conninfo.make_conninfo(**plain)
+
+
+_broker = _Broker()

@@ -21,6 +21,12 @@ proxy:
   app_port: 8000
   healthcheck:
     path: /healthz
+  # Live updates are server-sent events (apps/web/live.py). The proxy must pass
+  # them through as they're written, not buffer the response, and let a stream
+  # run past its default timeout. Streams end on their own after 5 minutes.
+  buffering:
+    responses: false
+  response_timeout: 360
 
 builder:
   arch: amd64
