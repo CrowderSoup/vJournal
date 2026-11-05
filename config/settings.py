@@ -28,6 +28,8 @@ INSTALLED_APPS = [
     # users first because AUTH_USER_MODEL depends on it
     "apps.users.apps.UsersConfig",
     "apps.files.apps.FilesConfig",
+    "apps.accounts.apps.AccountsConfig",
+    "apps.web.apps.WebConfig",
     "django.contrib.admin",
     "django.contrib.auth",
     "django.contrib.contenttypes",
@@ -35,6 +37,10 @@ INSTALLED_APPS = [
     "django.contrib.messages",
     "django.contrib.staticfiles",
     "whitenoise.runserver_nostatic",
+    "allauth",
+    "allauth.account",
+    "allauth.socialaccount",
+    "allauth.socialaccount.providers.openid_connect",
 ]
 
 MIDDLEWARE = [
@@ -46,6 +52,7 @@ MIDDLEWARE = [
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
+    "allauth.account.middleware.AccountMiddleware",
 ]
 
 ROOT_URLCONF = "config.urls"
@@ -58,6 +65,7 @@ TEMPLATES = [
         "OPTIONS": {
             "context_processors": [
                 "django.template.context_processors.request",
+                "apps.accounts.context_processors.sign_in",
                 "django.contrib.auth.context_processors.auth",
                 "django.contrib.messages.context_processors.messages",
             ],
@@ -72,6 +80,52 @@ DATABASES = {
 }
 
 AUTH_USER_MODEL = "users.User"
+AUTHENTICATION_BACKENDS = [
+    # ModelBackend only for the Django admin's superuser (createsuperuser).
+    "django.contrib.auth.backends.ModelBackend",
+    "allauth.account.auth_backends.AuthenticationBackend",
+]
+LOGIN_URL = "/login/"
+LOGIN_REDIRECT_URL = "/"
+LOGOUT_REDIRECT_URL = "/login/"
+
+# Sign-in is Pocket ID (id.crowdersoup.com) and nothing else: no local
+# passwords, no sign-up form. A first sign-in creates the account. People
+# are matched on Pocket ID's `sub`, never on email, and the Pocket ID client's
+# allowed groups decide who can sign in at all.
+POCKET_ID_URL = env("POCKET_ID_URL", default="")
+POCKET_ID_CLIENT_ID = env("POCKET_ID_CLIENT_ID", default="")
+POCKET_ID_CLIENT_SECRET = env("POCKET_ID_CLIENT_SECRET", default="")
+POCKET_ID_PROVIDER_ID = "pocketid"  # part of the callback URL; don't change on a live deploy
+SOCIALACCOUNT_ONLY = True
+SOCIALACCOUNT_AUTO_SIGNUP = True
+SOCIALACCOUNT_EMAIL_AUTHENTICATION = False
+SOCIALACCOUNT_STORE_TOKENS = False
+SOCIALACCOUNT_ADAPTER = "apps.accounts.adapters.SocialAccountAdapter"
+ACCOUNT_ADAPTER = "apps.accounts.adapters.AccountAdapter"
+ACCOUNT_EMAIL_VERIFICATION = "none"
+# Email is profile data, not identity. With unique emails on, a second
+# Pocket ID account sharing an address is bounced to allauth's sign-up form
+# instead of getting its own account.
+ACCOUNT_UNIQUE_EMAIL = False
+ACCOUNT_LOGOUT_ON_GET = False
+SOCIALACCOUNT_PROVIDERS = {
+    "openid_connect": {
+        "OAUTH_PKCE_ENABLED": True,
+        "SCOPE": ["openid", "profile", "email", "groups"],
+        "APPS": [
+            {
+                "provider_id": POCKET_ID_PROVIDER_ID,
+                "name": "Pocket ID",
+                "client_id": POCKET_ID_CLIENT_ID,
+                "secret": POCKET_ID_CLIENT_SECRET,
+                "settings": {"server_url": POCKET_ID_URL.rstrip("/"), "oauth_pkce_enabled": True},
+            }
+        ]
+        if POCKET_ID_URL and POCKET_ID_CLIENT_ID and POCKET_ID_CLIENT_SECRET
+        else [],
+    }
+}
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 LANGUAGE_CODE = "en-us"

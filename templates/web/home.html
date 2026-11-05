@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block content %}
+  <header>
+    <h1>Your lists</h1>
+    <form method="post" action="{% url 'logout' %}">{% csrf_token %}<button class="quiet" type="submit">Sign out</button></form>
+  </header>
+  <p class="muted">Signed in as {{ user.get_full_name|default:user.username }}.</p>
+  {% if files %}
+    <ul class="files">{% for file in files %}<li>{{ file.path }} <span class="muted">· revision {{ file.revision }}</span></li>{% endfor %}</ul>
+  {% else %}
+    <p class="muted">No lists yet.</p>
+  {% endif %}
+{% endblock %}

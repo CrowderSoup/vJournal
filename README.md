@@ -15,6 +15,22 @@ MCP first, UI second. The spec lives in the vault (`Projects/vJournal spec`).
 - `apps/files/models.py`: the index over the files (paths, owners,
   revisions). Postgres never holds file contents.
 
+## Sign-in
+
+Pocket ID (`id.crowdersoup.com`) is the only way in: no passwords, no sign-up
+form. A first sign-in creates the account, and people are matched on Pocket
+ID's `sub`, never on email. Who can sign in at all is the Pocket ID client's
+allowed groups.
+
+Pocket ID client settings:
+
+- Callback URL: `https://<host>/accounts/oidc/pocketid/login/callback/`
+- PKCE on. Scopes: `openid profile email groups`.
+
+Environment: `POCKET_ID_URL` (e.g. `https://id.crowdersoup.com`),
+`POCKET_ID_CLIENT_ID`, `POCKET_ID_CLIENT_SECRET`. Without them the login page
+says sign-in isn't set up.
+
 ## Development
 
 ```sh

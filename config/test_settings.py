@@ -8,8 +8,25 @@ from .settings import *  # noqa: F403
 SECRET_KEY = "test"
 FILE_STORE = "local"
 FILE_STORE_DIR = Path(tempfile.mkdtemp(prefix="vjournal-files-"))
+STATIC_ROOT = Path(tempfile.mkdtemp(prefix="vjournal-static-"))
 PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
 STORAGES = {
     "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
     "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"},
+}
+
+POCKET_ID_URL = "https://id.example.test"
+SOCIALACCOUNT_PROVIDERS = {
+    "openid_connect": {
+        **SOCIALACCOUNT_PROVIDERS["openid_connect"],  # noqa: F405
+        "APPS": [
+            {
+                "provider_id": "pocketid",
+                "name": "Pocket ID",
+                "client_id": "test-client",
+                "secret": "test-secret",
+                "settings": {"server_url": POCKET_ID_URL, "oauth_pkce_enabled": True},
+            }
+        ],
+    }
 }
