@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Sign in · vJournal{% endblock %}
+{% block content %}
+  <h1>vJournal</h1>
+  {% if pocket_id_configured %}
+    <form method="post" action="{{ start_url }}">
+      {% csrf_token %}
+      {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
+      <p><button type="submit">Sign in with Pocket ID</button></p>
+    </form>
+  {% else %}
+    <p class="error">Sign-in isn't set up: POCKET_ID_URL, POCKET_ID_CLIENT_ID, and POCKET_ID_CLIENT_SECRET are needed.</p>
+  {% endif %}
+{% endblock %}
