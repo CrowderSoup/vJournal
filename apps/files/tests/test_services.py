@@ -4,9 +4,9 @@ import pytest
 from django.core.exceptions import PermissionDenied
 from django.db import connection
 
-from apps.files import listfmt, services
-from apps.files.models import File, Folder, Revision
-from apps.files.storage import get_store
+from apps.files import listfmt, services, sharing
+from apps.files.models import File, Folder, Revision, Share
+from apps.files.storage import get_store, revision_key
 from apps.users.models import User
 
 
@@ -92,6 +92,50 @@ def test_a_batch_is_all_or_nothing(aaron, groceries):
         )
     state = services.get_list(aaron, groceries.file.id)
     assert state.revision == 2 and not state.doc.items[0].checked
+
+
+def test_delete_removes_the_list_and_keeps_revisions_in_storage(aaron, avery, groceries):
+    sharing.share(aaron, groceries.file, "avery", "edit")
+    file_id = groceries.file.id
+    keys = [revision_key(file_id, number) for number in range(1, groceries.revision + 1)]
+    bodies = {key: get_store().get(key) for key in keys}
+
+    result = services.delete_list(aaron, file_id)
+
+    assert result == {"id": str(file_id), "path": "Groceries.list", "revision": groceries.revision}
+    assert not File.objects.filter(pk=file_id).exists()
+    assert not Revision.objects.filter(file_id=file_id).exists()
+    assert not Share.objects.filter(file_id=file_id).exists()
+    for key, body in bodies.items():
+        assert get_store().get(key) == body
+    with pytest.raises(File.DoesNotExist):
+        services.get_list(aaron, file_id)
+    # The name is free again.
+    assert services.create_list(aaron, "Groceries").file.path == "Groceries.list"
+
+
+def test_only_the_owner_can_delete(aaron, avery, groceries):
+    sharing.share(aaron, groceries.file, "avery", "edit")
+    with pytest.raises(PermissionDenied, match="only the owner"):
+        services.delete_list(avery, groceries.file.id)
+    assert File.objects.filter(pk=groceries.file.id).exists()
+
+
+def test_adding_a_list_to_a_shared_folder_does_not_make_you_its_owner(aaron, avery):
+    home = sharing.create_folder(aaron, "Household")
+    sharing.share(aaron, home, "avery", "edit")
+    state = services.create_list(avery, "Costco", folder=home)
+    with pytest.raises(PermissionDenied, match="only the owner"):
+        services.delete_list(avery, state.file.id)
+    services.delete_list(aaron, state.file.id)
+    assert not File.objects.filter(pk=state.file.id).exists()
+    assert get_store().get(revision_key(state.file.id, 1))
+
+
+def test_a_stranger_deleting_learns_nothing(avery, groceries):
+    with pytest.raises(File.DoesNotExist):
+        services.delete_list(avery, groceries.file.id)
+    assert File.objects.filter(pk=groceries.file.id).exists()
 
 
 def test_other_people_cant_see_or_edit(avery, groceries):

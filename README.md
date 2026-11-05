@@ -42,7 +42,8 @@ through the same services as everything else. The tools:
 
 - Finding things: `list_files`, `get_list`
 - Lists: `create_list`, `add_items`, `check_item`, `uncheck_item`,
-  `update_item` (rename or move), `remove_item`, `clear_checked`
+  `update_item` (rename or move), `remove_item`, `clear_checked`,
+  `delete_list` (owner only; revision objects stay in storage)
 - Sharing: `share`, `unshare`, `list_shared`, `create_shared_folder`
 
 Lists are referred to by path as you see them (`Groceries`,

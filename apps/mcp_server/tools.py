@@ -217,6 +217,17 @@ def update_item(
 
 
 @tool(DESTRUCTIVE)
+def delete_list(user, list: str) -> dict:
+    """Delete a list you own. It disappears for you and for anyone you shared
+    it with. Earlier revisions stay in storage. Only the owner can delete."""
+    file = resolve_file(user, list)
+    path = display_path(user, file)
+    result = services.delete_list(user, file.id)
+    result["path"] = path
+    return result
+
+
+@tool(DESTRUCTIVE)
 def remove_item(user, list: str, item_id: str, base_revision: int | None = None) -> dict:
     """Remove an item from a list. (Earlier revisions keep it.)"""
     return _edit(user, list, [{"op": "remove", "id": item_id}], base_revision)

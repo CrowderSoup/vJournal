@@ -101,6 +101,27 @@ def list_op(request, file_id):
 
 
 @login_required
+@require_POST
+def delete_list(request, file_id):
+    """Two posts: the first asks, the second (confirm=yes) deletes."""
+    state = _get_list(request, file_id)
+    if state.file.owner_id != request.user.pk:
+        messages.error(request, "only the owner can delete a list")
+        return redirect("list", file_id=file_id)
+    if request.POST.get("confirm") != "yes":
+        return render(request, "web/delete.html", _list_context(request, state))
+    try:
+        services.delete_list(request.user, file_id)
+    except File.DoesNotExist:
+        raise Http404 from None
+    except PermissionDenied as exc:
+        messages.error(request, _message(exc))
+        return redirect("list", file_id=file_id)
+    messages.success(request, "List deleted.")
+    return redirect("home")
+
+
+@login_required
 def list_items(request, file_id):
     """The items fragment, for refreshing after someone else's edit."""
     return JsonResponse(_fragment(request, _get_list(request, file_id)))

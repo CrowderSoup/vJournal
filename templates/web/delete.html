@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}Delete {{ state.doc.title }} · vJournal{% endblock %}
+{% block content %}
+  <header><a href="{% url 'list' state.file.id %}">‹ Back</a></header>
+  <h1>Delete {{ state.doc.title }}?</h1>
+  <p>This removes the list for you and for anyone you shared it with. Earlier revisions stay in storage.</p>
+  <form method="post" action="{% url 'delete-list' state.file.id %}">
+    {% csrf_token %}
+    <input type="hidden" name="confirm" value="yes">
+    <button class="danger" type="submit">Delete this list</button>
+  </form>
+{% endblock %}

@@ -101,6 +101,19 @@ async def test_losing_access_ends_the_stream(async_client):
         await anext(stream)
 
 
+async def test_deleting_a_list_ends_open_streams(async_client):
+    owner, state = await make_list()
+    viewer = await sync_to_async(User.objects.create_user)("avery")
+    await sync_to_async(sharing.share)(owner, state.file, "avery", "read")
+    await async_client.aforce_login(viewer)
+    stream = aiter((await async_client.get(f"/l/{state.file.id}/events")).streaming_content)
+    await next_event(stream)
+    await sync_to_async(services.delete_list)(owner, state.file.id)
+    assert (await next_event(stream))[0] == "gone"
+    with pytest.raises(StopAsyncIteration):
+        await anext(stream)
+
+
 async def test_strangers_and_signed_out_people_get_no_stream(async_client):
     _, state = await make_list()
     assert (await async_client.get(f"/l/{state.file.id}/events")).status_code == 302
