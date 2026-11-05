@@ -34,6 +34,36 @@ Environment: `POCKET_ID_URL` (e.g. `https://id.crowdersoup.com`),
 `POCKET_ID_CLIENT_ID`, `POCKET_ID_CLIENT_SECRET`. Without them the login page
 says sign-in isn't set up.
 
+## MCP
+
+`/mcp` is a remote MCP server (streamable HTTP) for the claude.ai connector
+and the Geralds. Every tool acts as the person who approved the connection,
+through the same services as everything else. The tools:
+
+- Finding things: `list_files`, `get_list`
+- Lists: `create_list`, `add_items`, `check_item`, `uncheck_item`,
+  `update_item` (rename or move), `remove_item`, `clear_checked`
+- Sharing: `share`, `unshare`, `list_shared`, `create_shared_folder`
+
+Lists are referred to by path as you see them (`Groceries`,
+`Shared/aaron/Household/Groceries`) or by id. Edits return the new revision;
+pass it back as `base_revision` and a change someone made in between becomes
+a conflict instead of being overwritten.
+
+Clients sign in with OAuth: vJournal is its own authorization server at `/o`
+(django-oauth-toolkit), with dynamic client registration and PKCE. Set
+`PUBLIC_URL` (e.g. `https://vjournal.crowdersoup.com`); the issuer is
+`PUBLIC_URL/o` and the MCP resource is `PUBLIC_URL/mcp`. To connect Claude,
+add a custom connector with the URL `PUBLIC_URL/mcp`.
+
+## Running it
+
+One ASGI app serves the site and `/mcp` (`config/asgi.py`):
+
+```sh
+uv run uvicorn config.asgi:application
+```
+
 ## Development
 
 ```sh

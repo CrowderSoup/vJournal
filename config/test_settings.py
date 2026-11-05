@@ -30,3 +30,6 @@ SOCIALACCOUNT_PROVIDERS = {
         ],
     }
 }
+
+PUBLIC_URL = "http://testserver"
+MCP_RESOURCE_URL = f"{PUBLIC_URL}/mcp"

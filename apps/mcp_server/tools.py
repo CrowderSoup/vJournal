@@ -1,0 +1,276 @@
+"""vJournal's MCP tools. Every action the UI can do, an agent can do.
+
+Each tool runs as the person whose OAuth token the client presented, and goes
+through the same services as everything else (apps.files.services and
+apps.files.sharing), so permissions, revisions, and conflicts work the same.
+
+Lists are referred to by path as you see them (`Groceries`,
+`Household/Groceries`, `Shared/aaron/Household/Groceries`) or by id. Item
+edits return the list's new revision. Pass it back as base_revision on the next
+edit and a change someone else made in between becomes a conflict instead of
+being silently overwritten.
+"""
+
+from __future__ import annotations
+
+from functools import wraps
+
+from asgiref.sync import sync_to_async
+from django.conf import settings
+from django.contrib.auth import get_user_model
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.db import close_old_connections, transaction
+from mcp.server.auth.middleware.auth_context import get_access_token
+from mcp.server.auth.settings import AuthSettings
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp.types import ToolAnnotations
+
+from apps.files import listfmt, services, sharing
+from apps.files.models import File
+from apps.files.paths import PathNotFound, display_path, resolve, resolve_file, resolve_folder
+
+from .auth import SCOPE, DjangoTokenVerifier
+
+INSTRUCTIONS = """\
+vJournal holds plain-text lists (groceries, packing, household chores) that \
+people share. A list is a title and items, optionally grouped in sections. \
+Items have a stable id: use it to check, rename, move, or remove them. Dateless \
+checklists belong here; anything with a due date, owner, or status is a vTodo \
+task instead. Lists shared with you appear under Shared/<owner>/."""
+
+server = MCPServer(
+    "vjournal",
+    instructions=INSTRUCTIONS,
+    token_verifier=DjangoTokenVerifier(),
+    auth=AuthSettings(
+        issuer_url=f"{settings.PUBLIC_URL}/o",
+        resource_server_url=settings.MCP_RESOURCE_URL,
+        required_scopes=[SCOPE],
+        # DjangoTokenVerifier checks the token's audience itself.
+        validate_token_resource=False,
+    ),
+)
+
+READ_ONLY = ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False)
+EDIT = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False)
+DESTRUCTIVE = ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=False)
+
+
+def current_user():
+    token = get_access_token()
+    if token is None or not token.subject:
+        raise ToolError("not signed in")
+    try:
+        return get_user_model().objects.get(pk=token.subject, is_active=True)
+    except get_user_model().DoesNotExist:
+        raise ToolError("not signed in") from None
+
+
+def tool(annotations: ToolAnnotations):
+    """Register a synchronous Django function as an async MCP tool, with the
+    caller's user as its first argument and expected failures turned into
+    messages an agent can act on."""
+
+    def decorate(fn):
+        @wraps(fn)
+        async def run(*args, **kwargs):
+            return await sync_to_async(_call, thread_sensitive=True)(fn, args, kwargs)
+
+        # MCPServer reads the signature and docstring; hide the user parameter.
+        import inspect
+
+        sig = inspect.signature(fn)
+        run.__signature__ = sig.replace(parameters=list(sig.parameters.values())[1:])
+        return server.tool(annotations=annotations)(run)
+
+    return decorate
+
+
+def _call(fn, args, kwargs):
+    # Tools run in a worker thread, outside Django's request cycle, so do what
+    # that cycle does: drop connections that are stale or past CONN_MAX_AGE
+    # before and after, or an idle connection the database has since closed
+    # breaks the next call.
+    close_old_connections()
+    try:
+        return _run(fn, args, kwargs)
+    finally:
+        close_old_connections()
+
+
+def _run(fn, args, kwargs):
+    user = current_user()
+    try:
+        # One transaction per tool call: a tool that does two things (create a
+        # folder, then share it) does both or neither.
+        with transaction.atomic():
+            return fn(user, *args, **kwargs)
+    except services.Conflict as exc:
+        raise ToolError(
+            f"The list changed since the revision you sent; it's now at revision {exc.current_revision}. "
+            "Read it again with get_list and redo the edit if it still makes sense."
+        ) from None
+    except (PathNotFound, File.DoesNotExist):
+        raise ToolError("Nothing there that you can open. Use list_files to see what you have.") from None
+    except listfmt.ItemNotFound as exc:
+        raise ToolError(f"No item with id {exc.item_id!r} in that list. Read it with get_list.") from None
+    except (listfmt.ListFormatError, sharing.UnknownUser) as exc:
+        raise ToolError(str(exc)) from None
+    except ValidationError as exc:
+        raise ToolError("; ".join(exc.messages)) from None
+    except PermissionDenied as exc:
+        raise ToolError(str(exc) or "You don't have permission to do that.") from None
+
+
+def _list_result(user, state) -> dict:
+    data = state.as_dict()
+    data["path"] = display_path(user, state.file)
+    return data
+
+
+def _edit(user, list_ref: str, ops: list[dict], base_revision: int | None) -> dict:
+    file = resolve_file(user, list_ref)
+    result = services.edit_list(user, file.id, ops, base_revision=base_revision)
+    data = _list_result(user, result)
+    data["changed"] = result.changed
+    data["results"] = result.results
+    return data
+
+
+# --- finding things ----------------------------------------------------------
+
+
+@tool(READ_ONLY)
+def list_files(user) -> dict:
+    """Everything you can open: your own lists, then lists others share with
+    you (under Shared/<owner>/), with your role on each (owner, edit, read)."""
+    return {"files": [entry.as_dict() for entry in sharing.visible_files(user)]}
+
+
+@tool(READ_ONLY)
+def get_list(user, list: str) -> dict:
+    """Read a list: its title, current revision, and items (id, text, checked,
+    section). `list` is a path such as "Groceries" or
+    "Shared/aaron/Household/Groceries", or a list id."""
+    file = resolve_file(user, list)
+    return _list_result(user, services.get_list(user, file.id))
+
+
+# --- lists -------------------------------------------------------------------
+
+
+@tool(EDIT)
+def create_list(user, title: str, folder: str | None = None, items: list[str] | None = None) -> dict:
+    """Create a list, optionally inside a folder (a path such as "Household"
+    or "Shared/aaron/Household") and with initial items."""
+    parent = resolve_folder(user, folder)
+    state = services.create_list(user, title, folder=parent)
+    if items:
+        return _edit(user, str(state.file.id), [{"op": "add", "text": text} for text in items], None)
+    return _list_result(user, state)
+
+
+@tool(EDIT)
+def add_items(user, list: str, items: list[str], section: str | None = None, base_revision: int | None = None) -> dict:
+    """Add items to the end of a list, or of one section of it (the section is
+    created if it doesn't exist). Returns the new items' ids in `results`."""
+    if not items:
+        raise ToolError("send at least one item")
+    return _edit(user, list, [{"op": "add", "text": text, "section": section} for text in items], base_revision)
+
+
+@tool(EDIT)
+def check_item(user, list: str, item_id: str, base_revision: int | None = None) -> dict:
+    """Check an item off. Checking one that's already checked changes nothing."""
+    return _edit(user, list, [{"op": "check", "id": item_id}], base_revision)
+
+
+@tool(EDIT)
+def uncheck_item(user, list: str, item_id: str, base_revision: int | None = None) -> dict:
+    """Uncheck an item."""
+    return _edit(user, list, [{"op": "uncheck", "id": item_id}], base_revision)
+
+
+@tool(EDIT)
+def update_item(
+    user,
+    list: str,
+    item_id: str,
+    text: str | None = None,
+    section: str | None = None,
+    move: bool = False,
+    position: int | None = None,
+    base_revision: int | None = None,
+) -> dict:
+    """Rename an item (text) and/or move it. To move, set move=true and give
+    the section to move it to (omit for no section) and optionally its 0-based
+    position within that section (omit for the end)."""
+    ops = []
+    if text is not None:
+        ops.append({"op": "rename", "id": item_id, "text": text})
+    if move:
+        ops.append({"op": "move", "id": item_id, "section": section, "position": position})
+    if not ops:
+        raise ToolError("give new text, or move=true with a section, or both")
+    return _edit(user, list, ops, base_revision)
+
+
+@tool(DESTRUCTIVE)
+def remove_item(user, list: str, item_id: str, base_revision: int | None = None) -> dict:
+    """Remove an item from a list. (Earlier revisions keep it.)"""
+    return _edit(user, list, [{"op": "remove", "id": item_id}], base_revision)
+
+
+@tool(DESTRUCTIVE)
+def clear_checked(user, list: str, base_revision: int | None = None) -> dict:
+    """Remove every checked item, e.g. after a shopping trip."""
+    return _edit(user, list, [{"op": "clear_checked"}], base_revision)
+
+
+# --- sharing -----------------------------------------------------------------
+
+
+@tool(EDIT)
+def share(user, path: str, username: str, role: str = "edit") -> dict:
+    """Share a list, or a folder and everything in it, with someone by their
+    vJournal username. role is "read" or "edit". Only the owner can share.
+    Sharing again changes their role."""
+    target = resolve(user, path)
+    result = sharing.share(user, target, username, role)
+    return {"path": display_path(user, target), "username": result.user.username, "role": result.role}
+
+
+@tool(DESTRUCTIVE)
+def unshare(user, path: str, username: str) -> dict:
+    """Take someone's access to a list or folder away. Nothing is deleted."""
+    target = resolve(user, path)
+    removed = sharing.unshare(user, target, username)
+    return {"path": display_path(user, target), "username": username, "removed": removed}
+
+
+@tool(READ_ONLY)
+def list_shared(user, path: str | None = None) -> dict:
+    """With a path: who has access to that list or folder of yours. Without
+    one: everything other people share with you."""
+    if path:
+        target = resolve(user, path)
+        return {
+            "path": display_path(user, target),
+            "shares": [{"username": s.user.username, "role": s.role} for s in sharing.shares_of(user, target)],
+        }
+    return {"files": [entry.as_dict() for entry in sharing.visible_files(user) if entry.role != "owner"]}
+
+
+@tool(EDIT)
+def create_shared_folder(
+    user, name: str, usernames: list[str] | None = None, role: str = "edit", parent: str | None = None
+) -> dict:
+    """Create a folder and share it with people in one step. Everything put in
+    it later is shared with them too. With no usernames it's a plain folder."""
+    folder = sharing.create_folder(user, name, parent=resolve_folder(user, parent))
+    shared = [sharing.share(user, folder, username, role) for username in usernames or []]
+    return {
+        "path": display_path(user, folder),
+        "shares": [{"username": s.user.username, "role": s.role} for s in shared],
+    }

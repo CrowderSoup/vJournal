@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}Connect {{ application.name|default:"an app" }} · vJournal{% endblock %}
+{% block content %}
+  {% if not error %}
+    <form id="authorizationForm" method="post">
+      {% csrf_token %}
+      {% for field in form %}{% if field.is_hidden %}{{ field }}{% endif %}{% endfor %}
+      <h1>Connect {{ application.name|default:"this app" }} to vJournal?</h1>
+      <p>It will act as <strong>{{ user.get_full_name|default:user.username }}</strong> and be able to:</p>
+      <ul>{% for scope in scopes_descriptions %}<li>{{ scope }}</li>{% endfor %}</ul>
+      <p class="muted">That includes lists other people share with you. You can disconnect it at any time.</p>
+      {{ form.errors }}{{ form.non_field_errors }}
+      <p>
+        <button type="submit" name="allow" value="Authorize">Connect</button>
+        <button type="submit" class="quiet">Cancel</button>
+      </p>
+    </form>
+  {% else %}
+    <h1>Can't connect</h1>
+    <p class="error">{{ error.error }}: {{ error.description }}</p>
+  {% endif %}
+{% endblock %}
