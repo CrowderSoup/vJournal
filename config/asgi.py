@@ -46,12 +46,22 @@ def build(mcp_app):
             await mcp_app(scope, receive, send)
             return
         path = scope.get("path", "")
+        if scope["type"] == "http" and path == "/healthz":
+            # Answered here, not in Django: kamal-proxy's probe can carry a
+            # Host that ALLOWED_HOSTS would reject.
+            await _healthz(send)
+            return
         if scope["type"] == "http" and (path in MCP_PATHS or path.startswith(MCP_PREFIXES)):
             await mcp_app(scope, receive, send)
             return
         await django_app(scope, receive, send)
 
     return application
+
+
+async def _healthz(send):
+    await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"text/plain")]})
+    await send({"type": "http.response.body", "body": b"ok"})
 
 
 application = build(make_mcp_app())

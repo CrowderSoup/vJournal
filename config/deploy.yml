@@ -1,0 +1,61 @@
+# Kamal deploy config for vJournal (vjournal.crowdersoup.com).
+# Infrastructure (database, buckets, DNS) is in the crowder-cloud repo; its
+# docs/vjournal.md has the first-deploy steps.
+#
+#   kamal deploy
+#
+# The image is built on the droplet (builder.remote): it's amd64, and the
+# laptops that deploy are arm64.
+service: vjournal
+# Kamal prefixes registry.server, so no ghcr.io/ here.
+image: crowdersoup/vjournal
+
+servers:
+  web:
+    hosts:
+      - 64.23.247.60
+
+proxy:
+  ssl: true
+  host: vjournal.crowdersoup.com
+  app_port: 8000
+  healthcheck:
+    path: /healthz
+
+builder:
+  arch: amd64
+  remote: ssh://deploy@64.23.247.60
+
+registry:
+  server: ghcr.io
+  username: crowdersoup
+  password:
+    - KAMAL_REGISTRY_PASSWORD
+
+ssh:
+  user: deploy
+  keys:
+    - ~/.ssh/crowder-cloud
+
+env:
+  clear:
+    PUBLIC_URL: https://vjournal.crowdersoup.com
+    ALLOWED_HOSTS: vjournal.crowdersoup.com
+    CSRF_TRUSTED_ORIGINS: https://vjournal.crowdersoup.com
+    REQUIRE_SECRET_KEY: "true"
+    WEB_WORKERS: "2"
+    POCKET_ID_URL: https://id.crowdersoup.com
+    FILE_STORE: s3
+    FILE_STORE_S3_BUCKET: crowdersoup-vjournal
+    FILE_STORE_S3_ENDPOINT: https://sfo3.digitaloceanspaces.com
+    FILE_STORE_S3_REGION: sfo3
+  secret:
+    - SECRET_KEY
+    # postgres://vjournal:<url-encoded pw>@<cluster>:25060/vjournal?sslmode=require
+    - DATABASE_URL
+    # crowder-cloud: terraform output -raw vjournal_spaces_access_key / _secret_key
+    - FILE_STORE_S3_ACCESS_KEY_ID
+    - FILE_STORE_S3_SECRET_ACCESS_KEY
+    # The vJournal OIDC client in Pocket ID
+    - POCKET_ID_CLIENT_ID
+    - POCKET_ID_CLIENT_SECRET
