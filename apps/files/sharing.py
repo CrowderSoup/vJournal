@@ -1,0 +1,137 @@
+"""Sharing files and folders with other people, by vJournal username.
+
+- Ad-hoc: share one file with a person, to read or to edit.
+- Shared folders: share a folder, and everything inside it (files and
+  subfolders, including ones added later) follows.
+
+Only the owner shares. What's shared with you shows up as
+Shared/<owner>/<path>, the owner's own path for it.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from django.contrib.auth import get_user_model
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.db import transaction
+
+from . import permissions
+from .models import File, Folder, Share, validate_name
+
+SHARED_ROOT = "Shared"
+
+
+class UnknownUser(LookupError):
+    def __init__(self, username: str):
+        super().__init__(f"no vJournal user named {username!r} (they need to sign in once first)")
+        self.username = username
+
+
+def find_user(username: str):
+    User = get_user_model()
+    try:
+        return User.objects.get(username__iexact=(username or "").strip())
+    except User.DoesNotExist:
+        raise UnknownUser(username) from None
+
+
+def create_folder(user, name: str, *, parent: Folder | None = None) -> Folder:
+    """A folder of yours, or a subfolder in a folder shared with you for editing
+    (which, like everything in that folder, belongs to its owner)."""
+    if parent is not None and not permissions.can_add_to_folder(user, parent):
+        raise PermissionDenied("you can't add folders there")
+    validate_name(name)
+    owner = parent.owner if parent is not None else user
+    return Folder.objects.create(owner=owner, parent=parent, name=name)
+
+
+def share(user, target: File | Folder, username: str, role: str) -> Share:
+    """Give someone access, or change the access they have."""
+    if role not in Share.Role.values:
+        raise ValidationError(f"role must be one of {Share.Role.values}")
+    _require_owner(user, target)
+    other = find_user(username)
+    if other.pk == target.owner_id:
+        raise ValidationError("that's the owner")
+    field = "file" if isinstance(target, File) else "folder"
+    with transaction.atomic():
+        existing, _ = Share.objects.update_or_create(**{field: target, "user": other}, defaults={"role": role})
+    return existing
+
+
+def unshare(user, target: File | Folder, username: str) -> bool:
+    """Take someone's access away. Returns False if they didn't have any."""
+    _require_owner(user, target)
+    other = find_user(username)
+    field = "file" if isinstance(target, File) else "folder"
+    deleted, _ = Share.objects.filter(**{field: target, "user": other}).delete()
+    return bool(deleted)
+
+
+def shares_of(user, target: File | Folder) -> list[Share]:
+    _require_owner(user, target)
+    field = "file" if isinstance(target, File) else "folder"
+    return list(Share.objects.filter(**{field: target}).select_related("user").order_by("user__username"))
+
+
+@dataclass
+class Entry:
+    file: File
+    path: str  # as the viewer sees it
+    role: str
+
+    def as_dict(self) -> dict:
+        return {
+            "id": str(self.file.id),
+            "path": self.path,
+            "kind": self.file.kind,
+            "role": self.role,
+            "owner": self.file.owner.username,
+            "revision": self.file.revision,
+        }
+
+
+def visible_files(user) -> list[Entry]:
+    """Everything this person can open: their own files, then what others
+    share with them under Shared/<owner>/."""
+    own = File.objects.filter(owner=user).select_related("folder", "owner")
+    entries = [Entry(file=f, path=f.path, role=permissions.OWNER) for f in own]
+
+    direct = {
+        s.file_id: s.role for s in Share.objects.filter(user=user, file__isnull=False).exclude(file__owner=user)
+    }
+    folder_roles = _folder_roles_for(user)
+    shared = File.objects.filter(pk__in=direct.keys()) | File.objects.filter(folder_id__in=folder_roles.keys())
+    for f in shared.exclude(owner=user).select_related("folder", "owner").distinct():
+        role = permissions.strongest(None, direct.get(f.id), folder_roles.get(f.folder_id))
+        entries.append(Entry(file=f, path=f"{SHARED_ROOT}/{f.owner.username}/{f.path}", role=role))
+
+    entries.sort(key=lambda e: (e.path.startswith(SHARED_ROOT + "/"), e.path.lower()))
+    return entries
+
+
+def _folder_roles_for(user) -> dict:
+    """Every folder this person gets through a folder share, including
+    subfolders, mapped to the strongest role that reaches it."""
+    roles: dict = {}
+    frontier = {
+        s.folder_id: s.role
+        for s in Share.objects.filter(user=user, folder__isnull=False).exclude(folder__owner=user)
+    }
+    while frontier:
+        nxt: dict = {}
+        for folder_id, role in frontier.items():
+            if permissions.strongest(roles.get(folder_id), role) == roles.get(folder_id):
+                continue
+            roles[folder_id] = role
+        children = Folder.objects.filter(parent_id__in=frontier.keys()).values_list("id", "parent_id")
+        for child_id, parent_id in children:
+            nxt[child_id] = permissions.strongest(nxt.get(child_id), roles[parent_id])
+        frontier = nxt
+    return roles
+
+
+def _require_owner(user, target):
+    if target.owner_id != user.pk:
+        raise PermissionDenied("only the owner can share")

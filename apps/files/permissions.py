@@ -1,14 +1,69 @@
-"""Who can read and edit a file.
+"""Who can read and edit what.
 
-Owner-only for now. Sharing (ad-hoc shares and shared folders) extends these
-two functions, and everything else goes through them: the web UI, the API,
-and the MCP tools.
+Everything that touches a file asks here: the web UI, the API, and the MCP
+tools. A person's role on a file is the strongest of:
+
+- owner, if it's theirs;
+- a share on the file itself;
+- a share on its folder or any folder above it.
+
+Roles are worked out on every request, so removing a share takes effect
+immediately.
 """
+
+from __future__ import annotations
+
+OWNER = "owner"
+EDIT = "edit"
+READ = "read"
+_RANK = {None: 0, READ: 1, EDIT: 2, OWNER: 3}
+
+
+def strongest(*roles):
+    return max(roles, key=lambda role: _RANK[role])
+
+
+def folder_role(user, folder) -> str | None:
+    if folder is None or not user.is_authenticated:
+        return None
+    if folder.owner_id == user.pk:
+        return OWNER
+    from .models import Share
+
+    chain = ancestors(folder)
+    roles = Share.objects.filter(user=user, folder__in=chain).values_list("role", flat=True)
+    return strongest(None, *roles)
+
+
+def file_role(user, file) -> str | None:
+    if not user.is_authenticated:
+        return None
+    if file.owner_id == user.pk:
+        return OWNER
+    from .models import Share
+
+    direct = Share.objects.filter(user=user, file=file).values_list("role", flat=True)
+    inherited = folder_role(user, file.folder) if file.folder_id else None
+    return strongest(None, inherited, *direct)
 
 
 def can_read(user, file) -> bool:
-    return user.is_authenticated and file.owner_id == user.pk
+    return file_role(user, file) is not None
 
 
 def can_edit(user, file) -> bool:
-    return user.is_authenticated and file.owner_id == user.pk
+    return file_role(user, file) in (EDIT, OWNER)
+
+
+def can_add_to_folder(user, folder) -> bool:
+    """Create files or folders inside it. The new file belongs to the folder's owner."""
+    return folder_role(user, folder) in (EDIT, OWNER)
+
+
+def ancestors(folder) -> list:
+    """The folder and every folder above it."""
+    chain = []
+    while folder is not None:
+        chain.append(folder)
+        folder = folder.parent
+    return chain
