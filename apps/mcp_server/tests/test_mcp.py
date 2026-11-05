@@ -1,0 +1,256 @@
+import pytest
+from oauth2_provider.models import AccessToken
+
+from apps.files import services, sharing
+from apps.users.models import User
+
+from .conftest import McpClient, McpError, get, oauth_token
+
+TOOLS = {
+    "list_files", "get_list", "create_list", "add_items", "check_item", "uncheck_item", "update_item",
+    "remove_item", "clear_checked", "share", "unshare", "list_shared", "create_shared_folder",
+}
+
+
+@pytest.fixture
+def aaron(transactional_db):
+    return User.objects.create_user("aaron")
+
+
+@pytest.fixture
+def avery(transactional_db):
+    return User.objects.create_user("avery")
+
+
+# --- discovery and auth --------------------------------------------------------
+
+
+def test_metadata_points_clients_at_our_oauth_server(transactional_db):
+    resource = get("/.well-known/oauth-protected-resource/mcp").json()
+    assert resource["resource"] == "http://testserver/mcp"
+    assert resource["authorization_servers"] == ["http://testserver/o"]
+    issuer = get("/.well-known/oauth-authorization-server/o").json()
+    assert issuer["issuer"] == "http://testserver/o"
+    assert issuer["registration_endpoint"].endswith("/o/register/")
+    assert "S256" in issuer["code_challenge_methods_supported"]
+
+
+def test_no_token_gets_a_401_pointing_at_the_metadata(transactional_db):
+    resp = McpClient(None).raw("tools/list")
+    assert resp.status_code == 401
+    assert 'resource_metadata="http://testserver/.well-known/oauth-protected-resource/mcp"' in resp.headers[
+        "www-authenticate"
+    ]
+
+
+def test_garbage_and_revoked_tokens_are_refused(aaron, connect):
+    assert McpClient("not-a-token").raw("tools/list").status_code == 401
+    client = connect(aaron)
+    assert client.raw("tools/list").status_code == 200
+    AccessToken.objects.all().delete()
+    assert client.raw("tools/list").status_code == 401
+
+
+def test_tokens_for_another_resource_are_refused(aaron):
+    token = oauth_token(aaron, resource="https://elsewhere.example/mcp")
+    assert McpClient(token).raw("tools/list").status_code == 401
+
+
+def test_a_deactivated_person_loses_access(aaron, connect):
+    client = connect(aaron)
+    aaron.is_active = False
+    aaron.save()
+    assert client.raw("tools/list").status_code == 401
+
+
+def test_tokens_are_stored_hashed(aaron, connect):
+    connect(aaron)
+    # The MCP token, and the client-management token registration hands back.
+    assert sorted(AccessToken.objects.values_list("scope", "token")) == [
+        ("oauth2_provider:registration", ""),
+        ("vjournal", ""),
+    ]
+
+
+def test_the_registration_token_cant_call_tools(transactional_db):
+    import json
+
+    from django.test import Client
+
+    reg = Client().post(
+        "/o/register/",
+        data=json.dumps({"redirect_uris": ["https://claude.ai/cb"], "token_endpoint_auth_method": "none"}),
+        content_type="application/json",
+    )
+    assert McpClient(reg.json()["registration_access_token"]).raw("tools/list").status_code == 401
+
+
+def test_all_the_tools_are_there(aaron, connect):
+    tools = connect(aaron).raw("tools/list").json()["result"]["tools"]
+    assert {t["name"] for t in tools} == TOOLS
+    by_name = {t["name"]: t for t in tools}
+    assert by_name["get_list"]["annotations"]["readOnlyHint"] is True
+    assert by_name["clear_checked"]["annotations"]["destructiveHint"] is True
+    assert "user" not in by_name["add_items"]["inputSchema"]["properties"]
+
+
+# --- lists ----------------------------------------------------------------------
+
+
+def test_create_add_check_and_read_a_list(aaron, connect):
+    mcp = connect(aaron)
+    made = mcp.call("create_list", title="Groceries", items=["Bananas", "Milk"])
+    assert made["path"] == "Groceries.list" and made["revision"] == 2
+    milk = next(i for i in made["items"] if i["text"] == "Milk")
+
+    checked = mcp.call("check_item", list="Groceries", item_id=milk["id"], base_revision=2)
+    assert checked["revision"] == 3 and checked["changed"] is True
+
+    again = mcp.call("check_item", list="Groceries", item_id=milk["id"])
+    assert again["changed"] is False and again["revision"] == 3
+
+    read = mcp.call("get_list", list="Groceries.list")
+    assert [(i["text"], i["checked"]) for i in read["items"]] == [("Bananas", False), ("Milk", True)]
+    assert read["revision"] == 3
+
+
+def test_sections_moves_renames_and_removal(aaron, connect):
+    mcp = connect(aaron)
+    mcp.call("create_list", title="Store")
+    added = mcp.call("add_items", list="Store", items=["Spinach", "Cheese"], section="Produce")
+    spinach, cheese = added["results"][0]["id"], added["results"][1]["id"]
+    mcp.call("update_item", list="Store", item_id=cheese, move=True, section="Dairy")
+    mcp.call("update_item", list="Store", item_id=spinach, text="Baby spinach")
+    mcp.call("check_item", list="Store", item_id=spinach)
+    cleared = mcp.call("clear_checked", list="Store")
+    assert [(i["text"], i["section"]) for i in cleared["items"]] == [("Cheese", "Dairy")]
+    removed = mcp.call("remove_item", list="Store", item_id=cheese)
+    assert removed["items"] == []
+
+
+def test_a_stale_base_revision_is_a_clear_conflict(aaron, connect):
+    mcp = connect(aaron)
+    made = mcp.call("create_list", title="Groceries", items=["Milk"])
+    item = made["items"][0]["id"]
+    mcp.call("check_item", list="Groceries", item_id=item)  # someone else's edit
+    with pytest.raises(McpError, match="now at revision 3.*get_list"):
+        mcp.call("remove_item", list="Groceries", item_id=item, base_revision=2)
+    assert len(mcp.call("get_list", list="Groceries")["items"]) == 1
+
+
+def test_errors_are_messages_an_agent_can_act_on(aaron, connect):
+    mcp = connect(aaron)
+    mcp.call("create_list", title="Groceries")
+    with pytest.raises(McpError, match="list_files"):
+        mcp.call("get_list", list="Nope")
+    with pytest.raises(McpError, match="No item with id 'zzz'"):
+        mcp.call("check_item", list="Groceries", item_id="zzz")
+    with pytest.raises(McpError, match="line break"):
+        mcp.call("add_items", list="Groceries", items=["two\nlines"])
+    with pytest.raises(McpError, match="sign in once"):
+        mcp.call("share", path="Groceries", username="nobody")
+
+
+def test_a_failed_batch_changes_nothing(aaron, connect):
+    mcp = connect(aaron)
+    mcp.call("create_list", title="Groceries")
+    with pytest.raises(McpError):
+        mcp.call("add_items", list="Groceries", items=["Fine", ""])
+    assert mcp.call("get_list", list="Groceries")["revision"] == 1
+
+
+# --- sharing -------------------------------------------------------------------
+
+
+def test_sharing_through_the_tools(aaron, avery, connect):
+    mine, theirs = connect(aaron), connect(avery)
+    made = mine.call("create_shared_folder", name="Household", usernames=["avery"])
+    assert made == {"path": "Household", "shares": [{"username": "avery", "role": "edit"}]}
+    mine.call("create_list", title="Groceries", folder="Household", items=["Milk"])
+
+    seen = theirs.call("list_files")["files"]
+    assert [(f["path"], f["role"], f["owner"]) for f in seen] == [
+        ("Shared/aaron/Household/Groceries.list", "edit", "aaron")
+    ]
+    milk = theirs.call("get_list", list="Shared/aaron/Household/Groceries")["items"][0]["id"]
+    done = theirs.call("check_item", list="Shared/aaron/Household/Groceries", item_id=milk)
+    assert done["path"] == "Shared/aaron/Household/Groceries.list"
+    assert mine.call("get_list", list="Household/Groceries")["items"][0]["checked"] is True
+
+    # avery can add a list to the shared folder; aaron owns it
+    theirs.call("create_list", title="Costco", folder="Shared/aaron/Household")
+    assert "Household/Costco.list" in [f["path"] for f in mine.call("list_files")["files"]]
+
+    assert mine.call("list_shared", path="Household")["shares"] == [{"username": "avery", "role": "edit"}]
+    assert [f["path"] for f in theirs.call("list_shared")["files"]] == [
+        "Shared/aaron/Household/Costco.list",
+        "Shared/aaron/Household/Groceries.list",
+    ]
+
+    mine.call("unshare", path="Household", username="avery")
+    assert theirs.call("list_files")["files"] == []
+    with pytest.raises(McpError):
+        theirs.call("get_list", list="Shared/aaron/Household/Groceries")
+
+
+def test_read_only_shares_hold_through_the_tools(aaron, avery, connect):
+    groceries = services.create_list(aaron, "Groceries")
+    services.edit_list(aaron, groceries.file.id, [{"op": "add", "text": "Milk"}])
+    sharing.share(aaron, groceries.file, "avery", "read")
+    theirs = connect(avery)
+    item = theirs.call("get_list", list="Shared/aaron/Groceries")["items"][0]["id"]
+    with pytest.raises(McpError, match="read this list but not edit"):
+        theirs.call("check_item", list="Shared/aaron/Groceries", item_id=item)
+    with pytest.raises(McpError, match="only the owner"):
+        theirs.call("share", path="Shared/aaron/Groceries", username="aaron", role="read")
+
+
+def test_a_create_shared_folder_that_fails_creates_nothing(aaron, connect):
+    mine = connect(aaron)
+    with pytest.raises(McpError, match="sign in once"):
+        mine.call("create_shared_folder", name="Household", usernames=["nobody"])
+    assert mine.call("create_shared_folder", name="Household")["path"] == "Household"
+
+
+def test_someone_elses_private_list_is_invisible(aaron, avery, connect):
+    services.create_list(aaron, "Gifts for Avery")
+    theirs = connect(avery)
+    with pytest.raises(McpError, match="Nothing there"):
+        theirs.call("get_list", list="Shared/aaron/Gifts for Avery")
+
+
+def test_the_consent_page_says_who_its_acting_as(aaron, transactional_db):
+    from django.test import Client
+
+    from .conftest import REDIRECT_URI
+
+    import json
+
+    browser = Client()
+    reg = browser.post(
+        "/o/register/",
+        data=json.dumps({"client_name": "Claude", "redirect_uris": [REDIRECT_URI], "token_endpoint_auth_method": "none"}),
+        content_type="application/json",
+    ).json()
+    browser.force_login(aaron)
+    page = browser.get(
+        "/o/authorize/",
+        {
+            "response_type": "code",
+            "client_id": reg["client_id"],
+            "redirect_uri": REDIRECT_URI,
+            "scope": "vjournal",
+            "code_challenge": "x" * 43,
+            "code_challenge_method": "S256",
+        },
+    ).content.decode()
+    assert "Connect Claude to vJournal?" in page
+    assert "act as <strong>aaron</strong>" in page
+    assert "Read and edit your vJournal lists, and share them" in page
+
+
+def test_consent_needs_a_signed_in_person(transactional_db):
+    from django.test import Client
+
+    resp = Client().get("/o/authorize/", {"response_type": "code", "client_id": "x"})
+    assert resp.status_code == 302 and resp["Location"].startswith("/login/?next=")

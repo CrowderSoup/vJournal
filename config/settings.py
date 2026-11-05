@@ -16,6 +16,11 @@ DEBUG = env("DEBUG")
 ALLOWED_HOSTS = env("ALLOWED_HOSTS")
 CSRF_TRUSTED_ORIGINS = env("CSRF_TRUSTED_ORIGINS")
 
+# Where people and MCP clients reach vJournal, e.g. https://vjournal.crowdersoup.com.
+# The OAuth issuer is PUBLIC_URL/o and the MCP endpoint is PUBLIC_URL/mcp.
+PUBLIC_URL = env("PUBLIC_URL", default="http://localhost:8000").rstrip("/")
+MCP_RESOURCE_URL = f"{PUBLIC_URL}/mcp"
+
 # kamal-proxy terminates TLS and sets X-Forwarded-Proto.
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 if not DEBUG:
@@ -41,6 +46,7 @@ INSTALLED_APPS = [
     "allauth.account",
     "allauth.socialaccount",
     "allauth.socialaccount.providers.openid_connect",
+    "oauth2_provider",
 ]
 
 MIDDLEWARE = [
@@ -74,6 +80,7 @@ TEMPLATES = [
 ]
 
 WSGI_APPLICATION = "config.wsgi.application"
+ASGI_APPLICATION = "config.asgi.application"
 
 DATABASES = {
     "default": env.db("DATABASE_URL", default=f"sqlite:///{BASE_DIR / 'db.sqlite3'}"),
@@ -151,4 +158,29 @@ FILE_STORE_S3 = {
     "region_name": env("FILE_STORE_S3_REGION", default="sfo3"),
     "access_key_id": env("FILE_STORE_S3_ACCESS_KEY_ID", default=""),
     "secret_access_key": env("FILE_STORE_S3_SECRET_ACCESS_KEY", default=""),
+}
+
+# OAuth 2.1 authorization server (django-oauth-toolkit) for MCP clients such as
+# the claude.ai connector. They register themselves (RFC 7591), send people
+# here to approve access, and get tokens scoped to `vjournal`. The tokens act
+# as the person who approved them: they see what that person can see.
+OAUTH2_PROVIDER = {
+    "PKCE_REQUIRED": True,
+    "SCOPES": {"vjournal": "Read and edit your vJournal lists, and share them"},
+    "DEFAULT_SCOPES": ["vjournal"],
+    "ACCESS_TOKEN_EXPIRE_SECONDS": 3600,
+    "REFRESH_TOKEN_EXPIRE_SECONDS": 60 * 60 * 24 * 30,
+    "ROTATE_REFRESH_TOKEN": True,
+    "REFRESH_TOKEN_REUSE_PROTECTION": True,
+    # Clients register before anyone signs in, so registration is open.
+    "DCR_ENABLED": True,
+    "DCR_REGISTRATION_PERMISSION_CLASSES": ("oauth2_provider.dcr.AllowAllDCRPermission",),
+    # Only authorization_code + PKCE (S256) is used; close everything else.
+    "COMPLIANT_BCP_RFC9700_IMPLICIT_GRANT": True,
+    "COMPLIANT_BCP_RFC9700_PASSWORD_GRANT": True,
+    "COMPLIANT_BCP_RFC9700_PKCE_METHOD": True,
+    "COMPLIANT_BCP_RFC9700_ACCESS_TOKEN_TRANSPORT": True,
+    "COMPLIANT_BCP_RFC9700_AUTHZ_RESPONSE_ISS": True,
+    # Store only a hash of each token, never the token itself.
+    "COMPLIANT_BCP_RFC9700_TOKEN_STORAGE": True,
 }
