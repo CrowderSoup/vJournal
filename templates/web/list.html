@@ -11,7 +11,8 @@
   <p class="muted">{{ path|cut:".list" }}{% if not can_edit %} · read-only{% endif %}</p>
 
   <div id="items" data-list="{{ state.file.id }}" data-revision="{{ state.revision }}"
-       data-items-url="{% url 'list-items' state.file.id %}">
+       data-items-url="{% url 'list-items' state.file.id %}"
+       data-events-url="{% url 'list-events' state.file.id %}">
     {% include "web/_items.html" %}
   </div>
 

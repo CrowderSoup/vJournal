@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
 
-from . import listfmt
+from . import events, listfmt
 from .models import File, Folder, Revision, validate_name
 from .permissions import can_add_to_folder, can_edit, can_read
 from .storage import get_store, revision_key
@@ -129,6 +129,10 @@ def edit_list(user, file_id, ops: list[dict], *, base_revision: int | None = Non
         Revision.objects.create(file=file, number=number, author=user, ops=ops, size=len(after))
         file.revision = number
         file.save(update_fields=["revision", "updated_at"])
+        # Tell open pages once it's committed. robust: a failed announcement
+        # is logged and never fails the edit.
+        file_id = file.id
+        transaction.on_commit(lambda: events.publish(file_id, number), robust=True)
     return EditResult(file=file, doc=doc, results=results, changed=True)
 
 
