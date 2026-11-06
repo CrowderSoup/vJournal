@@ -28,9 +28,13 @@ MCP first, UI second. The spec lives in the vault (`Projects/vJournal spec`).
 ## Importing the vault
 
 ```sh
-python manage.py import_notes ~/Notes --owner aaron --dry-run   # report only
-python manage.py import_notes ~/Notes --owner aaron
+python manage.py import_notes ~/Obsidian/Notes --owner CrowderSoup --dry-run   # report only
+python manage.py import_notes ~/Obsidian/Notes --owner CrowderSoup
 ```
+
+`--owner` is the vJournal username (matched ignoring case), which comes from
+Pocket ID; check it in the admin. The folder is wherever the vault lives on
+the machine running the import.
 
 Run it as often as you like. Files match by path: new ones are created,
 changed ones get a new revision, unchanged ones write nothing, and ones gone
