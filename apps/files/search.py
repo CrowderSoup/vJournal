@@ -91,16 +91,17 @@ def search(user, query: str = "", *, tags=(), path: str | None = None, limit: in
     for file_id, name in Tag.objects.filter(file_id__in=[m.file_id for m in rows]).values_list("file_id", "name"):
         tag_names.setdefault(file_id, []).append(name)
 
+    texts = get_store().get_many([entries[m.file_id].file.storage_key for m in rows]) if query else []
     hits = []
-    for meta in rows:
+    for i, meta in enumerate(rows):
         entry = entries[meta.file_id]
-        snippet = _snippet(entry.file, query, full_text) if query else ""
+        snippet = _snippet(texts[i], query, full_text) if query else ""
         hits.append(Hit(entry, note_title(entry.file, meta.frontmatter), tag_names.get(meta.file_id, []), snippet))
     return hits
 
 
-def _snippet(file: File, query: str, full_text: bool) -> str:
-    text = get_store().get(file.storage_key).decode("utf-8", errors="replace").replace("\x00", "")
+def _snippet(data: bytes, query: str, full_text: bool) -> str:
+    text = data.decode("utf-8", errors="replace").replace("\x00", "")
     body = text[notefmt.split_frontmatter(text)[1] :]
     if full_text:
         with connection.cursor() as cursor:
