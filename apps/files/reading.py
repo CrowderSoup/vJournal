@@ -90,7 +90,10 @@ def read_note(user, ref: str) -> dict:
 def backlinks(user, ref: str) -> dict:
     """The notes that link to this one, each with the lines that link."""
     vault = Vault.for_user(user)
-    entry = vault.find_note(ref)
+    return backlinks_in(vault, vault.find_note(ref))
+
+
+def backlinks_in(vault: Vault, entry: sharing.Entry) -> dict:
     links = [
         link
         for link in Link.objects.filter(target=entry.file).exclude(source=entry.file).order_by("source", "position")

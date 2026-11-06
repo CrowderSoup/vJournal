@@ -10,7 +10,12 @@ matched to the owner's files by path from the vault root:
   revisions, and objects stay, and if the path comes back the file is
   restored with its history and gets a new revision only if it changed.
 
-Files are copied byte for byte. Nothing is normalized or rewritten.
+Files are copied byte for byte. Nothing is normalized or rewritten. A
+file's updated_at is its modified time in the vault when its contents
+were imported, not the time of the import, so "recently changed" means
+changed in the vault. An unchanged file's time only ever moves earlier:
+touching a file doesn't make it recent, but files imported before this
+rule get their vault time back. Setting it is not a revision.
 
 Left alone: .obsidian/, .trash/, and anything else starting with a dot;
 symlinks; and names vJournal can't store (see models.validate_name). Lists
@@ -26,6 +31,7 @@ unmounted vault doesn't delete everything.
 from __future__ import annotations
 
 import os
+from datetime import UTC, datetime
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -121,6 +127,8 @@ def import_vault(root, owner, *, dry_run: bool = False, allow_empty: bool = Fals
             continue
 
         if existing is not None:
+            if not dry_run:
+                _keep_mtime(existing.id, disk_path, only_earlier=True)
             if digests.get(existing.id) == sha256(data):
                 if existing.kind == File.Kind.NOTE and indexed.get(existing.id) != (
                     existing.revision,
@@ -136,6 +144,7 @@ def import_vault(root, owner, *, dry_run: bool = False, allow_empty: bool = Fals
                 report.updated.append(path)
                 continue
             result = notes.write_file(existing.id, data, author=owner, ops=[IMPORT_OP])
+            _keep_mtime(existing.id, disk_path)
             if result.changed:
                 report.updated.append(path)
             else:  # an old revision with no recorded hash, same bytes
@@ -146,6 +155,7 @@ def import_vault(root, owner, *, dry_run: bool = False, allow_empty: bool = Fals
             if not dry_run:
                 try:
                     notes.write_file(previous.id, data, author=owner, ops=[IMPORT_OP], restore=True)
+                    _keep_mtime(previous.id, disk_path)
                 except IntegrityError:
                     report.skipped.append((path, "couldn't restore it: something else took the path"))
                     continue
@@ -154,7 +164,8 @@ def import_vault(root, owner, *, dry_run: bool = False, allow_empty: bool = Fals
 
         if not dry_run:
             folder_path, _, name = path.rpartition("/")
-            notes.create_file(owner, folder_for(folder_path), name, data, author=owner, ops=[IMPORT_OP])
+            created = notes.create_file(owner, folder_for(folder_path), name, data, author=owner, ops=[IMPORT_OP])
+            _keep_mtime(created.id, disk_path)
         report.created.append(path)
 
     # Only what is really gone: not skipped, not unreadable, not under a
@@ -170,6 +181,14 @@ def import_vault(root, owner, *, dry_run: bool = False, allow_empty: bool = Fals
     if not dry_run:
         report.links_changed = notes.resolve_links(owner)
     return report
+
+
+def _keep_mtime(file_id, disk_path: Path, *, only_earlier: bool = False) -> None:
+    """updated_at = the file's modified time in the vault. A no-op once set."""
+    mtime = datetime.fromtimestamp(disk_path.stat().st_mtime, tz=UTC)
+    files = File.objects.filter(pk=file_id)
+    files = files.filter(updated_at__gt=mtime) if only_earlier else files.exclude(updated_at=mtime)
+    files.update(updated_at=mtime)
 
 
 def _scan(root: Path) -> _Scan:

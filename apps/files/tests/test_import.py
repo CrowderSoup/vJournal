@@ -6,6 +6,7 @@ import pytest
 from django.conf import settings
 from django.core.management import call_command
 from django.core.management.base import CommandError
+from django.utils import timezone
 
 from apps.files import notefmt, services, sharing
 from apps.files.models import File, Folder, Link, NoteMeta, Revision, Tag
@@ -177,6 +178,31 @@ def test_a_changed_file_gets_a_new_revision(aaron, vault):
     assert sorted(Tag.objects.filter(file=plan).values_list("name", flat=True)) == ["new", "project"]
     assert by_path(aaron, "Projects/assets/diagram.png").revision == 2
     assert by_path(aaron, "Home.md").revision == 1
+
+
+def test_updated_at_is_the_vault_modified_time(aaron, vault):
+    old = 1_700_000_000  # 2023-11-14
+    os.utime(vault / "Home.md", (old, old))
+    import_vault(vault, aaron)
+    home = by_path(aaron, "Home.md")
+    assert home.updated_at.timestamp() == old
+
+    # Touched but unchanged: stays put. Changed: takes the new time.
+    os.utime(vault / "Home.md", (old + 100, old + 100))
+    write(vault, "Projects/Plan.md", b"# Plan v2\n")
+    newer = 1_750_000_000
+    os.utime(vault / "Projects/Plan.md", (newer, newer))
+    import_vault(vault, aaron)
+    assert by_path(aaron, "Home.md").updated_at.timestamp() == old
+    assert by_path(aaron, "Projects/Plan.md").updated_at.timestamp() == newer
+
+
+def test_files_imported_with_the_import_time_get_their_vault_time_back(aaron, vault):
+    import_vault(vault, aaron)
+    File.objects.update(updated_at=timezone.now())  # as imported before this rule
+    import_vault(vault, aaron)
+    disk = (vault / "Home.md").stat().st_mtime
+    assert abs(by_path(aaron, "Home.md").updated_at.timestamp() - disk) < 0.001
 
 
 def test_a_missing_file_is_soft_deleted_and_comes_back(aaron, vault):

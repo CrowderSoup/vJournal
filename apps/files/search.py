@@ -21,6 +21,7 @@ which never holds file contents.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from django.contrib.postgres.search import SearchQuery, SearchRank
@@ -111,4 +112,10 @@ def _snippet(data: bytes, query: str, full_text: bool) -> str:
             )
             body = cursor.fetchone()[0]
     snippet = " ".join(body.split())
-    return snippet if len(snippet) <= SNIPPET_CHARS else snippet[:SNIPPET_CHARS].rstrip() + "…"
+    if len(snippet) <= SNIPPET_CHARS:
+        return snippet
+    # Cut without leaving half a <mark> tag, or one left open.
+    snippet = re.sub(r"<[^>]*$", "", snippet[:SNIPPET_CHARS]).rstrip()
+    if snippet.count("<mark>") > snippet.count("</mark>"):
+        snippet += "</mark>"
+    return snippet + "…"

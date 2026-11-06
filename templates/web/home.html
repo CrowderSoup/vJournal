@@ -2,7 +2,8 @@
 {% block content %}
   <header>
     <h1>Lists</h1>
-    <form method="post" action="{% url 'logout' %}">{% csrf_token %}<button class="quiet" type="submit">Sign out</button></form>
+    <nav class="row"><a class="panel" href="{% url 'notes' %}">Notes</a>
+    <form method="post" action="{% url 'logout' %}">{% csrf_token %}<button class="quiet" type="submit">Sign out</button></form></nav>
   </header>
   <p class="muted">Signed in as {{ user.get_full_name|default:user.username }}.</p>
 

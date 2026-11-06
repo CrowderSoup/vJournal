@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block title %}{% if query or tag %}Search · {% elif folder %}{{ folder }} · {% endif %}Notes · vJournal{% endblock %}
+{% block content %}
+  <header>
+    <a href="{% url 'home' %}">‹ Lists</a>
+  </header>
+  <h1>Notes</h1>
+  {% if crumbs %}
+    <p class="crumbs muted"><a href="{% url 'notes' %}">All notes</a>{% for name, path in crumbs %} / {% if forloop.last %}{{ name }}{% else %}<a href="{% url 'notes' %}?path={{ path|urlencode }}">{{ name }}</a>{% endif %}{% endfor %}</p>
+  {% endif %}
+
+  <form class="row search" method="get" action="{% url 'notes' %}" role="search">
+    <input type="search" name="q" value="{{ query }}" placeholder="Search{% if folder %} in {{ folder }}{% endif %}" aria-label="Search notes" autocomplete="off" enterkeyhint="search">
+    {% if folder %}<input type="hidden" name="path" value="{{ folder }}">{% endif %}
+    {% if tag %}<input type="hidden" name="tag" value="{{ tag }}">{% endif %}
+    <button type="submit">Search</button>
+  </form>
+  {% if tag %}<p class="muted">Tagged <span class="tag">#{{ tag }}</span> · <a href="{% url 'notes' %}{% if query or folder %}?{% if query %}q={{ query|urlencode }}{% endif %}{% if query and folder %}&amp;{% endif %}{% if folder %}path={{ folder|urlencode }}{% endif %}{% endif %}">clear</a></p>{% endif %}
+
+  {% if hits is not None %}
+    {% if hits %}
+      <ul class="plain card files results">{% for hit, snippet in hits %}
+        <li><a href="{% url 'note' hit.entry.file.id %}">
+          <span class="title">{{ hit.title }}</span>
+          <span class="where">{{ hit.entry.path }}</span>
+          {% if snippet %}<span class="snippet">{{ snippet }}</span>{% endif %}
+        </a></li>
+      {% endfor %}</ul>
+    {% else %}
+      <p class="muted">Nothing matches.</p>
+    {% endif %}
+  {% else %}
+    {% if empty %}
+      <p class="muted">No notes yet. Notes come from importing a vault (<code>manage.py import_notes</code>), or from someone sharing a folder with you.</p>
+    {% endif %}
+    {% if recent %}
+      <h2>Recently changed</h2>
+      <ul class="plain card files">{% for hit in recent %}
+        <li><a href="{% url 'note' hit.entry.file.id %}"><span>{{ hit.title }}</span><span class="where">{{ hit.entry.path }}</span></a></li>
+      {% endfor %}</ul>
+    {% endif %}
+    {% if subfolders %}
+      <h2>Folders</h2>
+      <ul class="plain card files">{% for name, path in subfolders %}
+        <li><a href="{% url 'notes' %}?path={{ path|urlencode }}"><span>{{ name }}</span><span class="where">›</span></a></li>
+      {% endfor %}</ul>
+    {% endif %}
+    {% if here %}
+      <h2>{% if folder %}In {{ crumbs|last|first }}{% else %}Top level{% endif %}</h2>
+      <ul class="plain card files">{% for entry in here %}
+        <li><a href="{% url 'note' entry.file.id %}"><span>{{ entry.file.name|slice:":-3" }}</span>{% if entry.role == "read" %}<span class="where">read-only</span>{% endif %}</a></li>
+      {% endfor %}</ul>
+    {% endif %}
+  {% endif %}
+{% endblock %}
