@@ -9,7 +9,7 @@ from .conftest import McpClient, McpError, get, oauth_token
 TOOLS = {
     "list_files", "get_list", "create_list", "add_items", "check_item", "uncheck_item", "update_item",
     "remove_item", "clear_checked", "delete_list", "restore_list", "share", "unshare", "list_shared",
-    "create_shared_folder", "search",
+    "create_shared_folder", "search", "read_note", "backlinks",
 }
 
 
@@ -298,6 +298,24 @@ def test_search_finds_your_notes_and_not_anyone_elses(aaron, avery, connect):
     assert [r["path"] for r in connect(avery).call("search", tags=["project"])["results"]] == ["Secret plan.md"]
     # Notes stay out of list_files, which is for lists.
     assert [f["path"] for f in mine.call("list_files")["files"]] == ["Groceries.list"]
+
+
+def test_read_a_note_follow_its_links_and_see_backlinks(aaron, avery, connect):
+    notes.create_file(aaron, None, "Home.md", b"# Home\nStart at [[Plan]].\n", author=aaron, ops=[{"op": "import"}])
+    notes.create_file(aaron, None, "Plan.md", b"# Plan\nBack [[Home]].\n", author=aaron, ops=[{"op": "import"}])
+    notes.resolve_links(aaron)
+
+    mine = connect(aaron)
+    home = mine.call("read_note", note="[[Home]]")
+    assert home["text"] == "# Home\nStart at [[Plan]].\n"
+    (link,) = home["links"]
+    plan = mine.call("read_note", note=link["path"])
+    assert plan["path"] == "Plan.md"
+    back = mine.call("backlinks", note="Plan")["backlinks"]
+    assert [(b["path"], b["links"][0]["context"]) for b in back] == [("Home.md", "Start at [[Plan]].")]
+
+    with pytest.raises(McpError, match="search to find notes"):
+        connect(avery).call("read_note", note="Shared/aaron/Home")
 
 
 def test_the_consent_page_says_who_its_acting_as(aaron, transactional_db):

@@ -24,6 +24,8 @@ MCP first, UI second. The spec lives in the vault (`Projects/vJournal spec`).
   indexing notes, and resolving links the way Obsidian does.
 - `apps/files/vault.py`: the repeatable vault import behind
   `manage.py import_notes`.
+- `apps/files/reading.py`: reading a note and its backlinks, over what
+  the person can open.
 - `apps/files/search.py`: searching notes by words, tags, and folder,
   over what the person can open. Full text is Postgres (`tsvector`); on
   SQLite the words match file names only.
@@ -80,6 +82,8 @@ through the same services as everything else. The tools:
 
 - Finding things: `list_files`, `get_list`, `search` (notes: words, tags,
   folder)
+- Notes: `read_note` (text, frontmatter, tags, links), `backlinks`. A note
+  is named by path, id, or the way a `[[wikilink]]` names it.
 - Lists: `create_list`, `add_items`, `check_item`, `uncheck_item`,
   `update_item` (rename or move), `remove_item`, `clear_checked`,
   `delete_list` (owner only), `restore_list` (owner only)

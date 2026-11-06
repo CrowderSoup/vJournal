@@ -13,12 +13,15 @@ The server is the only writer, so neither backend needs locking.
 from __future__ import annotations
 
 import functools
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from django.conf import settings
 
 
 MARKDOWN = "text/markdown; charset=utf-8"
+# Below urllib3's default pool of 10 connections per host.
+GET_MANY_WORKERS = 8
 
 
 class FileStore:
@@ -27,6 +30,14 @@ class FileStore:
 
     def get(self, key: str) -> bytes:
         raise NotImplementedError
+
+    def get_many(self, keys: list[str]) -> list[bytes]:
+        """Several objects, in the order asked, fetched in parallel: on Spaces
+        each get is a network round trip. boto3 clients are thread-safe."""
+        if len(keys) <= 1:
+            return [self.get(key) for key in keys]
+        with ThreadPoolExecutor(max_workers=min(GET_MANY_WORKERS, len(keys))) as pool:
+            return list(pool.map(self.get, keys))
 
 
 class LocalFileStore(FileStore):

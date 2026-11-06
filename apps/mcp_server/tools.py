@@ -27,6 +27,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
 from apps.files import listfmt, services, sharing
+from apps.files import reading
 from apps.files import search as note_search
 from apps.files.models import File
 from apps.files.paths import (
@@ -46,7 +47,8 @@ people share. A list is a title and items, optionally grouped in sections. \
 Items have a stable id: use it to check, rename, move, or remove them. Dateless \
 checklists belong here; anything with a due date, owner, or status is a vTodo \
 task instead. Lists shared with you appear under Shared/<owner>/. vJournal also \
-holds notes (Markdown imported from an Obsidian vault); find them with search."""
+holds notes (Markdown imported from an Obsidian vault): find them with search, \
+open one with read_note, and see what links to it with backlinks."""
 
 server = MCPServer(
     "vjournal",
@@ -121,7 +123,9 @@ def _run(fn, args, kwargs):
             "Read it again with get_list and redo the edit if it still makes sense."
         ) from None
     except (PathNotFound, File.DoesNotExist):
-        raise ToolError("Nothing there that you can open. Use list_files to see what you have.") from None
+        raise ToolError(
+            "Nothing there that you can open. Use list_files to see your lists, or search to find notes."
+        ) from None
     except listfmt.ItemNotFound as exc:
         raise ToolError(f"No item with id {exc.item_id!r} in that list. Read it with get_list.") from None
     except (listfmt.ListFormatError, sharing.UnknownUser) as exc:
@@ -184,6 +188,28 @@ def search(
     in <mark></mark>."""
     hits = note_search.search(user, query, tags=tags or (), path=path, limit=limit)
     return {"results": [hit.as_dict() for hit in hits]}
+
+
+@tool(READ_ONLY)
+def read_note(user, note: str) -> dict:
+    """Read a note: its full text, title, frontmatter, tags, and outgoing
+    links. `note` is a path as you see it ("Projects/vJournal spec",
+    "Shared/aaron/Recipes/Lasagna"; .md optional), an id, or a name the way a
+    [[wikilink]] names it ("vJournal spec", or "[[vJournal spec#Phases]]"),
+    resolved as Obsidian would.
+
+    Each link has `target` as written and `path`, the note or attachment it
+    points to (null if it points at nothing you can open). Read a linked
+    note by passing its path back here."""
+    return reading.read_note(user, note)
+
+
+@tool(READ_ONLY)
+def backlinks(user, note: str) -> dict:
+    """The notes that link to a note (named as for read_note), each with
+    the line around every link to it. Up to 50 notes; `more` is true if
+    there are others."""
+    return reading.backlinks(user, note)
 
 
 # --- lists -------------------------------------------------------------------
