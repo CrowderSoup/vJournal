@@ -18,6 +18,7 @@ from django.db import transaction
 
 from . import permissions
 from .models import File, Folder, Share, validate_name
+from .notes import file_path, folder_paths
 
 SHARED_ROOT = "Shared"
 
@@ -103,8 +104,7 @@ def visible_files(user, kinds=(File.Kind.LIST,)) -> list[Entry]:
     Lists only by default: the home page and the MCP list_files tool open
     lists, and an imported vault would bury them under thousands of notes.
     """
-    own = File.objects.filter(owner=user, deleted_at__isnull=True, kind__in=kinds).select_related("folder", "owner")
-    entries = [Entry(file=f, path=f.path, role=permissions.OWNER) for f in own]
+    own = list(File.objects.filter(owner=user, deleted_at__isnull=True, kind__in=kinds).select_related("owner"))
 
     direct = {
         s.file_id: s.role for s in Share.objects.filter(user=user, file__isnull=False).exclude(file__owner=user)
@@ -112,9 +112,16 @@ def visible_files(user, kinds=(File.Kind.LIST,)) -> list[Entry]:
     folder_roles = _folder_roles_for(user)
     live = File.objects.filter(deleted_at__isnull=True, kind__in=kinds)
     shared = live.filter(pk__in=direct.keys()) | live.filter(folder_id__in=folder_roles.keys())
-    for f in shared.exclude(owner=user).select_related("folder", "owner").distinct():
+    shared = list(shared.exclude(owner=user).select_related("owner").distinct())
+
+    # Every folder path at once, rather than walking parents file by file:
+    # an imported vault has hundreds of notes.
+    owners = {f.owner_id for f in own} | {f.owner_id for f in shared}
+    folders = folder_paths(Folder.objects.filter(owner_id__in=owners))
+    entries = [Entry(file=f, path=file_path(f, folders), role=permissions.OWNER) for f in own]
+    for f in shared:
         role = permissions.strongest(None, direct.get(f.id), folder_roles.get(f.folder_id))
-        entries.append(Entry(file=f, path=f"{SHARED_ROOT}/{f.owner.username}/{f.path}", role=role))
+        entries.append(Entry(file=f, path=f"{SHARED_ROOT}/{f.owner.username}/{file_path(f, folders)}", role=role))
 
     entries.sort(key=lambda e: (e.path.startswith(SHARED_ROOT + "/"), e.path.lower()))
     return entries
