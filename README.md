@@ -102,7 +102,13 @@ uv run uvicorn config.asgi:application
 
 ## Deploying
 
-`kamal deploy` (config `config/deploy.yml`, secrets in the gitignored
+Merging to `main` deploys: once the tests pass, the `deploy` job in
+`.forgejo/workflows/test.yml` runs `kamal deploy` on the NUC runner, then
+`manage.py reindex_notes` in the new container. It needs these Actions
+secrets on the repo: `CROWDER_CLOUD_SSH_KEY` (the deploy user's private
+key) and everything in `.kamal/secrets.example`.
+
+By hand, from a laptop: `kamal deploy` (config `config/deploy.yml`, secrets in the gitignored
 `.kamal/secrets`, see `.kamal/secrets.example`). The image builds on the
 droplet. Infrastructure and first-deploy steps live in the crowder-cloud
 repo (`docs/vjournal.md`). `python manage.py export_files --output -` writes
