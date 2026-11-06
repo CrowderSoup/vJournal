@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import live, views
+from . import api, live, views
 
 urlpatterns = [
     path("", views.home, name="home"),
@@ -17,4 +17,6 @@ urlpatterns = [
     path("notes/", views.notes_home, name="notes"),
     path("n/<uuid:file_id>/", views.note_detail, name="note"),
     path("a/<uuid:file_id>", views.attachment, name="attachment"),
+    path("api/vault/plan", api.plan, name="vault-plan"),
+    path("api/vault/push", api.push, name="vault-push"),
 ]
