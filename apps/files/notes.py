@@ -1,0 +1,291 @@
+"""Notes and attachments: storing them and indexing what notes contain.
+
+Writes follow apps.files.services: the new object goes into the store
+first, and the database points at it only when the transaction commits.
+Contents are stored byte for byte. Nothing here rewrites a note, so syntax
+vJournal doesn't understand (callouts, Dataview, ...) survives as written.
+
+A note's links, tags, and frontmatter are re-extracted (apps.files.notefmt)
+in the same transaction that makes a revision current, so the index always
+matches NoteMeta.revision.
+
+Links resolve the way Obsidian resolves them, among the owner's live files:
+
+1. `./x` and `../x` are relative to the linking note's folder.
+2. A link without an extension means the .md note first, then a file with
+   exactly that name ([[photo.png]], or an attachment with no extension).
+3. A full path from the vault root wins ([[Projects/Plan]]).
+4. Otherwise any file whose path ends with the link ([[Plan]] or
+   [[Projects/Plan]] for Work/Projects/Plan.md). If several match, the one in
+   the linking note's folder, then the shortest path.
+
+Matching ignores case. A link that matches nothing is kept with no target,
+and resolve_links() picks it up once the file exists.
+"""
+
+from __future__ import annotations
+
+import mimetypes
+import posixpath
+import unicodedata
+from collections import defaultdict
+from dataclasses import dataclass
+
+from django.db import transaction
+from django.utils import timezone
+
+from . import notefmt
+from .models import File, Folder, Link, NoteMeta, Revision, Tag, validate_name
+from .services import sha256
+from .storage import MARKDOWN, get_store, revision_key
+
+NOTE_SUFFIX = ".md"
+KINDS = (File.Kind.NOTE, File.Kind.ATTACHMENT)
+
+
+@dataclass
+class WriteResult:
+    file: File
+    changed: bool  # a new revision was written
+    restored: bool = False  # it had been deleted and is live again
+
+
+def kind_for(name: str) -> str:
+    return File.Kind.NOTE if name.lower().endswith(NOTE_SUFFIX) else File.Kind.ATTACHMENT
+
+
+def content_type_for(file: File) -> str:
+    if file.kind != File.Kind.ATTACHMENT:
+        return MARKDOWN
+    guessed, _ = mimetypes.guess_type(file.name)
+    return guessed or "application/octet-stream"
+
+
+def create_file(owner, folder: Folder | None, name: str, data: bytes, *, author=None, ops: list) -> File:
+    """A new note or attachment (by its name), at revision 1."""
+    validate_name(name)
+    with transaction.atomic():
+        file = File.objects.create(owner=owner, folder=folder, name=name, kind=kind_for(name), revision=1)
+        _put_revision(file, 1, data, author, ops)
+        if file.kind == File.Kind.NOTE:
+            index_note(file, data)
+    return file
+
+
+def write_file(file_id, data: bytes, *, author=None, ops: list, restore: bool = False) -> WriteResult:
+    """Make `data` the file's current contents.
+
+    Writes a revision only if the bytes differ from the current revision, so
+    writing the same thing twice changes nothing. With restore=True a
+    deleted file comes back (raises IntegrityError if another live file has
+    taken its path).
+    """
+    with transaction.atomic():
+        file = File.objects.select_for_update(of=("self",)).select_related("folder").get(pk=file_id, kind__in=KINDS)
+        fields = []
+        restored = restore and file.deleted_at is not None
+        if restored:
+            file.deleted_at = None
+            fields.append("deleted_at")
+
+        changed = current_sha256(file) != sha256(data)
+        if changed:
+            number = file.revision + 1
+            _put_revision(file, number, data, author, ops)
+            file.revision = number
+            fields.append("revision")
+        if fields:
+            file.save(update_fields=fields + ["updated_at"])
+        if file.kind == File.Kind.NOTE and (changed or not index_is_current(file)):
+            index_note(file, data)
+    return WriteResult(file=file, changed=changed, restored=restored)
+
+
+def mark_deleted(file: File) -> None:
+    """Soft delete, as for lists: the row, revisions, and objects stay."""
+    now = timezone.now()
+    File.objects.filter(pk=file.pk, deleted_at__isnull=True).update(deleted_at=now, updated_at=now)
+
+
+def current_sha256(file: File) -> str | None:
+    digest = Revision.objects.filter(file=file, number=file.revision).values_list("sha256", flat=True).first()
+    if digest is None:
+        return None
+    if not digest:  # written before revisions recorded a hash
+        return sha256(get_store().get(file.storage_key))
+    return digest
+
+
+def index_is_current(file: File) -> bool:
+    return NoteMeta.objects.filter(
+        file=file, revision=file.revision, parser_version=notefmt.PARSER_VERSION
+    ).exists()
+
+
+def index_note(file: File, data: bytes, resolver: LinkResolver | None = None) -> None:
+    """Replace the note's frontmatter, links, and tags with what its current
+    contents hold. Links resolve against `resolver` if given; otherwise they
+    are stored unresolved (except [[#Heading]] in the same note) until
+    resolve_links() runs."""
+    parsed = notefmt.parse(data.decode("utf-8", errors="replace"))
+    with transaction.atomic():
+        NoteMeta.objects.update_or_create(
+            file=file,
+            defaults={
+                "revision": file.revision,
+                "parser_version": notefmt.PARSER_VERSION,
+                "frontmatter": _clean(parsed.frontmatter),
+                "frontmatter_valid": parsed.frontmatter_valid,
+            },
+        )
+        Link.objects.filter(source=file).delete()
+        source_path = file.path if resolver is not None else ""
+        Link.objects.bulk_create(
+            Link(
+                source=file,
+                target=_target(file, link.target, source_path, resolver),
+                target_path=_clean(link.target),
+                subpath=_clean(link.subpath),
+                alias=_clean(link.alias),
+                embed=link.embed,
+                position=link.position,
+            )
+            for link in parsed.links
+        )
+        Tag.objects.filter(file=file).delete()
+        Tag.objects.bulk_create(
+            Tag(
+                file=file,
+                name=_clean(tag.name),
+                key=_clean(tag.key),
+                in_frontmatter=tag.in_frontmatter,
+                in_body=tag.in_body,
+            )
+            for tag in parsed.tags
+        )
+
+
+def resolve_links(owner) -> int:
+    """Point every link in the owner's notes at the file it names now.
+    Returns how many links changed target."""
+    folders = folder_paths(Folder.objects.filter(owner=owner))
+    resolver = LinkResolver.for_owner(owner, folders)
+    changed = []
+    links = Link.objects.filter(source__owner=owner).select_related("source").order_by("pk")
+    for link in links.iterator(chunk_size=2000):
+        source_path = file_path(link.source, folders)
+        target = _target(link.source, link.target_path, source_path, resolver)
+        target_id = target.pk if target is not None else None
+        if link.target_id != target_id:
+            link.target_id = target_id
+            changed.append(link)
+    Link.objects.bulk_update(changed, ["target"], batch_size=500)
+    return len(changed)
+
+
+class LinkResolver:
+    """Finds the file a link names, the way Obsidian does (see the module
+    docstring). Built from a snapshot of one owner's live files."""
+
+    def __init__(self, files: list[tuple[File, str]]):
+        self._by_path: dict[str, list[tuple[File, str]]] = defaultdict(list)
+        self._by_name: dict[str, list[tuple[File, str]]] = defaultdict(list)
+        for file, path in files:
+            self._by_path[_fold(path)].append((file, path))
+            self._by_name[_fold(posixpath.basename(path))].append((file, path))
+
+    @classmethod
+    def for_owner(cls, owner, folders: dict | None = None) -> LinkResolver:
+        if folders is None:
+            folders = folder_paths(Folder.objects.filter(owner=owner))
+        files = File.objects.filter(owner=owner, deleted_at__isnull=True).only("id", "name", "folder", "kind")
+        return cls([(f, file_path(f, folders)) for f in files])
+
+    def resolve(self, target: str, source_path: str) -> File | None:
+        wanted = target.replace("\\", "/").strip()
+        source_dir = posixpath.dirname(source_path)
+        if wanted.startswith(("./", "../")):
+            wanted = posixpath.normpath(posixpath.join(source_dir, wanted))
+            if wanted == ".." or wanted.startswith("../"):
+                return None
+        wanted = wanted.strip("/")
+        if not wanted:
+            return None
+        candidates = [wanted] if wanted.lower().endswith(NOTE_SUFFIX) else [wanted + NOTE_SUFFIX, wanted]
+        for candidate in candidates:
+            if exact := self._by_path.get(_fold(candidate)):
+                return _best(exact, candidate, source_dir)
+        for candidate in candidates:
+            tail = "/" + _fold(candidate)
+            matches = [
+                (f, p) for f, p in self._by_name.get(_fold(posixpath.basename(candidate)), []) if ("/" + _fold(p)).endswith(tail)
+            ]
+            if matches:
+                return _best(matches, candidate, source_dir)
+        return None
+
+
+def folder_paths(folders) -> dict:
+    """Folder id -> path, for a set of folders that includes every parent."""
+    rows = {f.pk: (f.parent_id, f.name) for f in folders}
+    paths: dict = {}
+
+    def path(folder_id):
+        if folder_id not in paths:
+            parent, name = rows[folder_id]
+            paths[folder_id] = name if parent is None else f"{path(parent)}/{name}"
+        return paths[folder_id]
+
+    for folder_id in rows:
+        path(folder_id)
+    return paths
+
+
+def file_path(file: File, folders: dict) -> str:
+    return f"{folders[file.folder_id]}/{file.name}" if file.folder_id else file.name
+
+
+# --- helpers ---------------------------------------------------------------------
+
+
+def _put_revision(file: File, number: int, data: bytes, author, ops: list) -> None:
+    get_store().put(revision_key(file.id, number), data, content_type_for(file))
+    Revision.objects.create(file=file, number=number, author=author, ops=ops, size=len(data), sha256=sha256(data))
+
+
+def _target(source: File, target_path: str, source_path: str, resolver: LinkResolver | None) -> File | None:
+    if not target_path:  # [[#Heading]]: this note
+        return source
+    if resolver is None:
+        return None
+    return resolver.resolve(target_path, source_path)
+
+
+def _best(matches: list[tuple[File, str]], wanted: str, source_dir: str) -> File:
+    def rank(match):
+        _, path = match
+        return (
+            not path.endswith(wanted),  # same case as written
+            posixpath.dirname(path) != source_dir,  # next to the linking note
+            path.count("/"),  # closest to the vault root
+            len(path),
+            path,
+        )
+
+    return min(matches, key=rank)[0]
+
+
+def _fold(text: str) -> str:
+    # NFC first: a vault synced from a Mac can have decomposed file names.
+    return unicodedata.normalize("NFC", text).casefold()
+
+
+def _clean(value):
+    """Postgres text and jsonb can't hold NUL characters."""
+    if isinstance(value, str):
+        return value.replace("\x00", "")
+    if isinstance(value, list):
+        return [_clean(v) for v in value]
+    if isinstance(value, dict):
+        return {_clean(k): _clean(v) for k, v in value.items()}
+    return value

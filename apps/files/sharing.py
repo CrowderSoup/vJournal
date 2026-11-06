@@ -95,17 +95,22 @@ class Entry:
         }
 
 
-def visible_files(user) -> list[Entry]:
-    """Everything this person can open: their own files, then what others
-    share with them under Shared/<owner>/. Deleted lists are left out."""
-    own = File.objects.filter(owner=user, deleted_at__isnull=True).select_related("folder", "owner")
+def visible_files(user, kinds=(File.Kind.LIST,)) -> list[Entry]:
+    """Everything of these kinds this person can open: their own files, then
+    what others share with them under Shared/<owner>/. Deleted files are left
+    out.
+
+    Lists only by default: the home page and the MCP list_files tool open
+    lists, and an imported vault would bury them under thousands of notes.
+    """
+    own = File.objects.filter(owner=user, deleted_at__isnull=True, kind__in=kinds).select_related("folder", "owner")
     entries = [Entry(file=f, path=f.path, role=permissions.OWNER) for f in own]
 
     direct = {
         s.file_id: s.role for s in Share.objects.filter(user=user, file__isnull=False).exclude(file__owner=user)
     }
     folder_roles = _folder_roles_for(user)
-    live = File.objects.filter(deleted_at__isnull=True)
+    live = File.objects.filter(deleted_at__isnull=True, kind__in=kinds)
     shared = live.filter(pk__in=direct.keys()) | live.filter(folder_id__in=folder_roles.keys())
     for f in shared.exclude(owner=user).select_related("folder", "owner").distinct():
         role = permissions.strongest(None, direct.get(f.id), folder_roles.get(f.folder_id))
