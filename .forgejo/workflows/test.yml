@@ -77,16 +77,22 @@ jobs:
         env:
           SSH_PRIVATE_KEY: ${{ secrets.CROWDER_CLOUD_SSH_KEY }}
         run: |
-          mkdir -p -m 700 ~/.ssh
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          # Kamal reads ~/.ssh/crowder-cloud (config/deploy.yml). Plain ssh,
+          # which the Docker CLI uses, finds the same key at its default
+          # path. No ~/.ssh/config: ssh refuses one whose owner or mode it
+          # doesn't like, and the runner's container trips that check.
           printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/crowder-cloud
           chmod 600 ~/.ssh/crowder-cloud
+          cp ~/.ssh/crowder-cloud ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
           # The droplet's host keys, pinned rather than trusted on first use.
           cat > ~/.ssh/known_hosts <<KEYS
           $DROPLET ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHWr1ZGPQoOy4esry+LW+nkrpcLEp3F9epnzVmBeqYwl
           $DROPLET ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBIdEvUZJW2WKjua8lY6SFDgg8ePsbxYl2qlodWW6tR4BE75KXLMBfBFKVGRy5+vnuCbFCDpzlyu/wYXkkW9jqMY=
           KEYS
-          # Plain ssh (the Docker CLI) needs the key too, not just Kamal.
-          printf 'Host %s\n  User deploy\n  IdentityFile ~/.ssh/crowder-cloud\n' "$DROPLET" > ~/.ssh/config
+          chmod 644 ~/.ssh/known_hosts
       - name: Write Kamal secrets
         run: |
           cat > .kamal/secrets <<'SECRETS'
