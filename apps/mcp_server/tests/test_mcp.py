@@ -1,7 +1,7 @@
 import pytest
 from oauth2_provider.models import AccessToken
 
-from apps.files import services, sharing
+from apps.files import notes, services, sharing
 from apps.users.models import User
 
 from .conftest import McpClient, McpError, get, oauth_token
@@ -9,7 +9,7 @@ from .conftest import McpClient, McpError, get, oauth_token
 TOOLS = {
     "list_files", "get_list", "create_list", "add_items", "check_item", "uncheck_item", "update_item",
     "remove_item", "clear_checked", "delete_list", "restore_list", "share", "unshare", "list_shared",
-    "create_shared_folder",
+    "create_shared_folder", "search",
 }
 
 
@@ -278,6 +278,26 @@ def test_someone_elses_private_list_is_invisible(aaron, avery, connect):
     theirs = connect(avery)
     with pytest.raises(McpError, match="Nothing there"):
         theirs.call("get_list", list="Shared/aaron/Gifts for Avery")
+
+
+# --- notes ----------------------------------------------------------------------
+
+
+def test_search_finds_your_notes_and_not_anyone_elses(aaron, avery, connect):
+    notes.create_file(aaron, None, "Plan.md", b"# Plan\n#project\n", author=aaron, ops=[{"op": "import"}])
+    notes.create_file(aaron, None, "Diary.md", b"Dear diary.\n", author=aaron, ops=[{"op": "import"}])
+    notes.create_file(avery, None, "Secret plan.md", b"#project\n", author=avery, ops=[{"op": "import"}])
+    services.create_list(aaron, "Groceries")
+
+    mine = connect(aaron)
+    results = mine.call("search", tags=["project"])["results"]
+    assert [(r["path"], r["title"], r["tags"], r["role"]) for r in results] == [
+        ("Plan.md", "Plan", ["project"], "owner")
+    ]
+    assert {r["path"] for r in mine.call("search")["results"]} == {"Plan.md", "Diary.md"}
+    assert [r["path"] for r in connect(avery).call("search", tags=["project"])["results"]] == ["Secret plan.md"]
+    # Notes stay out of list_files, which is for lists.
+    assert [f["path"] for f in mine.call("list_files")["files"]] == ["Groceries.list"]
 
 
 def test_the_consent_page_says_who_its_acting_as(aaron, transactional_db):

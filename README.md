@@ -24,6 +24,9 @@ MCP first, UI second. The spec lives in the vault (`Projects/vJournal spec`).
   indexing notes, and resolving links the way Obsidian does.
 - `apps/files/vault.py`: the repeatable vault import behind
   `manage.py import_notes`.
+- `apps/files/search.py`: searching notes by words, tags, and folder,
+  over what the person can open. Full text is Postgres (`tsvector`); on
+  SQLite the words match file names only.
 
 ## Importing the vault
 
@@ -47,6 +50,12 @@ and a folder with no files is refused unless you pass `--allow-empty`.
 It needs the same database and file store as the running site
 (`DATABASE_URL`, `FILE_STORE=s3`, and the `FILE_STORE_S3_*` settings).
 
+`python manage.py reindex_notes` rebuilds the index (links, tags,
+frontmatter, search) of notes indexed from an older revision or by an older
+parser, reading them from the file store. It writes no revisions. Run it
+after a deploy that bumps `notefmt.PARSER_VERSION`; `--all` redoes every
+note.
+
 ## Sign-in
 
 Pocket ID (`id.crowdersoup.com`) is the only way in: no passwords, no sign-up
@@ -69,7 +78,8 @@ says sign-in isn't set up.
 and the Geralds. Every tool acts as the person who approved the connection,
 through the same services as everything else. The tools:
 
-- Finding things: `list_files`, `get_list`
+- Finding things: `list_files`, `get_list`, `search` (notes: words, tags,
+  folder)
 - Lists: `create_list`, `add_items`, `check_item`, `uncheck_item`,
   `update_item` (rename or move), `remove_item`, `clear_checked`,
   `delete_list` (owner only), `restore_list` (owner only)

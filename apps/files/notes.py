@@ -27,11 +27,14 @@ from __future__ import annotations
 
 import mimetypes
 import posixpath
+import re
 import unicodedata
 from collections import defaultdict
 from dataclasses import dataclass
 
-from django.db import transaction
+from django.contrib.postgres.search import SearchVector
+from django.db import connection, transaction
+from django.db.models import TextField, Value
 from django.utils import timezone
 
 from . import notefmt
@@ -41,6 +44,11 @@ from .storage import MARKDOWN, get_store, revision_key
 
 NOTE_SUFFIX = ".md"
 KINDS = (File.Kind.NOTE, File.Kind.ATTACHMENT)
+# Postgres text search configuration: English stemming, so "running" finds "run".
+SEARCH_CONFIG = "english"
+# A tsvector holds at most 1 MB. Notes are far smaller; this only guards
+# against a pasted log or dump.
+MAX_INDEXED_CHARS = 500_000
 
 
 @dataclass
@@ -127,7 +135,8 @@ def index_note(file: File, data: bytes, resolver: LinkResolver | None = None) ->
     contents hold. Links resolve against `resolver` if given; otherwise they
     are stored unresolved (except [[#Heading]] in the same note) until
     resolve_links() runs."""
-    parsed = notefmt.parse(data.decode("utf-8", errors="replace"))
+    text = data.decode("utf-8", errors="replace")
+    parsed = notefmt.parse(text)
     with transaction.atomic():
         NoteMeta.objects.update_or_create(
             file=file,
@@ -138,6 +147,8 @@ def index_note(file: File, data: bytes, resolver: LinkResolver | None = None) ->
                 "frontmatter_valid": parsed.frontmatter_valid,
             },
         )
+        if connection.vendor == "postgresql":
+            NoteMeta.objects.filter(pk=file.pk).update(search=_search_vector(file, text, parsed))
         Link.objects.filter(source=file).delete()
         source_path = file.path if resolver is not None else ""
         Link.objects.bulk_create(
@@ -251,6 +262,35 @@ def file_path(file: File, folders: dict) -> str:
 def _put_revision(file: File, number: int, data: bytes, author, ops: list) -> None:
     get_store().put(revision_key(file.id, number), data, content_type_for(file))
     Revision.objects.create(file=file, number=number, author=author, ops=ops, size=len(data), sha256=sha256(data))
+
+
+def note_title(file: File, frontmatter: dict) -> str:
+    """The frontmatter's title if it has one, otherwise the file name without .md."""
+    title = frontmatter.get("title")
+    if isinstance(title, str) and title.strip():
+        return title.strip()
+    name = file.name
+    return name[: -len(NOTE_SUFFIX)] if name.lower().endswith(NOTE_SUFFIX) else name
+
+
+def _search_vector(file: File, text: str, parsed: notefmt.ParsedNote):
+    body = text[parsed.body_start :][:MAX_INDEXED_CHARS]
+    aliases = parsed.frontmatter.get("aliases") or parsed.frontmatter.get("alias") or []
+    if isinstance(aliases, str):
+        aliases = [aliases]
+    title = " ".join([note_title(file, parsed.frontmatter), file.name, *(a for a in aliases if isinstance(a, str))])
+    headings = " ".join(m.group(1) for m in _HEADING.finditer(body))
+    # Nested tags (#project/vjournal) count as each part.
+    tags = " ".join(t.name.replace("/", " ") for t in parsed.tags)
+    folder = file.folder.path.replace("/", " ") if file.folder_id else ""
+
+    def part(value: str, weight: str):
+        return SearchVector(Value(_clean(value), output_field=TextField()), weight=weight, config=SEARCH_CONFIG)
+
+    return part(title, "A") + part(f"{tags} {headings}", "B") + part(folder, "C") + part(body, "D")
+
+
+_HEADING = re.compile(r"^#{1,6}[ \t]+(.+?)[ \t#]*$", re.MULTILINE)
 
 
 def _target(source: File, target_path: str, source_path: str, resolver: LinkResolver | None) -> File | None:

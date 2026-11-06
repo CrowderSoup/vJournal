@@ -27,6 +27,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
 from apps.files import listfmt, services, sharing
+from apps.files import search as note_search
 from apps.files.models import File
 from apps.files.paths import (
     PathNotFound,
@@ -44,7 +45,8 @@ vJournal holds plain-text lists (groceries, packing, household chores) that \
 people share. A list is a title and items, optionally grouped in sections. \
 Items have a stable id: use it to check, rename, move, or remove them. Dateless \
 checklists belong here; anything with a due date, owner, or status is a vTodo \
-task instead. Lists shared with you appear under Shared/<owner>/."""
+task instead. Lists shared with you appear under Shared/<owner>/. vJournal also \
+holds notes (Markdown imported from an Obsidian vault); find them with search."""
 
 server = MCPServer(
     "vjournal",
@@ -162,6 +164,26 @@ def get_list(user, list: str) -> dict:
     "Shared/aaron/Household/Groceries", or a list id."""
     file = resolve_file(user, list)
     return _list_result(user, services.get_list(user, file.id))
+
+
+@tool(READ_ONLY)
+def search(
+    user, query: str = "", tags: list[str] | None = None, path: str | None = None, limit: int = 10
+) -> dict:
+    """Search your notes (Markdown imported from an Obsidian vault), and notes
+    shared with you. Lists aren't searched: use list_files for those.
+
+    `query` is words, with English stemming; "exact phrase", -excluded, and
+    or work. Titles count most, then tags and headings, folders, and the
+    body. Leave it empty to list notes, most recently changed first. `tags`
+    keeps notes that have every one ("project" also matches
+    #project/vjournal). `path` keeps notes in that folder or below it, e.g.
+    "Projects". `limit` is 1 to 50.
+
+    Each result has the note's path, title, tags, and a snippet with matches
+    in <mark></mark>."""
+    hits = note_search.search(user, query, tags=tags or (), path=path, limit=limit)
+    return {"results": [hit.as_dict() for hit in hits]}
 
 
 # --- lists -------------------------------------------------------------------

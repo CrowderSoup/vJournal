@@ -33,9 +33,11 @@ import json
 import re
 from dataclasses import dataclass, field
 
-# Bump when parse() would find something different in the same text. The
-# next import then re-indexes every note, without writing revisions.
-PARSER_VERSION = 1
+# Bump when parse() would find something different in the same text, or
+# when what apps.files.notes.index_note stores changes. The next import (or
+# manage.py reindex_notes) then re-indexes every note, without writing
+# revisions. 2: the full-text search vector.
+PARSER_VERSION = 2
 
 _BOM = "﻿"
 _DELIMITER = re.compile(r"---[ \t]*")

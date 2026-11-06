@@ -8,6 +8,7 @@ matter of exporting the latest object for every file.
 import uuid
 
 from django.conf import settings
+from django.contrib.postgres.search import SearchVectorField
 from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models import Q
@@ -142,6 +143,10 @@ class NoteMeta(models.Model):
     frontmatter = models.JSONField(default=dict)
     # False when the frontmatter had lines the parser couldn't read.
     frontmatter_valid = models.BooleanField(default=True)
+    # Full-text index for apps.files.search (Postgres only; null elsewhere).
+    # Lexemes and positions, not the text: Postgres still never holds file
+    # contents. Weighted: title A, tags and headings B, folders C, body D.
+    search = SearchVectorField(null=True, editable=False)
 
 
 class Link(models.Model):
