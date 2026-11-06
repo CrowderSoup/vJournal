@@ -20,12 +20,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from django.core.exceptions import PermissionDenied
-from django.db import transaction
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.db import IntegrityError, transaction
+from django.utils import timezone
 
 from . import events, listfmt
 from .models import File, Folder, Revision, validate_name
-from .permissions import can_add_to_folder, can_edit, can_read
+from .permissions import can_add_to_folder, can_edit, can_read, grant_role
 from .storage import get_store, revision_key
 
 LIST_SUFFIX = ".list"
@@ -99,11 +100,12 @@ def get_list(user, file_id) -> ListState:
 
 
 def delete_list(user, file_id) -> dict:
-    """Remove a list from the index. Only the owner can.
+    """Hide a list. Only the owner can.
 
-    Shares go with it, so anyone it was shared with loses access. The
-    revision objects stay in the store: this drops the database rows, not
-    the history written for each revision.
+    The file, its shares, and its revision rows stay, so the owner can
+    restore it with its history. Until then it is missing from every index
+    and direct links, for the owner and for anyone it was shared with.
+    Revision objects stay in the store. Nothing is purged.
     """
     with transaction.atomic():
         file = _get_list_file(file_id, lock=True)
@@ -112,13 +114,53 @@ def delete_list(user, file_id) -> dict:
         if file.owner_id != user.pk:
             raise PermissionDenied("only the owner can delete a list")
         result = {"id": str(file.id), "path": file.path, "revision": file.revision}
+        file.deleted_at = timezone.now()
+        file.save(update_fields=["deleted_at", "updated_at"])
         file_id = file.id
         revision = file.revision
-        file.delete()
         # Open pages re-check access and end. robust: a failed announcement
         # is logged and never fails the delete.
         transaction.on_commit(lambda: events.publish(file_id, revision), robust=True)
     return result
+
+
+def deleted_lists(user) -> list[File]:
+    """Lists this person deleted, newest first. Only their own."""
+    return list(
+        File.objects.filter(owner=user, kind=File.Kind.LIST, deleted_at__isnull=False)
+        .select_related("folder")
+        .order_by("-deleted_at", "name")
+    )
+
+
+def restore_list(user, file_id) -> ListState:
+    """Bring back a list the owner deleted, with its shares and revisions.
+
+    Editors and other people it was shared with are refused. Everyone else
+    gets not-found, the same as a list that isn't there.
+    """
+    with transaction.atomic():
+        file = (
+            File.objects.select_for_update(of=("self",))
+            .select_related("folder", "owner")
+            .get(pk=file_id, kind=File.Kind.LIST)
+        )
+        if file.owner_id != user.pk:
+            if grant_role(user, file) is not None:
+                raise PermissionDenied("only the owner can restore a list")
+            raise File.DoesNotExist
+        if file.deleted_at is None:
+            raise ValidationError("that list isn't deleted")
+        previous = file.deleted_at
+        file.deleted_at = None
+        try:
+            # Savepoint: a name clash must not abort the caller's transaction.
+            with transaction.atomic():
+                file.save(update_fields=["deleted_at", "updated_at"])
+        except IntegrityError:
+            file.deleted_at = previous
+            raise ValidationError("There's already a list with that name there.") from None
+    return ListState(file=file, doc=_load(file))
 
 
 def edit_list(user, file_id, ops: list[dict], *, base_revision: int | None = None) -> EditResult:
@@ -160,7 +202,7 @@ def edit_list(user, file_id, ops: list[dict], *, base_revision: int | None = Non
 
 
 def _get_list_file(file_id, *, lock: bool = False) -> File:
-    qs = File.objects.select_related("folder").filter(kind=File.Kind.LIST)
+    qs = File.objects.select_related("folder").filter(kind=File.Kind.LIST, deleted_at__isnull=True)
     if lock:
         # Lock only the file row: FOR UPDATE on a join would also lock folders.
         qs = qs.select_for_update(of=("self",))

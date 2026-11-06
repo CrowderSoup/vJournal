@@ -65,12 +65,23 @@ class File(models.Model):
     revision = models.PositiveIntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+    # Set when the owner deletes the list. The row, its shares, and its
+    # revisions stay so it can be restored. Null means the list is live.
+    # Nothing here purges deleted lists.
+    deleted_at = models.DateTimeField(null=True, blank=True, db_index=True)
 
     class Meta:
         constraints = [
-            models.UniqueConstraint(fields=["owner", "folder", "name"], name="file_unique_name"),
+            # Deleted lists don't occupy the name, so a new list can reuse it.
             models.UniqueConstraint(
-                fields=["owner", "name"], condition=Q(folder__isnull=True), name="file_unique_root_name"
+                fields=["owner", "folder", "name"],
+                condition=Q(deleted_at__isnull=True),
+                name="file_unique_name",
+            ),
+            models.UniqueConstraint(
+                fields=["owner", "name"],
+                condition=Q(folder__isnull=True, deleted_at__isnull=True),
+                name="file_unique_root_name",
             ),
         ]
 

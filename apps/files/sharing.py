@@ -97,15 +97,16 @@ class Entry:
 
 def visible_files(user) -> list[Entry]:
     """Everything this person can open: their own files, then what others
-    share with them under Shared/<owner>/."""
-    own = File.objects.filter(owner=user).select_related("folder", "owner")
+    share with them under Shared/<owner>/. Deleted lists are left out."""
+    own = File.objects.filter(owner=user, deleted_at__isnull=True).select_related("folder", "owner")
     entries = [Entry(file=f, path=f.path, role=permissions.OWNER) for f in own]
 
     direct = {
         s.file_id: s.role for s in Share.objects.filter(user=user, file__isnull=False).exclude(file__owner=user)
     }
     folder_roles = _folder_roles_for(user)
-    shared = File.objects.filter(pk__in=direct.keys()) | File.objects.filter(folder_id__in=folder_roles.keys())
+    live = File.objects.filter(deleted_at__isnull=True)
+    shared = live.filter(pk__in=direct.keys()) | live.filter(folder_id__in=folder_roles.keys())
     for f in shared.exclude(owner=user).select_related("folder", "owner").distinct():
         role = permissions.strongest(None, direct.get(f.id), folder_roles.get(f.folder_id))
         entries.append(Entry(file=f, path=f"{SHARED_ROOT}/{f.owner.username}/{f.path}", role=role))

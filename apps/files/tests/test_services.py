@@ -1,11 +1,12 @@
 import threading
 
 import pytest
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import connection
 
 from apps.files import listfmt, services, sharing
 from apps.files.models import File, Folder, Revision, Share
+from apps.files.paths import resolve_file
 from apps.files.storage import get_store, revision_key
 from apps.users.models import User
 
@@ -94,31 +95,40 @@ def test_a_batch_is_all_or_nothing(aaron, groceries):
     assert state.revision == 2 and not state.doc.items[0].checked
 
 
-def test_delete_removes_the_list_and_keeps_revisions_in_storage(aaron, avery, groceries):
+def test_delete_hides_the_list_and_keeps_shares_and_revisions(aaron, avery, groceries):
     sharing.share(aaron, groceries.file, "avery", "edit")
     file_id = groceries.file.id
     keys = [revision_key(file_id, number) for number in range(1, groceries.revision + 1)]
     bodies = {key: get_store().get(key) for key in keys}
+    rev_rows = list(Revision.objects.filter(file_id=file_id).order_by("number").values_list("number", "ops"))
+    share_ids = list(Share.objects.filter(file_id=file_id).values_list("id", flat=True))
 
     result = services.delete_list(aaron, file_id)
 
     assert result == {"id": str(file_id), "path": "Groceries.list", "revision": groceries.revision}
-    assert not File.objects.filter(pk=file_id).exists()
-    assert not Revision.objects.filter(file_id=file_id).exists()
-    assert not Share.objects.filter(file_id=file_id).exists()
+    file = File.objects.get(pk=file_id)
+    assert file.deleted_at is not None
+    assert list(Revision.objects.filter(file_id=file_id).order_by("number").values_list("number", "ops")) == rev_rows
+    assert list(Share.objects.filter(file_id=file_id).values_list("id", flat=True)) == share_ids
     for key, body in bodies.items():
         assert get_store().get(key) == body
     with pytest.raises(File.DoesNotExist):
         services.get_list(aaron, file_id)
-    # The name is free again.
-    assert services.create_list(aaron, "Groceries").file.path == "Groceries.list"
+    with pytest.raises(File.DoesNotExist):
+        services.get_list(avery, file_id)
+    with pytest.raises(File.DoesNotExist):
+        services.edit_list(aaron, file_id, [{"op": "clear_checked"}])
+    # The name is free for a new list. The deleted one still holds its history.
+    created = services.create_list(aaron, "Groceries")
+    assert created.file.path == "Groceries.list" and created.file.id != file_id
+    assert resolve_file(aaron, "Groceries").id == created.file.id
 
 
 def test_only_the_owner_can_delete(aaron, avery, groceries):
     sharing.share(aaron, groceries.file, "avery", "edit")
     with pytest.raises(PermissionDenied, match="only the owner"):
         services.delete_list(avery, groceries.file.id)
-    assert File.objects.filter(pk=groceries.file.id).exists()
+    assert File.objects.get(pk=groceries.file.id).deleted_at is None
 
 
 def test_adding_a_list_to_a_shared_folder_does_not_make_you_its_owner(aaron, avery):
@@ -128,14 +138,64 @@ def test_adding_a_list_to_a_shared_folder_does_not_make_you_its_owner(aaron, ave
     with pytest.raises(PermissionDenied, match="only the owner"):
         services.delete_list(avery, state.file.id)
     services.delete_list(aaron, state.file.id)
-    assert not File.objects.filter(pk=state.file.id).exists()
+    assert File.objects.get(pk=state.file.id).deleted_at is not None
     assert get_store().get(revision_key(state.file.id, 1))
 
 
 def test_a_stranger_deleting_learns_nothing(avery, groceries):
     with pytest.raises(File.DoesNotExist):
         services.delete_list(avery, groceries.file.id)
-    assert File.objects.filter(pk=groceries.file.id).exists()
+    assert File.objects.get(pk=groceries.file.id).deleted_at is None
+
+
+def test_restore_is_owner_only_and_history_survives(aaron, avery, groceries):
+    sharing.share(aaron, groceries.file, "avery", "edit")
+    file_id = groceries.file.id
+    milk = next(i for i in groceries.doc.items if i.text == "Milk")
+    rev_rows = list(Revision.objects.filter(file_id=file_id).order_by("number").values_list("number", "ops"))
+    old = get_store().get(revision_key(file_id, groceries.revision))
+    services.delete_list(aaron, file_id)
+
+    with pytest.raises(PermissionDenied, match="only the owner can restore"):
+        services.restore_list(avery, file_id)
+    stranger = User.objects.create_user("rosa")
+    with pytest.raises(File.DoesNotExist):
+        services.restore_list(stranger, file_id)
+    assert File.objects.get(pk=file_id).deleted_at is not None
+
+    restored = services.restore_list(aaron, file_id)
+    assert restored.file.deleted_at is None
+    assert restored.revision == groceries.revision
+    assert [i.text for i in restored.doc.items] == ["Bananas", "Milk"]
+    assert list(Revision.objects.filter(file_id=file_id).order_by("number").values_list("number", "ops")) == rev_rows
+    assert get_store().get(revision_key(file_id, groceries.revision)) == old
+    assert Share.objects.filter(file_id=file_id, user=avery, role="edit").exists()
+    assert services.get_list(avery, file_id).revision == groceries.revision
+
+    edited = services.edit_list(avery, file_id, [{"op": "check", "id": milk.id}])
+    assert edited.revision == groceries.revision + 1
+    assert f"- [ ] Milk ^{milk.id}" in old.decode()
+    assert Revision.objects.filter(file_id=file_id).count() == groceries.revision + 1
+
+
+def test_a_folder_editor_cannot_restore(aaron, avery):
+    home = sharing.create_folder(aaron, "Household")
+    sharing.share(aaron, home, "avery", "edit")
+    state = services.create_list(aaron, "Groceries", folder=home)
+    services.delete_list(aaron, state.file.id)
+    with pytest.raises(PermissionDenied, match="only the owner can restore"):
+        services.restore_list(avery, state.file.id)
+    assert File.objects.get(pk=state.file.id).deleted_at is not None
+
+
+def test_restore_wont_overwrite_a_list_that_took_the_name(aaron, groceries):
+    file_id = groceries.file.id
+    services.delete_list(aaron, file_id)
+    new = services.create_list(aaron, "Groceries")
+    with pytest.raises(ValidationError, match="already a list"):
+        services.restore_list(aaron, file_id)
+    assert File.objects.get(pk=file_id).deleted_at is not None
+    assert services.get_list(aaron, new.file.id).revision == 1
 
 
 def test_other_people_cant_see_or_edit(avery, groceries):

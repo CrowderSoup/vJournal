@@ -161,8 +161,37 @@ def test_delete_asks_before_it_removes_the_list(me, groceries):
 
     gone = me.post(f"/l/{groceries.file.id}/delete", {"confirm": "yes"}, follow=True)
     assert "List deleted." in gone.content.decode()
-    assert not File.objects.filter(pk=groceries.file.id).exists()
+    assert f"/l/{groceries.file.id}/" not in gone.content.decode()
+    assert File.objects.get(pk=groceries.file.id).deleted_at is not None
     assert me.get(f"/l/{groceries.file.id}/").status_code == 404
+    assert me.get(f"/l/{groceries.file.id}/items").status_code == 404
+    assert me.get(f"/share/list/{groceries.file.id}/").status_code == 404
+
+
+def test_recently_deleted_lets_the_owner_restore(me, client, aaron, avery, groceries):
+    sharing.share(aaron, groceries.file, "avery", "edit")
+    me.post(f"/l/{groceries.file.id}/delete", {"confirm": "yes"})
+    assert f'/l/{groceries.file.id}/' not in me.get("/").content.decode()
+
+    client.force_login(avery)
+    assert f'/l/{groceries.file.id}/' not in client.get("/").content.decode()
+    assert client.get(f"/l/{groceries.file.id}/").status_code == 404
+    assert client.post(f"/l/{groceries.file.id}/restore").status_code == 404
+    assert "Groceries" not in client.get("/deleted").content.decode()
+
+    client.force_login(User.objects.create_user("rosa"))
+    assert client.post(f"/l/{groceries.file.id}/restore").status_code == 404
+
+    client.force_login(aaron)
+    page = client.get("/deleted").content.decode()
+    assert "Recently deleted" in page and "Groceries" in page and "Restore" in page
+    restored = client.post(f"/l/{groceries.file.id}/restore", follow=True)
+    assert "List restored." in restored.content.decode() and "Bananas" in restored.content.decode()
+    assert File.objects.get(pk=groceries.file.id).deleted_at is None
+    assert f'/l/{groceries.file.id}/' in client.get("/").content.decode()
+    client.force_login(avery)
+    assert f'/l/{groceries.file.id}/' in client.get("/").content.decode()
+    assert "Bananas" in client.get(f"/l/{groceries.file.id}/").content.decode()
 
 
 def test_an_editor_sees_no_delete_and_cant_delete(client, aaron, avery, groceries):

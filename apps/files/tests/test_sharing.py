@@ -3,6 +3,7 @@ from django.core.exceptions import PermissionDenied, ValidationError
 
 from apps.files import services, sharing
 from apps.files.models import File, Share
+from apps.files.paths import PathNotFound, resolve_deleted_file, resolve_file
 from apps.users.models import User
 
 
@@ -171,6 +172,32 @@ def test_visible_files_shows_yours_then_shared_under_the_owner(aaron, avery, ros
         ("Shared/aaron/Household/Groceries.list", "edit"),
         ("Shared/aaron/Household/Pantry/Staples.list", "edit"),
     ]
+
+
+def test_deleted_lists_drop_out_of_indexes_and_path_lookup(aaron, avery, household):
+    sharing.share(aaron, household, "avery", "edit")
+    groceries = services.create_list(aaron, "Groceries", folder=household)
+    staples = services.create_list(aaron, "Staples", folder=household)
+    gifts = services.create_list(aaron, "Gifts")
+    sharing.share(aaron, gifts.file, "avery", "read")
+    services.delete_list(aaron, groceries.file.id)
+    services.delete_list(aaron, gifts.file.id)
+
+    assert [e.path for e in sharing.visible_files(aaron)] == ["Household/Staples.list"]
+    assert [e.path for e in sharing.visible_files(avery)] == ["Shared/aaron/Household/Staples.list"]
+    for user, ref in (
+        (aaron, "Household/Groceries"),
+        (aaron, "Gifts"),
+        (aaron, str(groceries.file.id)),
+        (avery, "Shared/aaron/Household/Groceries"),
+        (avery, "Shared/aaron/Gifts"),
+        (avery, str(gifts.file.id)),
+    ):
+        with pytest.raises(PathNotFound):
+            resolve_file(user, ref)
+    assert resolve_file(aaron, "Household/Staples").id == staples.file.id
+    assert resolve_deleted_file(aaron, "Household/Groceries").id == groceries.file.id
+    assert resolve_deleted_file(avery, "Shared/aaron/Gifts").id == gifts.file.id
 
 
 def test_home_page_shows_shared_lists(client, aaron, avery, household):

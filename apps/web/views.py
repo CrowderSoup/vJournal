@@ -122,6 +122,26 @@ def delete_list(request, file_id):
 
 
 @login_required
+def recently_deleted(request):
+    """Lists the owner deleted. Restoring one brings it back for them."""
+    return render(request, "web/deleted.html", {"deleted": services.deleted_lists(request.user)})
+
+
+@login_required
+@require_POST
+def restore_list(request, file_id):
+    try:
+        state = services.restore_list(request.user, file_id)
+    except (File.DoesNotExist, PermissionDenied):
+        raise Http404 from None
+    except ValidationError as exc:
+        messages.error(request, _message(exc))
+        return redirect("deleted")
+    messages.success(request, "List restored.")
+    return redirect("list", file_id=state.file.id)
+
+
+@login_required
 def list_items(request, file_id):
     """The items fragment, for refreshing after someone else's edit."""
     return JsonResponse(_fragment(request, _get_list(request, file_id)))
@@ -223,6 +243,8 @@ def _share_target(request, kind, target_id):
     target = model.objects.filter(pk=target_id).select_related("owner").first()
     if target is None or target.owner_id != request.user.pk:
         raise Http404  # only owners share, and nobody else learns it exists
+    if isinstance(target, File) and target.deleted_at is not None:
+        raise Http404
     return target
 
 

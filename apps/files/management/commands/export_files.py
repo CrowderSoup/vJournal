@@ -3,9 +3,11 @@
     python manage.py export_files --output /tmp/vjournal.tar.gz
     python manage.py export_files --output -          # tar.gz to stdout
 
-The archive holds <owner username>/<path> for every file, plus manifest.json
-(id, owner, path, kind, revision). It's readable with nothing but tar and a
-text editor: the "walk away with a folder of files" promise, run nightly.
+The archive holds <owner username>/<path> for every file that hasn't been
+deleted, plus manifest.json (id, owner, path, kind, revision). Deleted lists
+stay in the database until restored; they are left out of the archive. It's
+readable with nothing but tar and a text editor: the "walk away with a
+folder of files" promise, run nightly.
 """
 
 import io
@@ -33,7 +35,11 @@ class Command(BaseCommand):
         now = int(time.time())
         try:
             with tarfile.open(fileobj=stream, mode="w|gz") as tar:
-                files = File.objects.select_related("owner", "folder").order_by("owner__username", "id")
+                files = (
+                    File.objects.filter(deleted_at__isnull=True)
+                    .select_related("owner", "folder")
+                    .order_by("owner__username", "id")
+                )
                 for file in files.iterator():
                     data = store.get(file.storage_key)
                     name = f"{file.owner.username}/{file.path}"

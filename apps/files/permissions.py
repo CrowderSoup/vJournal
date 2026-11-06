@@ -9,6 +9,9 @@ tools. A person's role on a file is the strongest of:
 
 Roles are worked out on every request, so removing a share takes effect
 immediately.
+
+A deleted list is invisible. Nobody can read or edit it, including the
+owner, until they restore it.
 """
 
 from __future__ import annotations
@@ -36,6 +39,17 @@ def folder_role(user, folder) -> str | None:
 
 
 def file_role(user, file) -> str | None:
+    if file.deleted_at is not None:
+        return None
+    return grant_role(user, file)
+
+
+def grant_role(user, file) -> str | None:
+    """The role this person holds, even when the list is deleted.
+
+    file_role hides deleted lists. Restore uses this to refuse an editor
+    and report not-found to everyone else.
+    """
     if not user.is_authenticated:
         return None
     if file.owner_id == user.pk:
