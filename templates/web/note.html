@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}{{ title }} · vJournal{% endblock %}
+{% block content %}
+  <header>
+    <a href="{% url 'notes' %}{% if folder %}?path={{ folder|urlencode }}{% endif %}">‹ {% if crumbs %}{{ crumbs|last|first }}{% else %}Notes{% endif %}</a>
+  </header>
+  <h1>{{ title }}</h1>
+  <p class="muted">{{ entry.path }}{% if entry.role == "read" %} · read-only{% endif %} · <time datetime="{{ entry.file.updated_at|date:'c' }}">{{ entry.file.updated_at|date:"M j, Y" }}</time></p>
+  {% if tags %}<p class="tags">{% for name in tags %}<a class="tag" href="{% url 'notes' %}?tag={{ name|urlencode }}">#{{ name }}</a> {% endfor %}</p>{% endif %}
+  {% if properties %}
+    <details class="panel properties">
+      <summary>Properties</summary>
+      <dl>{% for key, value in properties %}<dt>{{ key }}</dt><dd>{{ value|default:"—" }}</dd>{% endfor %}</dl>
+    </details>
+  {% endif %}
+
+  <article class="note">{{ html|safe }}</article>
+
+  <h2>Linked from</h2>
+  {% if backlinks.backlinks %}
+    <ul class="plain card files backlinks">{% for source in backlinks.backlinks %}
+      <li><a href="{% url 'note' source.id %}">
+        <span class="title">{{ source.title }}</span>
+        <span class="where">{{ source.path }}</span>
+        {% for link in source.links|slice:":3" %}<span class="snippet">{{ link.context }}</span>{% endfor %}
+      </a></li>
+    {% endfor %}</ul>
+    {% if backlinks.more %}<p class="muted">And more not shown.</p>{% endif %}
+  {% else %}
+    <p class="muted">No other notes link here.</p>
+  {% endif %}
+{% endblock %}

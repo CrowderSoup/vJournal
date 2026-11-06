@@ -9,21 +9,29 @@ Everything goes through apps.files.services and sharing, like the MCP tools.
 
 from __future__ import annotations
 
+import urllib.parse
 import uuid
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError
-from django.http import Http404, JsonResponse
+from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import redirect, render
 from django.template.loader import render_to_string
 from django.urls import reverse
+from django.utils.html import escape
+from django.utils.safestring import mark_safe
 from django.views.decorators.http import require_POST
 
-from apps.files import listfmt, permissions, services, sharing
-from apps.files.models import File, Folder
+from apps.files import listfmt, notefmt, permissions, reading, services, sharing
+from apps.files import search as note_search
+from apps.files.models import File, Folder, NoteMeta, Tag
+from apps.files.notes import content_type_for, note_title
 from apps.files.paths import display_path
+from apps.files.storage import get_store
+
+from . import markdown
 
 FETCH_HEADER = "fetch"  # X-Requested-With from static/web/app.js
 
@@ -173,6 +181,109 @@ def share_page(request, kind, target_id):
             "back": reverse("list", args=[target.id]) if kind == "list" else reverse("home"),
         },
     )
+
+
+# --- notes (read-only) ----------------------------------------------------------
+
+
+@login_required
+def notes_home(request):
+    """Browse notes by folder, or search them (words, a tag, a folder)."""
+    query = request.GET.get("q", "").strip()
+    tag = request.GET.get("tag", "").strip().lstrip("#")
+    folder = request.GET.get("path", "").strip().strip("/")
+    context = {"query": query, "tag": tag, "folder": folder, "crumbs": _crumbs(folder)}
+    if query or tag:
+        hits = note_search.search(request.user, query, tags=[tag] if tag else (), path=folder or None, limit=50)
+        context["hits"] = [(hit, _snippet_html(hit.snippet)) for hit in hits]
+        return render(request, "web/notes.html", context)
+
+    entries = sharing.visible_files(request.user, kinds=(File.Kind.NOTE,))
+    prefix = f"{folder}/" if folder else ""
+    subfolders, here = set(), []
+    for entry in entries:
+        if not entry.path.startswith(prefix):
+            continue
+        rest = entry.path[len(prefix) :]
+        if "/" in rest:
+            subfolders.add(rest.split("/", 1)[0])
+        else:
+            here.append(entry)
+    if folder and not subfolders and not here:
+        raise Http404
+    context["subfolders"] = [(name, f"{prefix}{name}") for name in sorted(subfolders, key=str.lower)]
+    context["here"] = sorted(here, key=lambda e: e.path.lower())
+    context["recent"] = note_search.search(request.user, limit=8) if not folder else []
+    context["empty"] = not entries
+    return render(request, "web/notes.html", context)
+
+
+@login_required
+def note_detail(request, file_id):
+    vault = reading.Vault.for_user(request.user)
+    entry = vault.entries.get(file_id)
+    if entry is None or entry.file.kind != File.Kind.NOTE:
+        raise Http404
+    file = entry.file
+    text = get_store().get(file.storage_key).decode("utf-8", errors="replace")
+    meta = NoteMeta.objects.filter(file=file).first()
+    frontmatter = meta.frontmatter if meta else {}
+    body = text[notefmt.split_frontmatter(text)[1] :]
+    folder = entry.path.rpartition("/")[0]
+    return render(
+        request,
+        "web/note.html",
+        {
+            "entry": entry,
+            "title": note_title(file, frontmatter),
+            "html": markdown.render(body, markdown.Linker.for_entries(vault.entries.values(), entry)),
+            "properties": [(k, _property(v)) for k, v in frontmatter.items() if k not in ("title", "tags", "tag")],
+            "tags": list(Tag.objects.filter(file=file).values_list("name", flat=True)),
+            "backlinks": reading.backlinks_in(vault, entry),
+            "folder": folder,
+            "crumbs": _crumbs(folder),
+        },
+    )
+
+
+@login_required
+def attachment(request, file_id):
+    """An attachment's bytes. Images show inline; anything else downloads.
+
+    Served from vJournal's own origin, so the response can't be allowed to
+    run anything: a sandboxed CSP, no sniffing, and non-images as downloads
+    (an .html or .svg in a vault is someone's file, not our page)."""
+    file = File.objects.filter(pk=file_id, kind=File.Kind.ATTACHMENT, deleted_at__isnull=True).first()
+    if file is None or not permissions.can_read(request.user, file):
+        raise Http404
+    content_type = content_type_for(file)
+    response = HttpResponse(get_store().get(file.storage_key), content_type=content_type)
+    disposition = "inline" if content_type.startswith("image/") else "attachment"
+    response["Content-Disposition"] = f"{disposition}; filename*=UTF-8''{urllib.parse.quote(file.name)}"
+    response["Content-Security-Policy"] = "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox"
+    response["X-Content-Type-Options"] = "nosniff"
+    response["Cache-Control"] = "private, max-age=3600"
+    return response
+
+
+def _crumbs(folder: str) -> list[tuple[str, str]]:
+    parts = [p for p in folder.split("/") if p]
+    return [(name, "/".join(parts[: i + 1])) for i, name in enumerate(parts)]
+
+
+def _snippet_html(snippet: str):
+    """Search snippets mark matches with <mark>, around text from the note
+    itself. Escape everything, then put the marks back."""
+    escaped = escape(snippet)
+    return mark_safe(escaped.replace("&lt;mark&gt;", "<mark>").replace("&lt;/mark&gt;", "</mark>"))
+
+
+def _property(value) -> str:
+    if isinstance(value, list):
+        return ", ".join(_property(v) for v in value)
+    if isinstance(value, dict):
+        return ", ".join(f"{k}: {_property(v)}" for k, v in value.items())
+    return "" if value is None else str(value)
 
 
 # --- helpers -------------------------------------------------------------------

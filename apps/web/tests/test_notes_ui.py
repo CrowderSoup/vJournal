@@ -1,0 +1,145 @@
+import pytest
+
+from apps.files import notes, sharing
+from apps.files.models import File, Folder
+from apps.users.models import User
+
+
+@pytest.fixture
+def aaron(db):
+    return User.objects.create_user("aaron")
+
+
+@pytest.fixture
+def avery(db):
+    return User.objects.create_user("avery")
+
+
+@pytest.fixture
+def me(client, aaron):
+    client.force_login(aaron)
+    return client
+
+
+def note(owner, path, data):
+    folder = None
+    *parents, name = path.split("/")
+    for part in parents:
+        folder, _ = Folder.objects.get_or_create(owner=owner, parent=folder, name=part)
+    data = data.encode() if isinstance(data, str) else data
+    return notes.create_file(owner, folder, name, data, author=owner, ops=[{"op": "import"}])
+
+
+@pytest.fixture
+def vault(aaron):
+    note(aaron, "Home.md", "---\ntitle: Home base\nstatus: draft\ntags: [start]\n---\n# Hi\nGo to [[Plan]]. ![[pic.png]]\n")
+    note(aaron, "Projects/Plan.md", "# Plan\nBack [[Home]]. #project\n")
+    note(aaron, "Projects/Deep/Inner.md", "inner")
+    note(aaron, "Projects/pic.png", b"\x89PNG")
+    note(aaron, "Projects/page.html", b"<script>alert(1)</script>")
+    note(aaron, "Projects/icon.svg", b"<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>")
+    notes.resolve_links(aaron)
+    return aaron
+
+
+def file(name):
+    return File.objects.get(name=name)
+
+
+def test_notes_need_sign_in(client, vault):
+    assert client.get("/notes/").status_code == 302
+    assert client.get(f"/n/{file('Home.md').id}/").status_code == 302
+    assert client.get(f"/a/{file('pic.png').id}").status_code == 302
+
+
+def test_home_links_to_notes(me):
+    assert 'href="/notes/"' in me.get("/").content.decode()
+
+
+def test_browse_folders(me, vault):
+    page = me.get("/notes/").content.decode()
+    assert "Home" in page and "?path=Projects" in page
+    assert "Recently changed" in page
+    page = me.get("/notes/?path=Projects").content.decode()
+    assert "Plan" in page and "?path=Projects/Deep" in page
+    assert "pic.png" not in page  # attachments aren't listed
+    assert me.get("/notes/?path=Nowhere").status_code == 404
+
+
+def test_search_and_tags(me, vault):
+    page = me.get("/notes/?tag=project").content.decode()
+    assert f"/n/{file('Plan.md').id}/" in page
+    assert f"/n/{file('Home.md').id}/" not in page
+    page = me.get("/notes/?q=plan&path=Projects").content.decode()
+    assert f"/n/{file('Plan.md').id}/" in page
+    assert "Nothing matches" in me.get("/notes/?q=zzzz").content.decode()
+
+
+def test_snippets_are_escaped_except_marks(me, aaron):
+    from apps.web.views import _snippet_html
+
+    assert _snippet_html("a <mark>b</mark> <script>x</script>") == "a <mark>b</mark> &lt;script&gt;x&lt;/script&gt;"
+
+
+def test_a_note_renders_with_links_tags_properties_and_backlinks(me, vault):
+    page = me.get(f"/n/{file('Home.md').id}/").content.decode()
+    assert "<h1>Home base</h1>" in page
+    assert f'href="/n/{file("Plan.md").id}/"' in page
+    assert f'<img src="/a/{file("pic.png").id}"' in page
+    assert 'href="/notes/?tag=start"' in page
+    assert "<dt>status</dt><dd>draft</dd>" in page
+    assert "Linked from" in page and "Back [[Home]]." in page
+
+
+def test_other_peoples_notes_and_attachments_are_404(client, avery, vault):
+    client.force_login(avery)
+    assert client.get(f"/n/{file('Home.md').id}/").status_code == 404
+    assert client.get(f"/a/{file('pic.png').id}").status_code == 404
+    assert "Home" not in client.get("/notes/").content.decode()
+
+
+def test_a_shared_folder_shows_its_notes(client, avery, vault):
+    sharing.share(vault, Folder.objects.get(owner=vault, name="Projects", parent=None), "avery", "read")
+    client.force_login(avery)
+    page = client.get(f"/n/{file('Plan.md').id}/").content.decode()
+    assert "Shared/aaron/Projects/Plan.md" in page and "read-only" in page
+    # Home isn't shared: its link is plain text, and it isn't a backlink.
+    assert f"/n/{file('Home.md').id}/" not in page
+    assert "No other notes link here" in page
+    assert client.get(f"/a/{file('pic.png').id}").status_code == 200
+
+
+def test_deleted_notes_are_404(me, vault):
+    notes.mark_deleted(file("Plan.md"))
+    assert me.get(f"/n/{file('Plan.md').id}/").status_code == 404
+
+
+def test_attachments_are_sandboxed(me, vault):
+    image = me.get(f"/a/{file('pic.png').id}")
+    assert image["Content-Type"] == "image/png"
+    assert image["Content-Disposition"].startswith("inline")
+    assert "sandbox" in image["Content-Security-Policy"]
+    assert image["X-Content-Type-Options"] == "nosniff"
+    assert image.content == b"\x89PNG"
+
+    page = me.get(f"/a/{file('page.html').id}")
+    assert page["Content-Disposition"].startswith("attachment")
+    assert "sandbox" in page["Content-Security-Policy"]
+
+    svg = me.get(f"/a/{file('icon.svg').id}")
+    assert "sandbox" in svg["Content-Security-Policy"]
+
+
+def test_a_note_id_isnt_an_attachment_and_back(me, vault):
+    assert me.get(f"/a/{file('Home.md').id}").status_code == 404
+    assert me.get(f"/n/{file('pic.png').id}/").status_code == 404
+
+
+def test_long_snippets_never_cut_a_mark_in_half():
+    from apps.files.search import SNIPPET_CHARS, _snippet
+
+    text = ("word " * ((SNIPPET_CHARS - 10) // 5)) + "<mark>match</mark> after"
+    snippet = _snippet(text.encode(), "match", False)
+    assert snippet.endswith("…")
+    assert snippet.count("<mark>") == snippet.count("</mark>")
+    assert "<m…" not in snippet and "<mark…" not in snippet

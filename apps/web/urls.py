@@ -14,4 +14,7 @@ urlpatterns = [
     path("l/<uuid:file_id>/items", views.list_items, name="list-items"),
     path("l/<uuid:file_id>/events", live.list_events, name="list-events"),
     path("share/<str:kind>/<uuid:target_id>/", views.share_page, name="share"),
+    path("notes/", views.notes_home, name="notes"),
+    path("n/<uuid:file_id>/", views.note_detail, name="note"),
+    path("a/<uuid:file_id>", views.attachment, name="attachment"),
 ]

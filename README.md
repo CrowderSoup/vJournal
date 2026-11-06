@@ -26,6 +26,9 @@ MCP first, UI second. The spec lives in the vault (`Projects/vJournal spec`).
   `manage.py import_notes`.
 - `apps/files/reading.py`: reading a note and its backlinks, over what
   the person can open.
+- `apps/web/markdown.py`: rendering notes for the web UI (`/notes/`):
+  CommonMark plus wikilinks, embeds, tags, and callouts. Raw HTML in a
+  note is shown as text, never rendered.
 - `apps/files/search.py`: searching notes by words, tags, and folder,
   over what the person can open. Full text is Postgres (`tsvector`); on
   SQLite the words match file names only.
