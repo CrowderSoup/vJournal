@@ -43,8 +43,14 @@ through the same services as everything else. The tools:
 - Finding things: `list_files`, `get_list`
 - Lists: `create_list`, `add_items`, `check_item`, `uncheck_item`,
   `update_item` (rename or move), `remove_item`, `clear_checked`,
-  `delete_list` (owner only; revision objects stay in storage)
+  `delete_list` (owner only), `restore_list` (owner only)
 - Sharing: `share`, `unshare`, `list_shared`, `create_shared_folder`
+
+Deleting a list hides it. It drops out of your index, out of `Shared/` for
+anyone it was shared with, and out of search and direct links (those act as
+not-found). The file, its shares, and its revisions stay, so the owner can
+bring it back with `restore_list` or from Recently deleted, history intact.
+Nothing is purged automatically.
 
 Lists are referred to by path as you see them (`Groceries`,
 `Shared/aaron/Household/Groceries`) or by id. Edits return the new revision;
@@ -71,7 +77,7 @@ uv run uvicorn config.asgi:application
 `.kamal/secrets`, see `.kamal/secrets.example`). The image builds on the
 droplet. Infrastructure and first-deploy steps live in the crowder-cloud
 repo (`docs/vjournal.md`). `python manage.py export_files --output -` writes
-every file's current revision as a tar.gz; the droplet runs it nightly.
+every non-deleted file's current revision as a tar.gz; the droplet runs it nightly.
 
 ## Development
 

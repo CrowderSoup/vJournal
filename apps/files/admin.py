@@ -11,7 +11,7 @@ class FolderAdmin(admin.ModelAdmin):
 
 @admin.register(File)
 class FileAdmin(admin.ModelAdmin):
-    list_display = ("path", "kind", "owner", "revision", "updated_at")
+    list_display = ("path", "kind", "owner", "revision", "deleted_at", "updated_at")
     list_filter = ("kind",)
     list_select_related = ("owner", "folder")
     readonly_fields = ("revision",)

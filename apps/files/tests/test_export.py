@@ -14,7 +14,7 @@ def test_export_writes_every_files_current_revision(db, tmp_path):
     home = sharing.create_folder(aaron, "Household")
     groceries = services.create_list(aaron, "Groceries", folder=home)
     services.edit_list(aaron, groceries.file.id, [{"op": "add", "text": "Milk"}])
-    services.create_list(avery, "Art supplies")
+    art = services.create_list(avery, "Art supplies")
 
     out = tmp_path / "export.tar.gz"
     call_command("export_files", output=str(out), stderr=io.StringIO())
@@ -29,3 +29,9 @@ def test_export_writes_every_files_current_revision(db, tmp_path):
         ("aaron", "Household/Groceries.list", 2),
         ("avery", "Art supplies.list", 1),
     }
+
+    services.delete_list(avery, art.file.id)
+    later = tmp_path / "later.tar.gz"
+    call_command("export_files", output=str(later), stderr=io.StringIO())
+    with tarfile.open(later) as tar:
+        assert sorted(tar.getnames()) == ["aaron/Household/Groceries.list", "manifest.json"]

@@ -28,6 +28,9 @@ ul.plain { list-style: none; padding: 0; margin: 0; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: .8rem; overflow: hidden; }
 .card > li + li { border-top: 1px solid var(--line); }
 .files a { display: flex; justify-content: space-between; gap: .5rem; padding: .85rem 1rem; text-decoration: none; color: var(--fg); }
+.files form.restore { display: flex; justify-content: space-between; align-items: center; gap: .75rem; padding: .55rem .75rem .55rem 1rem; }
+.files form.restore .name { display: flex; flex-direction: column; min-width: 0; }
+.files form.restore button { flex: none; }
 .files .where { color: var(--muted); font-size: .85rem; }
 details.panel { margin-top: 1.25rem; }
 details.panel summary { cursor: pointer; color: var(--accent); padding: .4rem 0; }

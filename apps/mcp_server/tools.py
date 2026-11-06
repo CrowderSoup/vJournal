@@ -28,7 +28,14 @@ from mcp.types import ToolAnnotations
 
 from apps.files import listfmt, services, sharing
 from apps.files.models import File
-from apps.files.paths import PathNotFound, display_path, resolve, resolve_file, resolve_folder
+from apps.files.paths import (
+    PathNotFound,
+    display_path,
+    resolve,
+    resolve_deleted_file,
+    resolve_file,
+    resolve_folder,
+)
 
 from .auth import SCOPE, DjangoTokenVerifier
 
@@ -219,12 +226,21 @@ def update_item(
 @tool(DESTRUCTIVE)
 def delete_list(user, list: str) -> dict:
     """Delete a list you own. It disappears for you and for anyone you shared
-    it with. Earlier revisions stay in storage. Only the owner can delete."""
+    it with, and links to it act as not-found. The file, its shares, and its
+    revisions stay so you can restore it. Only the owner can delete."""
     file = resolve_file(user, list)
     path = display_path(user, file)
     result = services.delete_list(user, file.id)
     result["path"] = path
     return result
+
+
+@tool(EDIT)
+def restore_list(user, list: str) -> dict:
+    """Restore a list you deleted, by the path it had or by its id. Shares and
+    the full revision history come back with it. Only the owner can restore."""
+    file = resolve_deleted_file(user, list)
+    return _list_result(user, services.restore_list(user, file.id))
 
 
 @tool(DESTRUCTIVE)

@@ -8,7 +8,8 @@ from .conftest import McpClient, McpError, get, oauth_token
 
 TOOLS = {
     "list_files", "get_list", "create_list", "add_items", "check_item", "uncheck_item", "update_item",
-    "remove_item", "clear_checked", "delete_list", "share", "unshare", "list_shared", "create_shared_folder",
+    "remove_item", "clear_checked", "delete_list", "restore_list", "share", "unshare", "list_shared",
+    "create_shared_folder",
 }
 
 
@@ -213,7 +214,7 @@ def test_a_create_shared_folder_that_fails_creates_nothing(aaron, connect):
     assert mine.call("create_shared_folder", name="Household")["path"] == "Household"
 
 
-def test_delete_list_removes_it_for_everyone_it_was_shared_with(aaron, avery, connect):
+def test_delete_list_hides_it_from_everyone_it_was_shared_with(aaron, avery, connect):
     mine, theirs = connect(aaron), connect(avery)
     made = mine.call("create_list", title="Groceries", items=["Milk"])
     mine.call("share", path="Groceries", username="avery", role="edit")
@@ -230,6 +231,46 @@ def test_delete_list_removes_it_for_everyone_it_was_shared_with(aaron, avery, co
         mine.call("get_list", list="Groceries")
     with pytest.raises(McpError, match="Nothing there"):
         theirs.call("get_list", list="Shared/aaron/Groceries")
+
+
+def test_restore_list_brings_back_shares_and_history(aaron, avery, connect):
+    mine, theirs = connect(aaron), connect(avery)
+    made = mine.call("create_list", title="Groceries", items=["Milk"])
+    mine.call("share", path="Groceries", username="avery", role="edit")
+    mine.call("delete_list", list="Groceries")
+
+    assert mine.call("list_files")["files"] == []
+    assert theirs.call("list_files")["files"] == []
+    assert mine.call("list_shared")["files"] == []
+    assert theirs.call("list_shared")["files"] == []
+    with pytest.raises(McpError, match="Nothing there"):
+        mine.call("list_shared", path="Groceries")
+    for client, ref in (
+        (mine, "Groceries"),
+        (mine, made["id"]),
+        (theirs, "Shared/aaron/Groceries"),
+        (theirs, made["id"]),
+    ):
+        with pytest.raises(McpError, match="Nothing there"):
+            client.call("get_list", list=ref)
+
+    with pytest.raises(McpError, match="only the owner"):
+        theirs.call("restore_list", list="Shared/aaron/Groceries")
+    with pytest.raises(McpError, match="only the owner"):
+        theirs.call("restore_list", list=made["id"])
+    stranger = connect(User.objects.create_user("rosa"))
+    with pytest.raises(McpError, match="Nothing there"):
+        stranger.call("restore_list", list="Shared/aaron/Groceries")
+    with pytest.raises(McpError, match="Nothing there"):
+        stranger.call("restore_list", list=made["id"])
+
+    restored = mine.call("restore_list", list="Groceries")
+    assert restored["id"] == made["id"] and restored["revision"] == made["revision"]
+    assert [i["text"] for i in restored["items"]] == ["Milk"]
+    item = restored["items"][0]["id"]
+    checked = theirs.call("check_item", list="Shared/aaron/Groceries", item_id=item)
+    assert checked["revision"] == made["revision"] + 1
+    assert checked["items"][0]["checked"] is True
 
 
 def test_someone_elses_private_list_is_invisible(aaron, avery, connect):

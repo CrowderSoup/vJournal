@@ -6,8 +6,10 @@ A reference is a file id, or a path as that person sees it:
 - `Household/Groceries`: inside one of their folders
 - `Shared/aaron/Household/Groceries`: something aaron shares with them
 
-The `.list` suffix is optional. Anything the person can't read is reported
-as not found, so a path never reveals that someone else's file exists.
+The `.list` suffix is optional. A deleted list is not found, including for
+its owner; restoring one uses resolve_deleted_file. Anything the person
+can't read is reported as not found, so a path never reveals that someone
+else's file exists.
 """
 
 from __future__ import annotations
@@ -45,6 +47,24 @@ def resolve_file(user, ref: str) -> File:
     return target
 
 
+def resolve_deleted_file(user, ref: str) -> File:
+    """A deleted list, by id or by the path it had.
+
+    Does not check that the caller may restore it. services.restore_list
+    refuses editors and hides the list from everyone else.
+    """
+    ref = (ref or "").strip()
+    try:
+        file_id = uuid.UUID(ref)
+    except ValueError:
+        target = _resolve_path(user, ref, deleted_only=True)
+    else:
+        target = File.objects.select_related("folder", "owner").filter(pk=file_id, kind=File.Kind.LIST).first()
+    if not isinstance(target, File):
+        raise PathNotFound(ref)
+    return target
+
+
 def resolve_folder(user, ref: str | None) -> Folder | None:
     """None or "" means the top level of your own tree."""
     if not (ref or "").strip(" /"):
@@ -62,7 +82,7 @@ def display_path(user, target: File | Folder) -> str:
     return f"{SHARED_ROOT}/{target.owner.username}/{target.path}"
 
 
-def _resolve_path(user, ref: str) -> File | Folder | None:
+def _resolve_path(user, ref: str, *, deleted_only: bool = False) -> File | Folder | None:
     parts = [p for p in ref.strip("/").split("/") if p]
     if not parts:
         return None
@@ -82,10 +102,17 @@ def _resolve_path(user, ref: str) -> File | Folder | None:
 
     last = parts[-1]
     files = File.objects.select_related("folder", "owner").filter(owner=owner, folder=folder)
+    if deleted_only:
+        # Several deleted lists can share a name. The newest is the one to restore.
+        files = files.filter(deleted_at__isnull=False).order_by("-deleted_at")
+    else:
+        files = files.filter(deleted_at__isnull=True)
     for name in (last, f"{last}.list"):
         found = files.filter(name=name).first()
         if found is not None:
             return found
+    if deleted_only:
+        return None
     return Folder.objects.select_related("owner").filter(owner=owner, parent=folder, name=last).first()
 
 
