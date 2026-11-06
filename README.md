@@ -55,6 +55,37 @@ and a folder with no files is refused unless you pass `--allow-empty`.
 It needs the same database and file store as the running site
 (`DATABASE_URL`, `FILE_STORE=s3`, and the `FILE_STORE_S3_*` settings).
 
+### Keeping it current
+
+`scripts/push_vault.py` pushes a vault from the machine that has it, over
+HTTPS, with the same rules as `import_notes`. It sends a manifest (each
+file's sha256 and modified time) and then only the files vJournal asks
+for, so a push with nothing changed is a few KB. Standard library only.
+
+```sh
+python manage.py create_api_token CrowderSoup --name home-server   # prints the token once
+VJOURNAL_TOKEN=vj_... scripts/push_vault.py ~/Notes --dry-run
+VJOURNAL_TOKEN=vj_... scripts/push_vault.py ~/Notes
+```
+
+Tokens are stored hashed. Revoke one by deleting it in the admin. On a
+timer, as a systemd user unit:
+
+```ini
+# ~/.config/systemd/user/vjournal-push.service
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/vjournal/push.env   # VJOURNAL_TOKEN=vj_...
+ExecStart=/usr/bin/python3 %h/vJournal/scripts/push_vault.py %h/Notes
+
+# ~/.config/systemd/user/vjournal-push.timer
+[Timer]
+OnCalendar=*:0/15
+Persistent=true
+[Install]
+WantedBy=timers.target
+```
+
 `python manage.py reindex_notes` rebuilds the index (links, tags,
 frontmatter, search) of notes indexed from an older revision or by an older
 parser, reading them from the file store. It writes no revisions. Run it
@@ -85,6 +116,8 @@ through the same services as everything else. The tools:
 
 - Finding things: `list_files`, `get_list`, `search` (notes: words, tags,
   folder)
+- Vault push (not MCP; `Authorization: Bearer` API token):
+  `POST /api/vault/plan`, `POST /api/vault/push`. See `apps/web/api.py`.
 - Notes: `read_note` (text, frontmatter, tags, links), `backlinks`. A note
   is named by path, id, or the way a `[[wikilink]]` names it.
 - Lists: `create_list`, `add_items`, `check_item`, `uncheck_item`,
