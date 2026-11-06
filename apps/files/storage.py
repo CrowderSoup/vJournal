@@ -18,8 +18,11 @@ from pathlib import Path
 from django.conf import settings
 
 
+MARKDOWN = "text/markdown; charset=utf-8"
+
+
 class FileStore:
-    def put(self, key: str, data: bytes) -> None:
+    def put(self, key: str, data: bytes, content_type: str = MARKDOWN) -> None:
         raise NotImplementedError
 
     def get(self, key: str) -> bytes:
@@ -38,7 +41,7 @@ class LocalFileStore(FileStore):
             raise ValueError(f"key escapes the store: {key!r}")
         return path
 
-    def put(self, key: str, data: bytes) -> None:
+    def put(self, key: str, data: bytes, content_type: str = MARKDOWN) -> None:
         path = self._path(key)
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(path.suffix + ".tmp")
@@ -67,8 +70,8 @@ class S3FileStore(FileStore):
             config=Config(request_checksum_calculation="when_required", response_checksum_validation="when_required"),
         )
 
-    def put(self, key: str, data: bytes) -> None:
-        self.client.put_object(Bucket=self.bucket, Key=key, Body=data, ContentType="text/markdown; charset=utf-8")
+    def put(self, key: str, data: bytes, content_type: str = MARKDOWN) -> None:
+        self.client.put_object(Bucket=self.bucket, Key=key, Body=data, ContentType=content_type)
 
     def get(self, key: str) -> bytes:
         return self.client.get_object(Bucket=self.bucket, Key=key)["Body"].read()

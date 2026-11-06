@@ -54,7 +54,11 @@ class Folder(models.Model):
 class File(models.Model):
     class Kind(models.TextChoices):
         LIST = "list"
-        # Notes arrive in phase 2.
+        # Markdown, stored byte-for-byte. Links, tags, and frontmatter are
+        # indexed in NoteMeta, Link, and Tag; the text is never rewritten.
+        NOTE = "note"
+        # Anything in the vault that isn't Markdown: images, PDFs, ...
+        ATTACHMENT = "attachment"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="files")
@@ -65,9 +69,10 @@ class File(models.Model):
     revision = models.PositiveIntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
-    # Set when the owner deletes the list. The row, its shares, and its
-    # revisions stay so it can be restored. Null means the list is live.
-    # Nothing here purges deleted lists.
+    # Set when the owner deletes the list, or when import_notes finds a note
+    # or attachment gone from the vault. The row, its shares, and its
+    # revisions stay so it can be restored. Null means the file is live.
+    # Nothing here purges deleted files.
     deleted_at = models.DateTimeField(null=True, blank=True, db_index=True)
 
     class Meta:
@@ -106,6 +111,10 @@ class Revision(models.Model):
     # {"op": "create"}.
     ops = models.JSONField(default=list)
     size = models.PositiveIntegerField()
+    # Hex SHA-256 of the object, so the importer can tell whether a file
+    # changed without downloading it. Blank on revisions written before it
+    # existed.
+    sha256 = models.CharField(max_length=64, blank=True, default="")
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["file", "number"], name="revision_unique_number")]
@@ -114,6 +123,64 @@ class Revision(models.Model):
     @property
     def storage_key(self) -> str:
         return revision_key(self.file_id, self.number)
+
+
+class NoteMeta(models.Model):
+    """What apps.files.notefmt found in a note's current revision.
+
+    Links and Tags are rebuilt from the same revision at the same time, so
+    `revision` says how fresh all three are. A parser change bumps
+    notefmt.PARSER_VERSION and the next import re-indexes without writing a
+    revision.
+    """
+
+    file = models.OneToOneField(File, primary_key=True, on_delete=models.CASCADE, related_name="note_meta")
+    revision = models.PositiveIntegerField()
+    parser_version = models.PositiveIntegerField()
+    # The frontmatter as data. Only what the parser understood; the text in
+    # the store is the source of truth.
+    frontmatter = models.JSONField(default=dict)
+    # False when the frontmatter had lines the parser couldn't read.
+    frontmatter_valid = models.BooleanField(default=True)
+
+
+class Link(models.Model):
+    """One [[wikilink]] or ![[embed]] in a note, in the order written.
+
+    `target` is null while nothing matches. Unresolved links are kept and
+    resolved again whenever the owner's files change, so a link written
+    before its note exists starts working once it does.
+    """
+
+    source = models.ForeignKey(File, on_delete=models.CASCADE, related_name="links_out")
+    target = models.ForeignKey(File, null=True, blank=True, on_delete=models.SET_NULL, related_name="links_in")
+    # As written, without #subpath or |alias. Empty for [[#Heading]] in the same note.
+    target_path = models.TextField()
+    # After the first #: a heading ("Plan", "Plan#Week 1") or a block ("^a1b2c3").
+    subpath = models.TextField(blank=True, default="")
+    alias = models.TextField(blank=True, default="")
+    embed = models.BooleanField(default=False)
+    # Character offset of the link in the note's text.
+    position = models.PositiveIntegerField()
+
+    class Meta:
+        ordering = ["source", "position"]
+
+
+class Tag(models.Model):
+    """A #tag on a note, once per note however often it appears."""
+
+    file = models.ForeignKey(File, on_delete=models.CASCADE, related_name="tags")
+    # As first written, without the #.
+    name = models.TextField()
+    # Casefolded, for search. Obsidian treats #Idea and #idea as one tag.
+    key = models.TextField(db_index=True)
+    in_frontmatter = models.BooleanField(default=False)
+    in_body = models.BooleanField(default=False)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["file", "key"], name="tag_unique_key")]
+        ordering = ["file", "key"]
 
 
 class Share(models.Model):

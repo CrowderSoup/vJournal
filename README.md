@@ -16,7 +16,36 @@ MCP first, UI second. The spec lives in the vault (`Projects/vJournal spec`).
   edit what. Share a file, or a folder and everything in it, by username.
   Things shared with you show up as `Shared/<owner>/<path>`.
 - `apps/files/models.py`: the index over the files (paths, owners,
-  revisions). Postgres never holds file contents.
+  revisions, and for notes their links, tags, and frontmatter). Postgres
+  never holds file contents.
+- `apps/files/notefmt.py`: reads a note's frontmatter, `[[wikilinks]]`,
+  `![[embeds]]`, and `#tags`. Pure functions; it never rewrites a note.
+- `apps/files/notes.py`: storing notes and attachments byte for byte,
+  indexing notes, and resolving links the way Obsidian does.
+- `apps/files/vault.py`: the repeatable vault import behind
+  `manage.py import_notes`.
+
+## Importing the vault
+
+```sh
+python manage.py import_notes ~/Obsidian/Notes --owner CrowderSoup --dry-run   # report only
+python manage.py import_notes ~/Obsidian/Notes --owner CrowderSoup
+```
+
+`--owner` is the vJournal username (matched ignoring case), which comes from
+Pocket ID; check it in the admin. The folder is wherever the vault lives on
+the machine running the import.
+
+Run it as often as you like. Files match by path: new ones are created,
+changed ones get a new revision, unchanged ones write nothing, and ones gone
+from the folder are soft-deleted (and restored with their history if they
+come back). `.md` files become notes; everything else becomes an attachment.
+Dot folders and files (`.obsidian/`, `.trash/`, ...), symlinks, and `.list`
+files are skipped. Paths it skipped or couldn't read are never deleted,
+and a folder with no files is refused unless you pass `--allow-empty`.
+
+It needs the same database and file store as the running site
+(`DATABASE_URL`, `FILE_STORE=s3`, and the `FILE_STORE_S3_*` settings).
 
 ## Sign-in
 

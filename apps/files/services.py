@@ -1,4 +1,5 @@
-"""Reading and writing lists. The only code that writes to the file store.
+"""Reading and writing lists. With apps.files.notes (notes and attachments),
+the only code that writes to the file store.
 
 Every write runs the same way:
 
@@ -18,6 +19,7 @@ two people editing different items of a list both win.
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -88,7 +90,9 @@ def create_list(user, title: str, *, folder: Folder | None = None, name: str | N
     with transaction.atomic():
         file = File.objects.create(owner=owner, folder=folder, name=name, kind=File.Kind.LIST, revision=1)
         get_store().put(revision_key(file.id, 1), data)
-        Revision.objects.create(file=file, number=1, author=user, ops=[{"op": "create"}], size=len(data))
+        Revision.objects.create(
+            file=file, number=1, author=user, ops=[{"op": "create"}], size=len(data), sha256=sha256(data)
+        )
     return ListState(file=file, doc=doc)
 
 
@@ -191,7 +195,9 @@ def edit_list(user, file_id, ops: list[dict], *, base_revision: int | None = Non
 
         number = file.revision + 1
         get_store().put(revision_key(file.id, number), after)
-        Revision.objects.create(file=file, number=number, author=user, ops=ops, size=len(after))
+        Revision.objects.create(
+            file=file, number=number, author=user, ops=ops, size=len(after), sha256=sha256(after)
+        )
         file.revision = number
         file.save(update_fields=["revision", "updated_at"])
         # Tell open pages once it's committed. robust: a failed announcement
@@ -199,6 +205,10 @@ def edit_list(user, file_id, ops: list[dict], *, base_revision: int | None = Non
         file_id = file.id
         transaction.on_commit(lambda: events.publish(file_id, number), robust=True)
     return EditResult(file=file, doc=doc, results=results, changed=True)
+
+
+def sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
 
 
 def _get_list_file(file_id, *, lock: bool = False) -> File:
