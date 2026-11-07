@@ -94,7 +94,7 @@ def test_a_note_renders_with_links_tags_properties_and_backlinks(me, vault):
     assert f'<img src="/a/{file("pic.png").id}"' in page
     assert 'href="/search/?tag=start"' in page
     assert "<dt>status</dt><dd>draft</dd>" in page
-    assert "Linked from" in page and "Back [[Home]]." in page
+    assert "Linked from" in page and "Back Home." in page  # the linking line, as text
 
 
 def test_other_peoples_notes_and_attachments_are_404(client, avery, vault):

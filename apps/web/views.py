@@ -367,6 +367,8 @@ def note_detail(request, file_id):
     backlinks = reading.backlinks_in(vault, entry)
     for source in backlinks["backlinks"]:
         source["title"] = display_title(source["path"], source["title"])
+        for link in source["links"]:
+            link["context"] = " ".join(note_search.plain_text(link["context"]).split())
     links_out = []
     seen = set()
     for link in file.links_out.all():
