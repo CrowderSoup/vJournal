@@ -14,7 +14,7 @@
 
   {% if can_add or can_share %}
     <div class="row" style="flex-wrap:wrap;margin:4px 0 6px">
-      {% if can_add %}<a class="btn quiet" href="{% url 'new' %}{% if current %}?folder={{ current.id }}{% endif %}"><svg class="i"><use href="#i-plus"/></svg>New list{% if current %} here{% endif %}</a>{% endif %}
+      {% if can_add %}<a class="btn quiet" href="{% url 'new' %}{% if current %}?folder={{ current.id }}{% endif %}"><svg class="i"><use href="#i-plus"/></svg>New{% if current %} here{% endif %}</a>{% endif %}
       {% if can_share %}<a class="btn quiet" href="{% url 'share' 'folder' current.id %}"><svg class="i"><use href="#i-share"/></svg>Share…</a>{% endif %}
     </div>
   {% endif %}
@@ -58,6 +58,6 @@
   {% endif %}
 
   {% if empty %}
-    <p class="empty">{% if folder %}Nothing in {{ name }} yet.{% if can_add %} <a href="{% url 'new' %}?folder={{ current.id }}">Start a list here</a>.{% endif %}{% else %}No folders yet. <a href="{% url 'new' %}#folder">Make one</a>, then share it to share everything in it.{% endif %}</p>
+    <p class="empty">{% if folder %}Nothing in {{ name }} yet.{% if can_add %} <a href="{% url 'new' %}?folder={{ current.id }}">Start something here</a>.{% endif %}{% else %}No folders yet. <a href="{% url 'new' %}#folder">Make one</a>, then share it to share everything in it.{% endif %}</p>
   {% endif %}
 {% endblock %}

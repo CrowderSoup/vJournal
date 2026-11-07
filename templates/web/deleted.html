@@ -8,18 +8,36 @@
   </div>
 {% endblock %}
 {% block content %}
-  <p class="muted" style="padding:0 4px">Deleted lists are hidden from you and from anyone they were shared with. Restoring one brings it back with its shares and history.</p>
+  <p class="muted" style="padding:0 4px">Deleted notes and lists are hidden from you and from anyone they were shared with. Restoring one brings it back with its history.</p>
+  {% if deleted_notes %}
+    <div class="section" style="margin-top:6px">
+      <span class="label">Notes</span>
+      <ul class="plain card">{% for file in deleted_notes %}
+        <li class="row-link">
+          <span class="badge"><svg class="i sm"><use href="#i-note"/></svg></span>
+          <span class="text"><span class="title">{{ file.name|cut:".md" }}</span><span class="meta">{% if file.folder %}{{ file.folder.path }} · {% endif %}Deleted {{ file.deleted_at|date:"M j, Y" }}</span></span>
+          <form method="post" action="{% url 'restore-note' file.id %}">{% csrf_token %}
+            <button class="btn quiet" type="submit"><svg class="i sm"><use href="#i-restore"/></svg>Restore</button>
+          </form>
+        </li>
+      {% endfor %}</ul>
+    </div>
+  {% endif %}
   {% if deleted %}
-    <ul class="plain card">{% for file in deleted %}
-      <li class="row-link">
-        <span class="badge"><svg class="i sm"><use href="#i-list"/></svg></span>
-        <span class="text"><span class="title">{{ file.name|cut:".list" }}</span><span class="meta">{% if file.folder %}{{ file.folder.path }} · {% endif %}Deleted {{ file.deleted_at|date:"M j, Y" }}</span></span>
-        <form method="post" action="{% url 'restore-list' file.id %}">{% csrf_token %}
-          <button class="btn quiet" type="submit"><svg class="i sm"><use href="#i-restore"/></svg>Restore</button>
-        </form>
-      </li>
-    {% endfor %}</ul>
-  {% else %}
+    <div class="section"{% if not deleted_notes %} style="margin-top:6px"{% endif %}>
+      <span class="label">Lists</span>
+      <ul class="plain card">{% for file in deleted %}
+        <li class="row-link">
+          <span class="badge"><svg class="i sm"><use href="#i-list"/></svg></span>
+          <span class="text"><span class="title">{{ file.name|cut:".list" }}</span><span class="meta">{% if file.folder %}{{ file.folder.path }} · {% endif %}Deleted {{ file.deleted_at|date:"M j, Y" }}</span></span>
+          <form method="post" action="{% url 'restore-list' file.id %}">{% csrf_token %}
+            <button class="btn quiet" type="submit"><svg class="i sm"><use href="#i-restore"/></svg>Restore</button>
+          </form>
+        </li>
+      {% endfor %}</ul>
+    </div>
+  {% endif %}
+  {% if not deleted and not deleted_notes %}
     <p class="empty">Nothing deleted recently.</p>
   {% endif %}
 {% endblock %}

@@ -388,3 +388,34 @@ mark { background: var(--mark); color: inherit; border-radius: 4px; padding: 0 2
 .props dd { margin: 0; overflow-wrap: anywhere; }
 @media (min-width: 720px) { .paper { padding: 44px 52px 52px; } }
 .quick .pill:last-child:nth-child(odd) { grid-column: 1 / -1; justify-self: center; padding: 0 28px; }
+
+/* --- editing a note ------------------------------------------------------------ */
+
+.editing .bottombar { display: none; }
+.editing .main { padding-bottom: 24px; }
+.topbar.sticky { position: sticky; top: 0; z-index: 20; margin: -12px calc(-1 * var(--gutter)) 8px; padding: 6px var(--gutter); background: var(--paper); }
+.topbar .btn { min-height: 44px; padding: 0 18px; }
+.editor {
+  display: block; width: 100%; min-height: calc(100dvh - 150px); padding: 22px 20px 40px; resize: none; field-sizing: content;
+  border: 1px solid var(--line); border-radius: 26px; background: var(--card); color: var(--ink); box-shadow: var(--shadow-sm);
+  font: 1.06rem/1.65 var(--font-ui); tab-size: 4; caret-color: var(--teal);
+}
+.editor:focus { outline: 0; border-color: var(--teal); }
+.tabs { display: inline-flex; gap: 4px; margin: 0 0 12px 4px; padding: 4px; border-radius: 14px; background: var(--line-soft); }
+.tabs button { min-height: 36px; padding: 0 16px; border: 0; border-radius: 10px; background: transparent; color: var(--ink-soft); font: inherit; font-weight: 650; cursor: pointer; }
+.tabs button[aria-selected=true] { background: var(--card); color: var(--ink); box-shadow: var(--shadow-sm); }
+.preview { min-height: calc(100dvh - 150px); }
+.notice { display: grid; gap: 10px; margin: 0 0 14px; padding: 14px 16px; border-radius: var(--radius); background: var(--copper-soft); border: 1px solid var(--copper); }
+.notice p { margin: 0; }
+.notice summary { cursor: pointer; font-weight: 650; color: var(--copper); }
+.theirs { max-height: 40dvh; overflow: auto; margin: 10px 0; padding: 12px 14px; border-radius: 12px; background: var(--card); white-space: pre-wrap; overflow-wrap: anywhere; font: 0.92rem/1.5 var(--font-ui); }
+.editor-help { margin: 10px 4px 0; }
+.linkish { all: unset; color: var(--teal); text-decoration: underline; cursor: pointer; }
+details.confirm > summary { list-style: none; }
+details.confirm > summary::-webkit-details-marker { display: none; }
+details.confirm[open] > summary { opacity: 0.6; }
+.changes { max-height: 34dvh; overflow: auto; border-radius: 12px; background: var(--card); font: 0.9rem/1.5 var(--font-ui); }
+.changes > div { padding: 2px 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.changes .added { background: var(--teal-soft); }
+.changes .removed { background: var(--danger-soft); text-decoration: line-through; text-decoration-color: var(--danger); }
+.changes span { display: inline-block; width: 1ch; color: var(--ink-subtle); }
