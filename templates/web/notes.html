@@ -9,20 +9,36 @@
 {% endblock %}
 {% block content %}
   {% if crumbs %}
-    <p class="crumbs"><a href="{% url 'notes' %}">Notes</a>{% for crumb, path in crumbs %} / {% if forloop.last %}{{ crumb }}{% else %}<a href="{% url 'notes' %}?path={{ path|urlencode }}">{{ crumb }}</a>{% endif %}{% endfor %}</p>
+    <p class="crumbs"><a href="{% url 'notes' %}">Folders</a>{% for crumb, path in crumbs %} / {% if forloop.last %}{{ crumb }}{% else %}<a href="{% url 'notes' %}?path={{ path|urlencode }}">{{ crumb }}</a>{% endif %}{% endfor %}</p>
   {% endif %}
 
-  {% if empty %}
-    <p class="empty">No notes yet. Notes come from pushing a vault (see the README), or from someone sharing a folder with you.</p>
+  {% if can_add or can_share %}
+    <div class="row" style="flex-wrap:wrap;margin:4px 0 6px">
+      {% if can_add %}<a class="btn quiet" href="{% url 'new' %}{% if current %}?folder={{ current.id }}{% endif %}"><svg class="i"><use href="#i-plus"/></svg>New list{% if current %} here{% endif %}</a>{% endif %}
+      {% if can_share %}<a class="btn quiet" href="{% url 'share' 'folder' current.id %}"><svg class="i"><use href="#i-share"/></svg>Share…</a>{% endif %}
+    </div>
   {% endif %}
 
   {% if subfolders %}
     <div class="section" style="margin-top:6px">
       <span class="label">Folders</span>
-      <div class="card">{% for sub, path, count in subfolders %}
-        <a class="row-link" href="{% url 'notes' %}?path={{ path|urlencode }}">
+      <div class="card">{% for sub in subfolders %}
+        <a class="row-link" href="{% url 'notes' %}?path={{ sub.path|urlencode }}">
           <span class="badge folder"><svg class="i sm"><use href="#i-folder"/></svg></span>
-          <span class="text"><span class="title">{{ sub }}</span><span class="meta">{{ count }} note{{ count|pluralize }}</span></span>
+          <span class="text"><span class="title">{{ sub.name }}</span><span class="meta">{{ sub.summary }}</span></span>
+          <svg class="i sm end"><use href="#i-chevron"/></svg>
+        </a>
+      {% endfor %}</div>
+    </div>
+  {% endif %}
+
+  {% if lists %}
+    <div class="section">
+      <span class="label">Lists</span>
+      <div class="card">{% for entry in lists %}
+        <a class="row-link" href="{% url 'list' entry.file.id %}">
+          <span class="badge list"><svg class="i sm"><use href="#i-list"/></svg></span>
+          <span class="text"><span class="title">{{ entry.file.name|cut:".list" }}</span>{% if entry.role != "owner" %}<span class="meta">{{ entry.file.owner.username }}'s{% if entry.role == "read" %} · read-only{% endif %}</span>{% endif %}</span>
           <svg class="i sm end"><use href="#i-chevron"/></svg>
         </a>
       {% endfor %}</div>
@@ -31,7 +47,7 @@
 
   {% if notes %}
     <div class="section">
-      <span class="label">{% if folder %}In {{ name }}{% else %}Top level{% endif %}</span>
+      <span class="label">Notes</span>
       <div class="card">{% for note in notes %}
         <a class="row-link" href="{% url 'note' note.id %}">
           <span class="badge"><svg class="i sm"><use href="#i-note"/></svg></span>
@@ -39,5 +55,9 @@
         </a>
       {% endfor %}</div>
     </div>
+  {% endif %}
+
+  {% if empty %}
+    <p class="empty">{% if folder %}Nothing in {{ name }} yet.{% if can_add %} <a href="{% url 'new' %}?folder={{ current.id }}">Start a list here</a>.{% endif %}{% else %}No folders yet. <a href="{% url 'new' %}#folder">Make one</a>, then share it to share everything in it.{% endif %}</p>
   {% endif %}
 {% endblock %}

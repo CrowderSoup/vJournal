@@ -86,7 +86,7 @@ def test_list_page_says_who_its_shared_with(me, aaron, avery):
 def test_lists_index_and_new(me, aaron):
     sharing.create_folder(aaron, "Household")
     lists = me.get("/lists/").content.decode()
-    assert "Household" in lists and "Share…" in lists
+    assert "Household" in lists and 'href="/notes/?path=Household"' in lists
     new = me.get("/new").content.decode()
     assert 'action="/lists/new"' in new and 'action="/folders/new"' in new and "Household" in new
     resp = me.post("/folders/new", {"name": "Trips"})
@@ -229,3 +229,66 @@ def test_service_worker_is_served_at_the_root(client, db):
     assert resp["Service-Worker-Allowed"] == "/" and resp["Cache-Control"] == "no-cache"
     body = resp.content.decode()
     assert "/static/" in body and "You're offline" in body
+
+
+# --- folders: one level at a time ------------------------------------------------------
+
+
+@pytest.fixture
+def nested(aaron):
+    projects = sharing.create_folder(aaron, "Projects")
+    vtodo = sharing.create_folder(aaron, "vTodo", parent=projects)
+    sharing.create_folder(aaron, "vJournal", parent=projects)
+    services.create_list(aaron, "Launch checklist", folder=vtodo)
+    note(aaron, "Projects/vJournal/Spec.md")
+    note(aaron, "Projects/Ideas.md")
+    return projects, vtodo
+
+
+def test_lists_index_shows_only_top_level_folders(me, nested):
+    page = me.get("/lists/").content.decode()
+    folders = page.split(">Folders<")[1]
+    assert 'href="/notes/?path=Projects"' in folders
+    assert "vTodo" not in folders and "vJournal<" not in folders
+
+
+def test_the_picker_offers_top_level_folders(me, nested):
+    page = me.get("/new").content.decode()
+    assert ">Projects</option>" in page and "Projects/vTodo" not in page
+
+
+def test_new_list_here_preselects_a_deeper_folder(me, nested):
+    _, vtodo = nested
+    page = me.get(f"/new?folder={vtodo.id}").content.decode()
+    assert f'<option value="{vtodo.id}" selected>Projects/vTodo</option>' in page
+
+
+def test_a_folder_shows_its_subfolders_lists_and_notes(me, nested):
+    page = me.get("/notes/?path=Projects").content.decode()
+    main = page.split('id="main"')[1]
+    assert "?path=Projects%2FvTodo" in main or "?path=Projects/vTodo" in main
+    assert "1 list" in main and "1 note" in main  # what's inside each subfolder
+    assert "Ideas" in main and "Launch checklist" not in main  # only this level
+    assert "New list here" in main and "Share…" in main
+    deeper = me.get("/notes/?path=Projects/vTodo").content.decode().split('id="main"')[1]
+    assert "Launch checklist" in deeper
+
+
+def test_an_empty_folder_opens(me, aaron):
+    household = sharing.create_folder(aaron, "Household")
+    page = me.get("/notes/?path=Household").content.decode()
+    assert "Nothing in Household yet" in page and f"/new?folder={household.id}" in page
+
+
+def test_a_folder_shared_to_view_has_no_add_or_share(client, aaron, avery, nested):
+    projects, _ = nested
+    sharing.share(aaron, projects, "avery", "read")
+    client.force_login(avery)
+    page = client.get("/notes/?path=Shared/aaron/Projects").content.decode()
+    main = page.split('id="main"')[1].split("</main>")[0]
+    assert "Ideas" in main and "New list" not in main and "Share…" not in main
+
+
+def test_someone_elses_folder_is_404(client, avery, nested):
+    client.force_login(avery)
+    assert client.get("/notes/?path=Shared/aaron/Projects").status_code == 404

@@ -33,7 +33,7 @@ from apps.files import listfmt, notefmt, permissions, reading, services, sharing
 from apps.files import search as note_search
 from apps.files.models import File, Folder, NoteMeta, Tag
 from apps.files.notes import content_type_for, note_title
-from apps.files.paths import display_path
+from apps.files.paths import PathNotFound, display_path, resolve_folder
 from apps.files.storage import get_store
 
 from . import markdown
@@ -68,21 +68,32 @@ def home(request):
 @login_required
 def lists_index(request):
     entries = sharing.visible_files(request.user)
-    folders = sharing.addable_folders(request.user)
     return render(
         request,
         "web/lists.html",
         {
             "own": [e for e in entries if e.role == permissions.OWNER],
             "shared": [e for e in entries if e.role != permissions.OWNER],
-            "own_folders": [(f, path) for f, path in folders if f.owner_id == request.user.pk],
+            # Top-level folders only; the folder page goes deeper.
+            "own_folders": sorted(
+                Folder.objects.filter(owner=request.user, parent__isnull=True), key=lambda f: f.name.lower()
+            ),
         },
     )
 
 
 @login_required
 def new(request):
-    return render(request, "web/new.html", {"folders": sharing.addable_folders(request.user)})
+    """New list and new folder. The picker offers top-level folders (yours,
+    then ones shared with you to edit); "New list here" on a folder page
+    passes ?folder= to preselect a deeper one."""
+    addable = sharing.addable_folders(request.user)
+    chosen = request.GET.get("folder", "")
+    top = [(f, path) for f, path in addable if path.count("/") == (0 if f.owner_id == request.user.pk else 2)]
+    picked = next(((f, path) for f, path in addable if str(f.pk) == chosen), None)
+    if picked and picked not in top:
+        top.insert(0, picked)
+    return render(request, "web/new.html", {"folders": top, "chosen": chosen})
 
 
 @login_required
@@ -291,30 +302,49 @@ def tags(request):
 
 @login_required
 def notes_home(request):
-    """Browse notes by folder. Searching lives at /search/; old links with
-    ?q= or ?tag= go there."""
+    """A folder: its subfolders, then the lists and notes directly in it.
+    One level at a time; tap a folder to go into it. The top level is every
+    top-level folder you can open. Searching lives at /search/; old links
+    with ?q= or ?tag= go there."""
     if request.GET.get("q") or request.GET.get("tag"):
         return redirect(reverse("search") + "?" + request.GET.urlencode())
     folder = request.GET.get("path", "").strip().strip("/")
-    entries = sharing.visible_files(request.user, kinds=(File.Kind.NOTE,))
+    user = request.user
+    entries = sharing.visible_files(user, kinds=(File.Kind.LIST, File.Kind.NOTE))
+    # Folders count even when empty: a new Household folder has nothing in it yet.
+    folder_paths = [path for _, path in sharing.addable_folders(user)]
     prefix = f"{folder}/" if folder else ""
-    counts: dict[str, int] = {}
-    here = []
+
+    counts: dict[str, dict[str, int]] = {}
+    for path in folder_paths:
+        if path.startswith(prefix) and path != folder:
+            counts.setdefault(path[len(prefix) :].split("/", 1)[0], {"list": 0, "note": 0})
+    lists_here, notes_here = [], []
     for entry in entries:
         if not entry.path.startswith(prefix):
             continue
         rest = entry.path[len(prefix) :]
         if "/" in rest:
-            name = rest.split("/", 1)[0]
-            counts[name] = counts.get(name, 0) + 1
+            sub = counts.setdefault(rest.split("/", 1)[0], {"list": 0, "note": 0})
+            sub[entry.file.kind] += 1
+        elif entry.file.kind == File.Kind.LIST:
+            lists_here.append(entry)
         else:
-            here.append(entry)
-    if folder and not counts and not here:
-        raise Http404
-    titles = dict(NoteMeta.objects.filter(file_id__in=[e.file.id for e in here]).values_list("file_id", "frontmatter"))
+            notes_here.append(entry)
+
+    current = None
+    if folder:
+        try:
+            current = resolve_folder(user, folder)
+        except PathNotFound:
+            current = None
+        if current is None and not counts and not lists_here and not notes_here:
+            raise Http404
+
+    titles = dict(NoteMeta.objects.filter(file_id__in=[e.file.id for e in notes_here]).values_list("file_id", "frontmatter"))
     # Dated notes (a daily folder) newest first, then the rest by title.
-    dated = sorted((e for e in here if _DATED.search(e.path)), key=lambda e: e.path, reverse=True)
-    undated = [e for e in here if not _DATED.search(e.path)]
+    dated = sorted((e for e in notes_here if _DATED.search(e.path)), key=lambda e: e.path, reverse=True)
+    undated = [e for e in notes_here if not _DATED.search(e.path)]
     notes = [
         {
             "id": e.file.id,
@@ -335,18 +365,35 @@ def notes_home(request):
         ),
         key=lambda n: n["title"].lower(),
     )
+    subfolders = [
+        {"name": name, "path": f"{prefix}{name}", "summary": _summary(c["list"], c["note"])}
+        for name, c in sorted(counts.items(), key=lambda kv: (kv[0] == sharing.SHARED_ROOT, kv[0].lower()))
+    ]
     return render(
         request,
         "web/notes.html",
         {
             "folder": folder,
-            "name": folder.rsplit("/", 1)[-1] if folder else "Notes",
+            "name": folder.rsplit("/", 1)[-1] if folder else "Folders",
             "crumbs": _crumbs(folder),
-            "subfolders": [(name, f"{prefix}{name}", count) for name, count in sorted(counts.items(), key=lambda kv: kv[0].lower())],
+            "subfolders": subfolders,
+            "lists": sorted(lists_here, key=lambda e: e.file.name.lower()),
             "notes": notes,
-            "empty": not entries,
+            "current": current,
+            "can_add": current is None and not folder or (current is not None and permissions.can_add_to_folder(user, current)),
+            "can_share": current is not None and current.owner_id == user.pk,
+            "empty": not subfolders and not lists_here and not notes,
         },
     )
+
+
+def _summary(lists: int, notes: int) -> str:
+    parts = []
+    if lists:
+        parts.append(f"{lists} list{'s' if lists != 1 else ''}")
+    if notes:
+        parts.append(f"{notes} note{'s' if notes != 1 else ''}")
+    return " · ".join(parts) or "Empty"
 
 
 @login_required

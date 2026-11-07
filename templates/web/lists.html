@@ -39,13 +39,14 @@
   <div class="section">
     <span class="label">Folders</span>
     {% if own_folders %}
-      <div class="card">{% for folder, path in own_folders %}
-        <a class="row-link" href="{% url 'share' 'folder' folder.id %}">
+      <div class="card">{% for folder in own_folders %}
+        <a class="row-link" href="{% url 'notes' %}?path={{ folder.name|urlencode }}">
           <span class="badge folder"><svg class="i sm"><use href="#i-folder"/></svg></span>
-          <span class="text"><span class="title">{{ path }}</span><span class="meta">Share a folder and everything in it is shared</span></span>
-          <span class="end">Share…</span>
+          <span class="text"><span class="title">{{ folder.name }}</span></span>
+          <svg class="i sm end"><use href="#i-chevron"/></svg>
         </a>
       {% endfor %}</div>
+      <p class="muted" style="margin:0 4px">Open a folder to see what's in it, add a list there, or share it. Sharing a folder shares everything in it.</p>
     {% else %}
       <p class="empty">Folders group lists, and sharing one shares everything in it. <a href="{% url 'new' %}#folder">Make a folder</a>.</p>
     {% endif %}

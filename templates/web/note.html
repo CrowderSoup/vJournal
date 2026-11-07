@@ -28,7 +28,7 @@
   <div class="note-layout">
     <article class="paper">
       <header class="note-head">
-        {% if crumbs %}<p class="crumbs" style="padding:0"><a href="{% url 'notes' %}">Notes</a>{% for crumb, path in crumbs %} / <a href="{% url 'notes' %}?path={{ path|urlencode }}">{{ crumb }}</a>{% endfor %}</p>{% endif %}
+        {% if crumbs %}<p class="crumbs" style="padding:0"><a href="{% url 'notes' %}">Folders</a>{% for crumb, path in crumbs %} / <a href="{% url 'notes' %}?path={{ path|urlencode }}">{{ crumb }}</a>{% endfor %}</p>{% endif %}
         <h1>{{ title }}</h1>
         <div class="tags">
           {% for name in tags %}<a class="tag" href="{% url 'search' %}?tag={{ name|urlencode }}">#{{ name }}</a>{% endfor %}
