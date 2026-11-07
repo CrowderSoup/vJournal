@@ -22,8 +22,10 @@ MCP first, UI second. The spec lives in the vault (`Projects/vJournal spec`).
   `![[embeds]]`, and `#tags`. Pure functions; it never rewrites a note.
 - `apps/files/notes.py`: storing notes and attachments byte for byte,
   indexing notes, and resolving links the way Obsidian does.
-- `apps/files/vault.py`: the repeatable vault import behind
-  `manage.py import_notes`.
+- `apps/files/vault.py`: the two-way vault sync behind
+  `manage.py import_notes` and the push API.
+- `apps/files/editing.py`: writing notes (create, update with a base
+  revision, append, move, delete, restore), with permissions.
 - `apps/files/reading.py`: reading a note and its backlinks, over what
   the person can open.
 - `apps/web/markdown.py`: rendering notes for the web UI (`/notes/`):
@@ -55,12 +57,24 @@ and a folder with no files is refused unless you pass `--allow-empty`.
 It needs the same database and file store as the running site
 (`DATABASE_URL`, `FILE_STORE=s3`, and the `FILE_STORE_S3_*` settings).
 
-### Keeping it current
+`import_notes` only reads the folder: files changed in vJournal are
+skipped, and the push below writes them to the vault.
 
-`scripts/push_vault.py` pushes a vault from the machine that has it, over
+### Keeping it current, both ways
+
+`scripts/push_vault.py` syncs a vault from the machine that has it, over
 HTTPS, with the same rules as `import_notes`. It sends a manifest (each
 file's sha256 and modified time) and then only the files vJournal asks
 for, so a push with nothing changed is a few KB. Standard library only.
+
+It also writes back what changed in vJournal: edited, created, and moved
+notes are written to the vault, and deleted ones go to the vault's
+`.trash/`. vJournal remembers what the vault last held for each file, so
+it knows which side changed. When both did, vJournal's version wins and
+the vault's version is kept next to it as `Name (conflict YYYY-MM-DD).md`,
+in both places. Each write says what the file should be first, and is
+skipped if it changed since the scan (the next run sorts it out). More
+than `--max-trash` (25) deletes in one run are held back.
 
 ```sh
 python manage.py create_api_token CrowderSoup --name home-server   # prints the token once
@@ -117,7 +131,8 @@ through the same services as everything else. The tools:
 - Finding things: `list_files`, `get_list`, `search` (notes: words, tags,
   folder)
 - Vault push (not MCP; `Authorization: Bearer` API token):
-  `POST /api/vault/plan`, `POST /api/vault/push`. See `apps/web/api.py`.
+  `POST /api/vault/plan`, `POST /api/vault/push`, `POST /api/vault/ack`.
+  See `apps/web/api.py`.
 - Notes: `read_note` (text, frontmatter, tags, links), `backlinks`. A note
   is named by path, id, or the way a `[[wikilink]]` names it.
 - Lists: `create_list`, `add_items`, `check_item`, `uncheck_item`,

@@ -419,3 +419,21 @@ def test_the_command(aaron, vault):
 
     with pytest.raises(CommandError, match="no vJournal user"):
         call_command("import_notes", str(vault), owner="nobody", stdout=out, stderr=err)
+
+
+def test_changes_made_in_vjournal_are_left_for_the_push(aaron, vault):
+    from apps.files import editing
+
+    import_vault(vault, aaron)
+    plan = by_path(aaron, "Projects/Plan.md")
+    editing.update_note(aaron, plan.id, "edited in vJournal\n", base_revision=plan.revision)
+    editing.create_note(aaron, "Ideas/New", "made in vJournal\n")
+    write(vault, "Projects/Plan.md", b"edited in the vault\n")
+
+    for _ in range(2):
+        report = import_vault(vault, aaron)
+        assert report.actions == [] and report.conflicts == []
+        assert {p for p, _ in report.skipped} >= {"Projects/Plan.md", "Ideas/New.md"}
+        assert report.deleted == []
+    assert get_store().get(by_path(aaron, "Projects/Plan.md").storage_key) == b"edited in vJournal\n"
+    assert not (vault / "Ideas").exists()
