@@ -9,7 +9,8 @@ from .conftest import McpClient, McpError, get, oauth_token
 TOOLS = {
     "list_files", "get_list", "create_list", "add_items", "check_item", "uncheck_item", "update_item",
     "remove_item", "clear_checked", "delete_list", "restore_list", "share", "unshare", "list_shared",
-    "create_shared_folder", "search", "read_note", "backlinks",
+    "create_shared_folder", "search", "read_note", "backlinks", "create_note", "append_to_note",
+    "append_to_daily", "update_note", "move_note", "delete_note", "restore_note", "list_templates",
 }
 
 
@@ -359,3 +360,79 @@ def test_healthz_answers_whatever_the_host(transactional_db):
     """kamal-proxy's probe may not send an allowed Host; it still gets a 200."""
     resp = get("/healthz")
     assert (resp.status_code, resp.text) == (200, "ok")
+
+
+# --- writing notes --------------------------------------------------------------
+
+
+def test_create_read_update_a_note(aaron, connect):
+    mcp = connect(aaron)
+    made = mcp.call("create_note", path="Projects/Garden", text="# Garden\n")
+    assert (made["path"], made["revision"]) == ("Projects/Garden.md", 1)
+
+    read = mcp.call("read_note", note="Garden")
+    assert read["revision"] == 1
+    updated = mcp.call("update_note", note="Garden", text="# Garden\nTomatoes. #plants\n", base_revision=1)
+    assert updated["revision"] == 2
+    assert mcp.call("read_note", note="Projects/Garden")["tags"] == ["plants"]
+
+    with pytest.raises(McpError, match="now at revision 2.*read_note"):
+        mcp.call("update_note", note="Garden", text="stale", base_revision=1)
+
+
+def test_append_to_a_note_under_a_heading(aaron, connect):
+    mcp = connect(aaron)
+    mcp.call("create_note", path="Inbox", text="# Inbox\n## Ideas\n- one\n\n## Done\n")
+    mcp.call("append_to_note", note="Inbox", text="- two", heading="Ideas")
+    assert mcp.call("read_note", note="Inbox")["text"] == "# Inbox\n## Ideas\n- one\n- two\n\n## Done\n"
+
+
+def test_append_to_daily_makes_it_from_the_template(aaron, connect, settings):
+    settings.TIME_ZONE = "America/Denver"
+    mcp = connect(aaron)
+    mcp.call("create_note", path="_Templates/daily", text="---\ntype: daily\n---\n# {{date:dddd [the] Do}}\n")
+    first = mcp.call("append_to_daily", text="- coffee", date="2026-11-07")
+    assert first["created"] is True and first["path"] == "Daily/2026/11/07.md"
+    second = mcp.call("append_to_daily", text="Ran 3 miles.", heading="Run", date="2026-11-07")
+    assert second["created"] is False
+    text = mcp.call("read_note", note="Daily/2026/11/07")["text"]
+    assert text == "---\ntype: daily\n---\n# Saturday the 7th\n- coffee\n\n## Run\nRan 3 miles.\n"
+    with pytest.raises(McpError, match="2026-11-07"):
+        mcp.call("append_to_daily", text="x", date="tomorrow")
+
+
+def test_create_from_a_template(aaron, connect):
+    mcp = connect(aaron)
+    mcp.call("create_note", path="_Templates/project", text="---\ntype: project\n---\n# {{title}}\n")
+    assert mcp.call("list_templates") == {"templates": ["project"]}
+    made = mcp.call("create_note", path="Projects/Shed", template="project", text="Build it.")
+    assert mcp.call("read_note", note=made["id"])["text"] == "---\ntype: project\n---\n# Shed\nBuild it.\n"
+    with pytest.raises(McpError, match="No template named 'nope'"):
+        mcp.call("create_note", path="X", template="nope")
+
+
+def test_move_delete_restore_a_note(aaron, connect):
+    mcp = connect(aaron)
+    mcp.call("create_note", path="Inbox/Plan", text="x\n")
+    assert mcp.call("move_note", note="Plan", new_path="Projects/Plan")["path"] == "Projects/Plan.md"
+    assert mcp.call("delete_note", note="Projects/Plan")["path"] == "Projects/Plan.md"
+    with pytest.raises(McpError, match="Nothing there"):
+        mcp.call("read_note", note="Plan")
+    assert mcp.call("restore_note", note="Projects/Plan")["path"] == "Projects/Plan.md"
+    assert mcp.call("read_note", note="Plan")["text"] == "x\n"
+
+
+def test_note_permissions_through_the_tools(aaron, avery, connect):
+    mine = connect(aaron)
+    mine.call("create_shared_folder", name="Trips", usernames=["avery"], role="read")
+    mine.call("create_note", path="Trips/Japan", text="# Japan\n")
+    theirs = connect(avery)
+    with pytest.raises(McpError, match="read this note but not edit"):
+        theirs.call("append_to_note", note="Shared/aaron/Trips/Japan", text="hi")
+    with pytest.raises(McpError, match="add notes there"):
+        theirs.call("create_note", path="Shared/aaron/Trips/Packing")
+    mine.call("share", path="Trips", username="avery", role="edit")
+    theirs.call("append_to_note", note="Shared/aaron/Trips/Japan", text="- passport")
+    with pytest.raises(McpError, match="only the owner"):
+        theirs.call("delete_note", note="Shared/aaron/Trips/Japan")
+    assert mine.call("read_note", note="Trips/Japan")["text"] == "# Japan\n- passport\n"

@@ -21,6 +21,7 @@ that spelled out the old folder stops resolving.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -96,15 +97,18 @@ def update_note(user, file_id, text: str, *, base_revision: int) -> NoteState:
     return NoteState(file=file, path=display_path(user, file), text=data.decode(), changed=result.changed)
 
 
-def append_to_note(user, file_id, text: str) -> NoteState:
-    """Add `text` at the end, on its own line(s)."""
+def append_to_note(user, file_id, text: str, *, heading: str | None = None) -> NoteState:
+    """Add `text` on its own line(s): at the end, or with `heading` ("Notes"
+    or "## Notes"), at the end of that section. A missing heading is added
+    at the end of the note, as a level-2 heading unless `heading` gives one."""
     if not text.strip():
         raise ValidationError("There's nothing to add.")
     with transaction.atomic():
         file = _get(file_id, lock=True)
         _require_edit(user, file)
         current = get_store().get(file.storage_key).decode("utf-8", errors="replace")
-        data = _encode(_joined(current, text))
+        updated = _under_heading(current, heading, text) if heading and heading.strip("# ") else _joined(current, text)
+        data = _encode(updated)
         notes.write_file(file.id, data, author=user, ops=[APPEND_OP])
         _relink(file.owner)
     file = _get(file_id)
@@ -187,6 +191,49 @@ def _joined(current: str, text: str) -> str:
     if not current.strip():
         return text + "\n"
     return current.rstrip("\n") + "\n" + text + "\n"
+
+
+_HEADING = re.compile(r"^(#{1,6})[ \t]+(.+?)[ \t#]*$")
+_FENCE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
+
+
+def _under_heading(current: str, heading: str, text: str) -> str:
+    wanted = heading.strip()
+    level = len(wanted) - len(wanted.lstrip("#")) or None
+    name = wanted.lstrip("#").strip().lower()
+    lines = current.replace("\r\n", "\n").split("\n")
+    start = end = None
+    fence = None
+    for i, line in enumerate(lines):
+        if fence is not None:
+            if line.strip().startswith(fence):
+                fence = None
+            continue
+        if match := _FENCE.match(line):
+            fence = match.group(1)[:3]
+            continue
+        match = _HEADING.match(line)
+        if not match:
+            continue
+        found_level, found_name = len(match.group(1)), match.group(2).strip().lower()
+        if start is None:
+            if found_name == name and level in (None, found_level):
+                start, level = i, found_level
+        elif found_level <= level:
+            end = i
+            break
+    if start is None:
+        prefix = "#" * (level or 2)
+        section = f"{prefix} {wanted.lstrip('#').strip()}\n{text.replace(chr(13), '').strip(chr(10))}\n"
+        return current.rstrip("\n") + "\n\n" + section if current.strip() else section
+    end = len(lines) if end is None else end
+    # After the section's last non-blank line, keeping the blank lines that
+    # separate it from what follows.
+    insert = end
+    while insert > start + 1 and not lines[insert - 1].strip():
+        insert -= 1
+    added = text.replace("\r\n", "\n").strip("\n").split("\n")
+    return "\n".join(lines[:insert] + added + lines[insert:]).rstrip("\n") + "\n"
 
 
 def _split(user, path: str):

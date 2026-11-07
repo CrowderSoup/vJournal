@@ -284,3 +284,50 @@ def test_imported_notes_are_editable(aaron):
     file = notes.create_file(aaron, None, "Old.md", b"from the vault\n", author=aaron, ops=[{"op": "import"}])
     editing.append_to_note(aaron, file.id, "from vJournal")
     assert text_of(file.id) == "from the vault\nfrom vJournal\n"
+
+
+DAILY = """---
+type: daily
+---
+# Saturday the 7th
+
+## Briefing
+- one
+
+### Tasks
+- two
+
+## Notes
+- earlier
+
+```
+## Not a heading
+```
+## Log
+
+"""
+
+
+@pytest.mark.parametrize(
+    "heading, expected",
+    [
+        ("Notes", "## Not a heading\n```\n- new\n## Log"),  # the fence is part of the section
+        ("## Notes", "## Not a heading\n```\n- new\n## Log"),
+        ("Briefing", "### Tasks\n- two\n- new\n\n## Notes"),  # a subsection belongs to its section
+        ("Tasks", "### Tasks\n- two\n- new\n\n## Notes"),
+        ("Log", "## Log\n- new\n"),
+        ("Not a heading", "## Log\n\n## Not a heading\n- new\n"),  # inside a code fence: added at the end
+        ("### Ideas", "## Log\n\n### Ideas\n- new\n"),
+    ],
+)
+def test_append_under_a_heading(aaron, heading, expected):
+    state = editing.create_note(aaron, "Daily/2026/11/07", DAILY)
+    result = editing.append_to_note(aaron, state.file.id, "- new", heading=heading)
+    assert expected in result.text
+    assert result.text.count("- new") == 1
+
+
+def test_append_under_a_heading_of_the_wrong_level_adds_one(aaron):
+    state = editing.create_note(aaron, "Note", "# Notes\nx\n")
+    result = editing.append_to_note(aaron, state.file.id, "y", heading="## Notes")
+    assert result.text == "# Notes\nx\n\n## Notes\ny\n"

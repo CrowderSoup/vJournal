@@ -9,10 +9,15 @@ Lists are referred to by path as you see them (`Groceries`,
 edits return the list's new revision. Pass it back as base_revision on the next
 edit and a change someone else made in between becomes a conflict instead of
 being silently overwritten.
+
+Notes work the same way: read_note returns the revision, and update_note
+needs it back. Appends need none, so two of them never collide.
 """
 
 from __future__ import annotations
 
+import datetime
+import uuid
 from functools import wraps
 
 from asgiref.sync import sync_to_async
@@ -26,7 +31,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
-from apps.files import listfmt, services, sharing
+from apps.files import daily, editing, listfmt, services, sharing
 from apps.files import reading
 from apps.files import search as note_search
 from apps.files.models import File
@@ -47,8 +52,12 @@ people share. A list is a title and items, optionally grouped in sections. \
 Items have a stable id: use it to check, rename, move, or remove them. Dateless \
 checklists belong here; anything with a due date, owner, or status is a vTodo \
 task instead. Lists shared with you appear under Shared/<owner>/. vJournal also \
-holds notes (Markdown imported from an Obsidian vault): find them with search, \
-open one with read_note, and see what links to it with backlinks."""
+holds notes (Markdown, kept in step with an Obsidian vault): find them with \
+search, open one with read_note, and see what links to it with backlinks. To \
+jot something down for today, use append_to_daily. To change a note, prefer \
+append_to_note; update_note replaces the whole text and needs the revision \
+from read_note. Write Obsidian-flavored Markdown: [[wikilinks]] to other \
+notes, #tags, and frontmatter between --- lines."""
 
 server = MCPServer(
     "vjournal",
@@ -119,8 +128,8 @@ def _run(fn, args, kwargs):
             return fn(user, *args, **kwargs)
     except services.Conflict as exc:
         raise ToolError(
-            f"The list changed since the revision you sent; it's now at revision {exc.current_revision}. "
-            "Read it again with get_list and redo the edit if it still makes sense."
+            f"It changed since the revision you sent; it's now at revision {exc.current_revision}. "
+            "Read it again (get_list or read_note) and redo the edit if it still makes sense."
         ) from None
     except (PathNotFound, File.DoesNotExist):
         raise ToolError(
@@ -210,6 +219,102 @@ def backlinks(user, note: str) -> dict:
     the line around every link to it. Up to 50 notes; `more` is true if
     there are others."""
     return reading.backlinks(user, note)
+
+
+# --- notes -------------------------------------------------------------------
+
+
+def _note(user, ref: str) -> File:
+    return reading.Vault.for_user(user).find_note(ref).file
+
+
+def _note_result(state: editing.NoteState) -> dict:
+    return state.as_dict()
+
+
+@tool(EDIT)
+def create_note(user, path: str, text: str = "", template: str | None = None) -> dict:
+    """Create a note. `path` is where it goes, as you see it
+    ("Projects/Garden plan"; .md is added, missing folders are made, and
+    "Shared/aaron/Trips/Packing" puts it in a folder aaron shares with you
+    for editing). With `template` (a name from list_templates), the note
+    starts as that template filled in and `text` is added after it."""
+    if template:
+        state = daily.create_from_template(user, template, path)
+        if text.strip():
+            state = editing.append_to_note(user, state.file.id, text)
+        return _note_result(state)
+    return _note_result(editing.create_note(user, path, text))
+
+
+@tool(EDIT)
+def append_to_note(user, note: str, text: str, heading: str | None = None) -> dict:
+    """Add text to a note (named as for read_note) on new lines, at the end,
+    or at the end of the section under `heading` ("Notes" or "## Notes").
+    A heading that isn't there is added. Needs no revision."""
+    return _note_result(editing.append_to_note(user, _note(user, note).id, text, heading=heading))
+
+
+@tool(EDIT)
+def append_to_daily(user, text: str, heading: str | None = None, date: str | None = None) -> dict:
+    """Add text to the daily note, today's unless `date` (YYYY-MM-DD) says
+    otherwise, at the end or under `heading`. The note is made from the
+    daily template if it doesn't exist yet. The result says whether it was
+    `created`."""
+    try:
+        day = datetime.date.fromisoformat(date) if date else None
+    except ValueError:
+        raise ValidationError("date must look like 2026-11-07.") from None
+    file, created = daily.daily_note(user, day)
+    data = _note_result(editing.append_to_note(user, file.id, text, heading=heading))
+    return {**data, "created": created}
+
+
+@tool(EDIT)
+def update_note(user, note: str, text: str, base_revision: int) -> dict:
+    """Replace a note's whole text. `base_revision` is the revision you read
+    (read_note returns it); if the note changed since, nothing is written
+    and you get the new revision, so read it again first. To add to a note,
+    use append_to_note instead."""
+    return _note_result(editing.update_note(user, _note(user, note).id, text, base_revision=base_revision))
+
+
+@tool(EDIT)
+def move_note(user, note: str, new_path: str) -> dict:
+    """Rename a note or move it to another folder of yours ("Archive/Old
+    plan"). Links that name it without a folder ([[Old plan]]) keep
+    working; nothing else is rewritten. Only the owner can."""
+    return _note_result(editing.move_note(user, _note(user, note).id, new_path))
+
+
+@tool(DESTRUCTIVE)
+def delete_note(user, note: str) -> dict:
+    """Delete a note. Only the owner can. It can be brought back with
+    restore_note, with its history; the vault copy goes to .trash/."""
+    return editing.delete_note(user, _note(user, note).id)
+
+
+@tool(EDIT)
+def restore_note(user, note: str) -> dict:
+    """Bring back a note you deleted: its path as it was ("Projects/Plan")
+    or its id."""
+    ref = (note or "").strip()
+    try:
+        file_id = uuid.UUID(ref)
+    except ValueError:
+        wanted = editing.note_name(ref.strip("/")).lower()
+        deleted = File.objects.filter(owner=user, kind=File.Kind.NOTE, deleted_at__isnull=False).select_related("folder")
+        matches = sorted((f for f in deleted if f.path.lower() == wanted), key=lambda f: f.deleted_at, reverse=True)
+        if not matches:
+            raise PathNotFound(note)
+        file_id = matches[0].id
+    return _note_result(editing.restore_note(user, file_id))
+
+
+@tool(READ_ONLY)
+def list_templates(user) -> dict:
+    """The note templates you can pass to create_note."""
+    return {"templates": daily.templates(user)}
 
 
 # --- lists -------------------------------------------------------------------

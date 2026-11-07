@@ -100,6 +100,12 @@ Persistent=true
 WantedBy=timers.target
 ```
 
+Daily notes and templates follow Obsidian's core plugins:
+`DAILY_NOTES_FOLDER` (`Daily`), `DAILY_NOTES_FORMAT` (`YYYY/MM/DD`, moment.js
+style), `DAILY_NOTES_TEMPLATE` (`_Templates/daily`), and `TEMPLATES_FOLDER`
+(`_Templates`). Templates fill `{{title}}`, `{{date}}`, `{{time}}`, and
+`{{date:FORMAT}}`.
+
 `python manage.py reindex_notes` rebuilds the index (links, tags,
 frontmatter, search) of notes indexed from an older revision or by an older
 parser, reading them from the file store. It writes no revisions. Run it
@@ -133,8 +139,15 @@ through the same services as everything else. The tools:
 - Vault push (not MCP; `Authorization: Bearer` API token):
   `POST /api/vault/plan`, `POST /api/vault/push`, `POST /api/vault/ack`.
   See `apps/web/api.py`.
-- Notes: `read_note` (text, frontmatter, tags, links), `backlinks`. A note
-  is named by path, id, or the way a `[[wikilink]]` names it.
+- Notes: `read_note` (text, revision, frontmatter, tags, links),
+  `backlinks`. A note is named by path, id, or the way a `[[wikilink]]`
+  names it.
+- Writing notes: `create_note` (optionally from a template),
+  `append_to_note` (at the end or under a heading), `append_to_daily`
+  (makes today's daily note from the template if needed), `update_note`
+  (needs the revision from `read_note`), `move_note`, `delete_note`,
+  `restore_note`, `list_templates`. Changes reach the vault on the next
+  push.
 - Lists: `create_list`, `add_items`, `check_item`, `uncheck_item`,
   `update_item` (rename or move), `remove_item`, `clear_checked`,
   `delete_list` (owner only), `restore_list` (owner only)
