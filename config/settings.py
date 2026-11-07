@@ -144,6 +144,14 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 LANGUAGE_CODE = "en-us"
 # Dates people see (note dates, "today"). One household, one zone.
 TIME_ZONE = env("TIME_ZONE", default="America/Denver")
+
+# Daily notes and templates, as Obsidian's core plugins set them up
+# (.obsidian/daily-notes.json, templates.json). The date format is moment.js
+# style, the way Obsidian writes it.
+DAILY_NOTES_FOLDER = env("DAILY_NOTES_FOLDER", default="Daily")
+DAILY_NOTES_FORMAT = env("DAILY_NOTES_FORMAT", default="YYYY/MM/DD")
+DAILY_NOTES_TEMPLATE = env("DAILY_NOTES_TEMPLATE", default="_Templates/daily")
+TEMPLATES_FOLDER = env("TEMPLATES_FOLDER", default="_Templates")
 USE_I18N = True
 USE_TZ = True
 
