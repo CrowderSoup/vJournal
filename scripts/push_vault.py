@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Push a vault folder to vJournal: only what changed, as one import.
+"""Sync a vault folder with vJournal: push what changed here, and write back
+what changed there.
 
     VJOURNAL_TOKEN=vj_... scripts/push_vault.py ~/Notes
     scripts/push_vault.py ~/Notes --dry-run
@@ -10,6 +11,13 @@ sha256 and modified time, then uploads only the files vJournal asks for.
 Files gone from the folder are soft-deleted in vJournal (restorable);
 anything this couldn't read is reported, and never deleted.
 
+vJournal answers with what changed on its side since the last sync: notes
+to write here (edited, created, or moved in vJournal, and "(conflict ...)"
+copies when both sides changed a file), and notes to move to .trash/
+(deleted in vJournal). Each says what the file here should be first. If it
+changed since the scan, that one is skipped and the next run sorts it out.
+What was done is confirmed back to vJournal.
+
 Settings: VJOURNAL_URL (default https://vjournal.crowdersoup.com) and
 VJOURNAL_TOKEN (from manage.py create_api_token). Standard library only,
 so it runs anywhere with Python 3.11+. Exits non-zero if the push fails.
@@ -18,6 +26,7 @@ so it runs anywhere with Python 3.11+. Exits non-zero if the push fails.
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import io
 import json
@@ -85,6 +94,96 @@ def archive(root: Path, manifest: dict, needed: list[str]) -> bytes:
     return out.getvalue()
 
 
+def apply_actions(root: Path, actions: list[dict], *, max_trash: int) -> tuple[list[dict], list[str]]:
+    """Carry out vJournal's actions. Returns (done, problems)."""
+    done, problems = [], []
+    trash = [a for a in actions if a["op"] == "trash"]
+    if len(trash) > max_trash:
+        problems.append(
+            f"vJournal asked to move {len(trash)} files to .trash, more than --max-trash {max_trash}; skipped them all"
+        )
+        actions = [a for a in actions if a["op"] != "trash"]
+    for action in actions:
+        try:
+            if action["op"] == "write":
+                result = _write(root, action)
+            elif action["op"] == "trash":
+                result = _trash(root, action)
+            else:
+                result = f"unknown action {action['op']!r}"
+        except (OSError, ValueError, KeyError) as exc:
+            result = f"failed: {exc}"
+        if isinstance(result, dict):
+            done.append(result)
+        else:
+            problems.append(f"{action.get('path')}: {result}")
+    return done, problems
+
+
+def _write(root: Path, action: dict):
+    target = _inside(root, action["path"])
+    data = base64.b64decode(action["content"])
+    if hashlib.sha256(data).hexdigest() != action["sha256"]:
+        return "the content doesn't match its sha256"
+    old = _inside(root, action["remove"]) if action.get("remove") else None
+    if old is not None and _digest(old) not in (action.get("remove_expect"), None):
+        return f"{action['remove']} changed here since the scan; skipped"
+    now = _digest(target)
+    if now != action["sha256"]:
+        if now != action["expect"]:
+            return "changed here since the scan; skipped"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_name(f".{target.name}.vjournal-tmp")
+        tmp.write_bytes(data)
+        os.replace(tmp, target)
+    if old is not None and old.exists():
+        old.unlink()
+        _prune(root, old.parent)
+    return {"file_id": action["file_id"], "path": action["path"], "sha256": action["sha256"]}
+
+
+def _trash(root: Path, action: dict):
+    target = _inside(root, action["path"])
+    now = _digest(target)
+    if now is not None:
+        if now != action["expect"]:
+            return "changed here since the scan; not moved to .trash"
+        bin_dir = root / ".trash"
+        bin_dir.mkdir(exist_ok=True)
+        stem, suffix = target.stem, target.suffix
+        dest, n = bin_dir / target.name, 1
+        while dest.exists():
+            n += 1
+            dest = bin_dir / f"{stem} {n}{suffix}"
+        os.replace(target, dest)
+        _prune(root, target.parent)
+    return {"file_id": action["file_id"], "path": None}
+
+
+def _inside(root: Path, rel: str) -> Path:
+    parts = rel.split("/")
+    if not rel or rel.startswith("/") or any(p in ("", ".", "..") or p.startswith(".") for p in parts):
+        raise ValueError(f"refusing path {rel!r}")
+    return root.joinpath(*parts)
+
+
+def _digest(path: Path) -> str | None:
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except FileNotFoundError:
+        return None
+
+
+def _prune(root: Path, folder: Path) -> None:
+    """Remove folders a move or trash left empty, up to the vault."""
+    while folder != root and folder.is_relative_to(root):
+        try:
+            folder.rmdir()
+        except OSError:
+            return
+        folder = folder.parent
+
+
 def post(url: str, token: str, body: bytes, content_type: str) -> dict:
     request = urllib.request.Request(
         url, data=body, method="POST", headers={"Authorization": f"Bearer {token}", "Content-Type": content_type}
@@ -105,6 +204,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("vault", type=Path)
     parser.add_argument("--dry-run", action="store_true", help="Report what would change; change nothing.")
+    parser.add_argument(
+        "--max-trash",
+        type=int,
+        default=25,
+        help="Move at most this many files to .trash in one run (default 25); more and none are moved.",
+    )
     parser.add_argument("-v", "--verbose", action="store_true", help="List every created and updated path.")
     args = parser.parse_args()
 
@@ -125,14 +230,28 @@ def main() -> None:
     sent = 0 if args.dry_run else len(needed)
     print(f"{len(needed)} of {len(manifest['files'])} files changed, sent {sent} ({len(body) // 1024} KiB)")
     prefix = "would be " if report["dry_run"] else ""
-    lists = ["restored", "deleted"] + (["created", "updated"] if args.verbose else [])
+    lists = ["restored", "deleted", "conflicts"] + (["created", "updated"] if args.verbose else [])
     for label in lists:
         for path in report[label]:
             print(f"{prefix}{label}: {path}")
     for path, why in report["skipped"]:
         print(f"skipped: {path} ({why})", file=sys.stderr)
-    print(("Dry run, nothing written. " if report["dry_run"] else "") + report["summary"])
 
+    if report["dry_run"]:
+        for action in report["actions"]:
+            print(f"would {action['op']} here: {action['path']}")
+        print("Dry run, nothing written. " + report["summary"])
+        return
+
+    done, problems = apply_actions(root, report["actions"], max_trash=args.max_trash)
+    for action in report["actions"]:
+        if args.verbose or action["op"] == "trash":
+            print(f"{action['op']}: {action['path']}")
+    for problem in problems:
+        print(f"not applied: {problem}", file=sys.stderr)
+    if done:
+        post(f"{url}/api/vault/ack", token, json.dumps({"done": done}).encode(), "application/json")
+    print(f"{report['summary']}; applied {len(done)} of {len(report['actions'])} here")
 
 if __name__ == "__main__":
     main()

@@ -75,6 +75,12 @@ class File(models.Model):
     # revisions stay so it can be restored. Null means the file is live.
     # Nothing here purges deleted files.
     deleted_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    # Where the owner's vault last had this file, and what it held: the
+    # common ancestor the vault push compares both sides with (see
+    # apps.files.vault). Null for a file the vault hasn't seen yet, such as
+    # a note created in vJournal, until the push writes it there.
+    vault_path = models.TextField(null=True, blank=True)
+    vault_sha256 = models.CharField(max_length=64, blank=True, default="")
 
     class Meta:
         constraints = [

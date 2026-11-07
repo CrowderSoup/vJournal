@@ -39,7 +39,7 @@ from django.utils import timezone
 
 from . import notefmt
 from .models import File, Folder, Link, NoteMeta, Revision, Tag, validate_name
-from .services import sha256
+from .services import Conflict, sha256
 from .storage import MARKDOWN, get_store, revision_key
 
 NOTE_SUFFIX = ".md"
@@ -80,16 +80,21 @@ def create_file(owner, folder: Folder | None, name: str, data: bytes, *, author=
     return file
 
 
-def write_file(file_id, data: bytes, *, author=None, ops: list, restore: bool = False) -> WriteResult:
+def write_file(
+    file_id, data: bytes, *, author=None, ops: list, restore: bool = False, base_revision: int | None = None
+) -> WriteResult:
     """Make `data` the file's current contents.
 
     Writes a revision only if the bytes differ from the current revision, so
     writing the same thing twice changes nothing. With restore=True a
     deleted file comes back (raises IntegrityError if another live file has
-    taken its path).
+    taken its path). With base_revision, raises services.Conflict if the
+    file has moved past it.
     """
     with transaction.atomic():
         file = File.objects.select_for_update(of=("self",)).select_related("folder").get(pk=file_id, kind__in=KINDS)
+        if base_revision is not None and file.revision != base_revision:
+            raise Conflict(file.revision)
         fields = []
         restored = restore and file.deleted_at is not None
         if restored:

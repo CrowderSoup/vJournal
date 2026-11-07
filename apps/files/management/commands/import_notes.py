@@ -7,6 +7,9 @@ Safe to run again and again (from cron, say): unchanged files write
 nothing, changed files get a new revision, and files gone from the folder
 are soft-deleted (restorable, nothing purged). See apps.files.vault for the
 rules. --dry-run reports what would happen and writes nothing.
+
+It only reads the folder. Files changed in vJournal are skipped (and
+listed); scripts/push_vault.py writes them to the vault.
 """
 
 from django.core.management.base import BaseCommand, CommandError

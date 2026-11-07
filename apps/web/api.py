@@ -1,19 +1,22 @@
-"""The vault push API, for keeping vJournal's copy of a vault current from
-the machine that has it (scripts/push_vault.py, on a timer).
+"""The vault push API, for keeping a vault and vJournal's copy of it in step
+from the machine that has the vault (scripts/push_vault.py, on a timer).
 
-Two steps, so an unchanged vault costs a manifest, not the whole vault:
+Three steps, so an unchanged vault costs a manifest, not the whole vault:
 
 1. POST /api/vault/plan with a JSON manifest (every file's path, sha256,
    and modified time). The answer is {"needed": [paths]}: the files whose
    bytes vJournal doesn't have.
 2. POST /api/vault/push with a tar.gz holding manifest.json and the needed
-   files under files/. vJournal imports it with the same rules as
-   manage.py import_notes (apps.files.vault): new and changed files get
-   revisions, files gone from the manifest are soft-deleted, nothing it
-   couldn't read is deleted, and an empty manifest is refused. Add
-   ?dry_run=1 to see what would change. The answer is the import report.
+   files under files/. vJournal syncs it with the rules in apps.files.vault:
+   vault changes come in, nothing it couldn't read is deleted, and an empty
+   manifest is refused. Add ?dry_run=1 to see what would change. The answer
+   is the report, whose "actions" are the changes made in vJournal for the
+   caller to make in the vault (write a file, move one to .trash/), each
+   with the bytes it should find there first.
+3. POST /api/vault/ack with {"done": [...]}: the actions it carried out
+   (see apps.files.vault.acknowledge). Ones it skipped come back next time.
 
-Both take Authorization: Bearer <token> (manage.py create_api_token) and
+All take Authorization: Bearer <token> (manage.py create_api_token) and
 act as the token's person. One push at a time per person.
 """
 
@@ -33,7 +36,7 @@ from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
-from apps.files.vault import VaultError, import_pushed, plan_push
+from apps.files.vault import VaultError, acknowledge, import_pushed, plan_push
 from apps.users.models import ApiToken, User
 
 MAX_PLAN_BYTES = 50 * 1024 * 1024
@@ -101,6 +104,20 @@ def push(request, user):
         return JsonResponse({**asdict(report), "summary": report.summary(), "dry_run": dry_run})
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+@token_required
+def ack(request, user):
+    try:
+        body = json.loads(_read_all(request, MAX_PLAN_BYTES))
+    except ValueError:
+        return JsonResponse({"error": "the body must be JSON"}, status=400)
+    if not isinstance(body, dict):
+        return JsonResponse({"error": "the body must be a JSON object"}, status=400)
+    with transaction.atomic():
+        User.objects.select_for_update().filter(pk=user.pk).first()
+        recorded = acknowledge(user, body.get("done"))
+    return JsonResponse({"recorded": recorded})
 
 
 def _chunks(request, limit: int):
