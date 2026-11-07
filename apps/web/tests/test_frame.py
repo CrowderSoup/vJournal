@@ -174,20 +174,19 @@ def test_daily_notes_read_as_dates_newest_first(me, aaron):
     page = me.get("/notes/?path=Daily/2026/11").content.decode()
     main = page.split('id="main"')[1]
     assert main.index("Friday, Nov 6") < main.index("Thursday, Nov 5")
-    sidebar = page.split('id="sidebar"')[1].split("</nav>")[0]
-    assert sidebar.index("Friday, Nov 6") < sidebar.index("Thursday, Nov 5")
 
 
-def test_the_sidebar_opens_down_to_the_current_note(me, aaron):
+def test_the_drawer_lists_top_level_folders_only(me, aaron):
     plan = note(aaron, "Projects/Gerald/Plan.md")
-    note(aaron, "Projects/Other.md")
     note(aaron, "Personal/Gift ideas.md")
+    sharing.create_folder(aaron, "Household")  # empty, still listed
     page = me.get(f"/n/{plan.id}/").content.decode()
-    assert f'href="/n/{plan.id}/" aria-current="page"' in page
-    assert "?path=Projects%2FGerald" in page  # the open subfolder
-    assert "Gift ideas" not in page.split('id="sidebar"')[1].split("</nav>")[0]  # a closed folder's notes
-    home = me.get("/").content.decode()
-    assert "?path=Projects%2FGerald" not in home  # top level only elsewhere
+    drawer = page.split('id="sidebar"')[1].split("</nav>")[0]
+    for name in ("Projects", "Personal", "Household"):
+        assert f'href="/notes/?path={name}"' in drawer, name
+    assert "Gerald" not in drawer and "Plan" not in drawer and "Gift ideas" not in drawer
+    folder = me.get("/notes/?path=Projects/Gerald").content.decode()
+    assert 'href="/notes/?path=Projects" aria-current="page"' in folder.split('id="sidebar"')[1].split("</nav>")[0]
 
 
 def test_note_page_has_an_outline(me, aaron):
@@ -247,7 +246,7 @@ def nested(aaron):
 
 def test_lists_index_shows_only_top_level_folders(me, nested):
     page = me.get("/lists/").content.decode()
-    folders = page.split(">Folders<")[1]
+    folders = page.split('id="main"')[1].split(">Folders<")[1]
     assert 'href="/notes/?path=Projects"' in folders
     assert "vTodo" not in folders and "vJournal<" not in folders
 

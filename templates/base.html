@@ -19,7 +19,7 @@
 <body class="{% block body_class %}{% endblock %}">
 {% include "web/_icons.html" %}
 {% block frame %}
-<div class="app{% if shell %} with-sidebar{% endif %}">
+<div class="app">
   {% if shell %}{% include "web/_sidebar.html" %}<div class="scrim" data-drawer-close></div>{% endif %}
   <main class="main {% block main_class %}{% endblock %}" id="main">
     {% block topbar %}{% endblock %}

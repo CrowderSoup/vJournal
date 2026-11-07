@@ -1,7 +1,7 @@
 /* vJournal. Sibling of vTodo: its paper, slate, and teal, with copper as
    vJournal's own note (the bookmark in the logo, callouts, the sun).
-   Phone first: a floating bar at the bottom and a folder drawer. From
-   1024px the drawer becomes a sidebar and the bar goes away. */
+   One frame at every width: a centred column, a floating bar at the
+   bottom, and a drawer you pull out. A simple notes app, not an IDE. */
 
 @font-face { font-family: "Plus Jakarta Sans"; font-style: normal; font-weight: 400 800; font-display: swap; src: url("fonts/plus-jakarta-sans.woff2") format("woff2"); }
 @font-face { font-family: "Plus Jakarta Sans"; font-style: italic; font-weight: 400 800; font-display: swap; src: url("fonts/plus-jakarta-sans-italic.woff2") format("woff2"); }
@@ -117,7 +117,6 @@ button, input, select, textarea { font: inherit; color: inherit; }
 
 .app { min-height: 100dvh; }
 .main { width: 100%; max-width: calc(var(--content) + 2 * var(--gutter)); margin: 0 auto; padding: 12px var(--gutter) calc(var(--bar-h) + var(--bar-gap) + 32px); }
-.main.wide { max-width: 72rem; }
 
 .sidebar {
   position: fixed; inset: 0 auto 0 0; z-index: 40; width: min(330px, 88vw);
@@ -129,13 +128,6 @@ button, input, select, textarea { font: inherit; color: inherit; }
 html.drawer-open .sidebar { transform: none; visibility: visible; }
 html.drawer-open .scrim { opacity: 1; pointer-events: auto; }
 html.drawer-open { overflow: hidden; }
-
-@media (min-width: 1024px) {
-  .app.with-sidebar { display: grid; grid-template-columns: 300px minmax(0, 1fr); }
-  .with-sidebar .sidebar { position: sticky; top: 0; height: 100dvh; width: auto; transform: none; visibility: visible; box-shadow: none; border-right: 1px solid var(--line); z-index: auto; }
-  .scrim, .bottombar, .only-phone { display: none !important; }
-  .main { padding-bottom: 56px; }
-}
 
 /* top bar: round buttons either side of a title */
 .topbar { display: flex; align-items: center; gap: 12px; min-height: 56px; margin-bottom: 8px; }
@@ -178,7 +170,6 @@ html.kb .bottombar { display: none; }
 .nav-link .count { font-size: 0.8rem; color: var(--ink-subtle); font-variant-numeric: tabular-nums; }
 .nav-link .i { color: var(--ink-soft); }
 .nav-link .i.teal { color: var(--teal); }
-.nav-link.indent-1 { padding-left: 28px; } .nav-link.indent-2 { padding-left: 46px; } .nav-link.indent-3 { padding-left: 64px; }
 .nav-foot { margin-top: auto; display: flex; flex-direction: column; gap: 2px; padding-top: 12px; border-top: 1px solid var(--line); }
 .nav-foot form { margin: 0; }
 .nav-foot button.nav-link { width: 100%; border: 0; background: transparent; cursor: pointer; text-align: left; }
@@ -194,7 +185,6 @@ html.kb .bottombar { display: none; }
 .searchbox input::placeholder { color: var(--ink-subtle); }
 .searchbox:focus-within { border-color: var(--teal); box-shadow: 0 0 0 3px var(--mark); }
 .searchbox.compact { min-height: 44px; padding: 0 12px; border-radius: 12px; box-shadow: none; font-size: 0.95rem; }
-.searchbox kbd { font: 600 0.72rem var(--font-ui); color: var(--ink-subtle); border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px; }
 
 /* --- controls --------------------------------------------------------------- */
 
@@ -300,7 +290,6 @@ body.scene { background: linear-gradient(180deg, var(--sky-top) 0%, var(--paper)
 .shortcuts a:hover { border-color: var(--teal); color: var(--teal); }
 .quick { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: auto; padding-top: 40px; }
 .greeting { margin: -6px 0 0; color: var(--ink-soft); font-weight: 600; }
-@media (min-width: 1024px) { .home { min-height: calc(100dvh - 76px - 56px); } .quick { margin-bottom: 10vh; } }
 
 /* --- a list ------------------------------------------------------------------- */
 
@@ -333,10 +322,6 @@ body.scene { background: linear-gradient(180deg, var(--sky-top) 0%, var(--paper)
 .add-bar button { flex: none; width: 44px; height: 44px; padding: 0; border-radius: 12px; border: 0; display: grid; place-items: center; background: var(--teal); color: var(--on-teal); cursor: pointer; }
 .has-add-bar .main { padding-bottom: calc(var(--bar-h) + var(--bar-gap) + 110px); }
 html.kb .add-bar { bottom: 8px; }
-@media (min-width: 1024px) {
-  .add-bar { position: sticky; left: auto; right: auto; bottom: 24px; max-width: none; margin-top: 18px; }
-  .has-add-bar .main { padding-bottom: 32px; }
-}
 .busy { opacity: 0.6; pointer-events: none; }
 
 /* --- notes (search results, folders, a rendered note) ------------------------ */
@@ -401,14 +386,5 @@ mark { background: var(--mark); color: inherit; border-radius: 4px; padding: 0 2
 .props { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 0; padding: 0 4px; font-size: 0.92rem; }
 .props dt { color: var(--ink-soft); }
 .props dd { margin: 0; overflow-wrap: anywhere; }
-.only-wide { display: none; }
-@media (min-width: 720px) { .paper { padding: 44px 56px 56px; } }
-@media (min-width: 1180px) {
-  .note-layout { grid-template-columns: minmax(0, 1fr) 280px; align-items: start; }
-  .rail { position: sticky; top: 16px; max-height: calc(100dvh - 32px); overflow-y: auto; }
-  .only-wide { display: grid; }
-  .only-narrow { display: none; }
-}
-.desktop-only { display: none; }
-@media (min-width: 1024px) { .desktop-only { display: grid; } }
+@media (min-width: 720px) { .paper { padding: 44px 52px 52px; } }
 .quick .pill:last-child:nth-child(odd) { grid-column: 1 / -1; justify-self: center; padding: 0 28px; }

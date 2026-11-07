@@ -1,12 +1,11 @@
 {% extends "base.html" %}
 {% block title %}{{ title }} · vJournal{% endblock %}
-{% block main_class %}wide{% endblock %}
 {% block topbar %}
   <div class="topbar">
     <a class="round" href="{% url 'notes' %}{% if folder %}?path={{ folder|urlencode }}{% endif %}" data-back aria-label="Back"><svg class="i"><use href="#i-back"/></svg></a>
-    <span class="title muted" style="font-weight:600">{% if crumbs %}{{ crumbs|last|first }}{% else %}Notes{% endif %}</span>
+    <span class="title muted" style="font-weight:600">{% if crumbs %}{{ crumbs|last|first }}{% else %}Folders{% endif %}</span>
     {% if outline or properties %}
-      <details class="sheet only-narrow">
+      <details class="sheet">
         <summary class="round" aria-label="On this page"><svg class="i"><use href="#i-list"/></svg></summary>
         <div class="sheet-panel" role="dialog" aria-label="On this page">
           {% if outline %}
@@ -39,13 +38,7 @@
       <div class="note">{{ html|safe }}</div>
     </article>
 
-    <aside class="rail" aria-label="About this note">
-      {% if outline %}
-        <section class="rail-block only-wide">
-          <h2 class="label">On this page</h2>
-          <nav class="outline">{% for h in outline %}<a class="depth-{{ h.depth }}" href="#{{ h.id }}">{{ h.text }}</a>{% endfor %}</nav>
-        </section>
-      {% endif %}
+    <aside class="rail" aria-label="Links">
       <section class="rail-block">
         <h2 class="label">Linked from {% if backlinks.backlinks %}{{ backlinks.backlinks|length }}{% if backlinks.more %}+{% endif %} note{{ backlinks.backlinks|length|pluralize }}{% endif %}</h2>
         {% if backlinks.backlinks %}
@@ -65,12 +58,6 @@
         <section class="rail-block">
           <h2 class="label">Links to</h2>
           <div class="tags">{% for link in links_out %}<a class="chip plain" href="{% url 'note' link.id %}">{{ link.title }}</a>{% endfor %}</div>
-        </section>
-      {% endif %}
-      {% if properties %}
-        <section class="rail-block only-wide">
-          <h2 class="label">Properties</h2>
-          <dl class="props">{% for key, value in properties %}<dt>{{ key }}</dt><dd>{{ value|default:"—" }}</dd>{% endfor %}</dl>
         </section>
       {% endif %}
     </aside>
