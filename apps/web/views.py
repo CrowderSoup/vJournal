@@ -9,7 +9,7 @@ Everything goes through apps.files.services and sharing, like the MCP tools.
 
 from __future__ import annotations
 
-import datetime
+import difflib
 import re
 import urllib.parse
 import uuid
@@ -24,17 +24,16 @@ from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import redirect, render
 from django.template.loader import render_to_string
 from django.urls import reverse
-from django.utils import timezone
 from django.utils.html import escape, strip_tags
 from django.utils.safestring import mark_safe
 from django.views.decorators.http import require_POST
 
-from apps.files import listfmt, notefmt, permissions, reading, services, sharing
+from apps.files import daily, editing, listfmt, notefmt, permissions, reading, services, sharing
 from apps.files import search as note_search
 from apps.files.models import File, Folder, NoteMeta, Tag
 from apps.files.notes import content_type_for, note_title
 from apps.files.paths import PathNotFound, display_path, resolve_folder
-from apps.files.storage import get_store
+from apps.files.storage import get_store, revision_key
 
 from . import markdown
 from .context_processors import Shell
@@ -84,16 +83,17 @@ def lists_index(request):
 
 @login_required
 def new(request):
-    """New list and new folder. The picker offers top-level folders (yours,
-    then ones shared with you to edit); "New list here" on a folder page
-    passes ?folder= to preselect a deeper one."""
+    """New note, list, or folder. The picker offers top-level folders (yours,
+    then ones shared with you to edit); "New here" on a folder page passes
+    ?folder= to preselect a deeper one."""
     addable = sharing.addable_folders(request.user)
     chosen = request.GET.get("folder", "")
     top = [(f, path) for f, path in addable if path.count("/") == (0 if f.owner_id == request.user.pk else 2)]
     picked = next(((f, path) for f, path in addable if str(f.pk) == chosen), None)
     if picked and picked not in top:
         top.insert(0, picked)
-    return render(request, "web/new.html", {"folders": top, "chosen": chosen})
+    templates = daily.templates(request.user)
+    return render(request, "web/new.html", {"folders": top, "chosen": chosen, "templates": templates})
 
 
 @login_required
@@ -179,8 +179,16 @@ def delete_list(request, file_id):
 
 @login_required
 def recently_deleted(request):
-    """Lists the owner deleted. Restoring one brings it back for them."""
-    return render(request, "web/deleted.html", {"deleted": services.deleted_lists(request.user)})
+    """Lists and notes the owner deleted (or the vault did), newest first.
+    Restoring one brings it back for them."""
+    notes = (
+        File.objects.filter(owner=request.user, kind=File.Kind.NOTE, deleted_at__isnull=False)
+        .select_related("folder")
+        .order_by("-deleted_at")[:50]
+    )
+    return render(
+        request, "web/deleted.html", {"deleted": services.deleted_lists(request.user), "deleted_notes": list(notes)}
+    )
 
 
 @login_required
@@ -274,18 +282,14 @@ def _search_results(user, query: str, tag: str, folder: str) -> dict:
 
 @login_required
 def today(request):
-    """Today's daily note, wherever the vault keeps it (Daily/2026/11/06.md,
-    Daily/2026-11-06.md, ...). Otherwise the daily folder, or all notes."""
-    now = timezone.localdate()
-    endings = (f"{now:%Y}/{now:%m}/{now:%d}.md", f"{now:%Y-%m-%d}.md")
-    entries = sharing.visible_files(request.user, kinds=(File.Kind.NOTE,))
-    own = [e for e in entries if e.role == permissions.OWNER]
-    for entry in own:
-        if entry.path.endswith(endings):
-            return redirect("note", file_id=entry.file.id)
-    messages.info(request, f"There's no note for {now:%A, %b} {now.day} yet.")
-    daily = next((e.path.split("/")[0] for e in own if e.path.split("/")[0].lower() in ("daily", "journal")), None)
-    return redirect(reverse("notes") + (f"?path={daily}" if daily else ""))
+    """Today's daily note (Daily/2026/11/07.md), made from the daily
+    template the first time, the way Obsidian makes it when you open it."""
+    try:
+        file, created = daily.daily_note(request.user)
+    except (ValidationError, PermissionDenied) as exc:
+        messages.error(request, _message(exc))
+        return redirect("notes")
+    return redirect("note", file_id=file.id)
 
 
 @login_required
@@ -406,10 +410,8 @@ def note_detail(request, file_id):
     text = get_store().get(file.storage_key).decode("utf-8", errors="replace")
     meta = NoteMeta.objects.filter(file=file).first()
     frontmatter = meta.frontmatter if meta else {}
-    body = text[notefmt.split_frontmatter(text)[1] :]
-    html = markdown.render(body, markdown.Linker.for_entries(vault.entries.values(), entry))
     title = display_title(entry.path, note_title(file, frontmatter))
-    html = _without_title_heading(html, title)
+    html = _render_note(vault, entry, text, title)
     folder = entry.path.rpartition("/")[0]
     backlinks = reading.backlinks_in(vault, entry)
     for source in backlinks["backlinks"]:
@@ -438,8 +440,123 @@ def note_detail(request, file_id):
             "links_out": links_out,
             "folder": folder,
             "crumbs": _crumbs(folder),
+            "can_edit": entry.role in (permissions.OWNER, permissions.EDIT),
+            "is_owner": entry.role == permissions.OWNER,
+            "path_without_md": entry.path.removesuffix(".md"),
         },
     )
+
+
+@login_required
+def note_edit(request, file_id):
+    """The whole note in a textarea. Saving sends the revision it started
+    from; if someone (or the vault, or an agent) saved since, the editor
+    comes back with your text and theirs to compare, and nothing is lost."""
+    entry = _editable_note(request, file_id)
+    file = entry.file
+    if request.method == "POST":
+        text = request.POST.get("text", "")
+        try:
+            base = int(request.POST.get("base_revision", ""))
+        except ValueError:
+            base = -1
+        try:
+            editing.update_note(request.user, file.id, text, base_revision=base)
+        except services.Conflict as exc:
+            file.refresh_from_db()
+            theirs = get_store().get(file.storage_key).decode("utf-8", errors="replace")
+            return render(
+                request,
+                "web/note_edit.html",
+                {
+                    "entry": entry,
+                    "text": text,
+                    "revision": exc.current_revision,
+                    "theirs": theirs,
+                    "changes": _changes_since(file, base, theirs),
+                    "conflict": True,
+                },
+                status=409,
+            )
+        except ValidationError as exc:
+            messages.error(request, _message(exc))
+            return render(request, "web/note_edit.html", {"entry": entry, "text": text, "revision": base}, status=400)
+        return redirect("note", file_id=file.id)
+    text = get_store().get(file.storage_key).decode("utf-8", errors="replace")
+    return render(request, "web/note_edit.html", {"entry": entry, "text": text, "revision": file.revision})
+
+
+@login_required
+@require_POST
+def note_preview(request, file_id):
+    """The editor's Preview: the text as the note page would show it."""
+    entry = _editable_note(request, file_id)
+    vault = reading.Vault.for_user(request.user)
+    text = request.POST.get("text", "")
+    parsed = notefmt.parse(text)
+    title = display_title(entry.path, note_title(entry.file, parsed.frontmatter if parsed.frontmatter_valid else {}))
+    html = _render_note(vault, vault.entries.get(entry.file.id, entry), text, title)
+    return JsonResponse({"title": title, "html": html})
+
+
+@login_required
+@require_POST
+def create_note(request):
+    """New note: a name, a folder, and optionally a template. Opens the editor."""
+    name = request.POST.get("name", "").strip()
+    folder = _folder_or_none(request.POST.get("folder"))
+    template = request.POST.get("template", "").strip()
+    path = f"{display_path(request.user, folder)}/{name}" if folder is not None else name
+    try:
+        if template:
+            state = daily.create_from_template(request.user, template, path)
+        else:
+            state = editing.create_note(request.user, path, "")
+    except (ValidationError, PermissionDenied, File.DoesNotExist) as exc:
+        messages.error(request, _message(exc) if not isinstance(exc, File.DoesNotExist) else "You can't add notes there.")
+        return redirect(reverse("new") + (f"?folder={folder.pk}" if folder else ""))
+    return redirect("note-edit", file_id=state.file.id)
+
+
+@login_required
+@require_POST
+def note_move(request, file_id):
+    entry = _editable_note(request, file_id)
+    try:
+        state = editing.move_note(request.user, entry.file.id, request.POST.get("path", ""))
+    except (ValidationError, PermissionDenied) as exc:
+        messages.error(request, _message(exc))
+    else:
+        messages.success(request, f"Moved to {state.path.removesuffix('.md')}.")
+    return redirect("note", file_id=entry.file.id)
+
+
+@login_required
+@require_POST
+def note_delete(request, file_id):
+    entry = _editable_note(request, file_id)
+    folder = entry.path.rpartition("/")[0]
+    try:
+        editing.delete_note(request.user, entry.file.id)
+    except PermissionDenied as exc:
+        messages.error(request, _message(exc))
+        return redirect("note", file_id=entry.file.id)
+    messages.success(request, "Note deleted. Find it in Recently deleted to bring it back.")
+    return redirect(reverse("notes") + (f"?path={urllib.parse.quote(folder)}" if folder else ""))
+
+
+@login_required
+@require_POST
+def restore_note(request, file_id):
+    try:
+        state = editing.restore_note(request.user, file_id)
+    except (File.DoesNotExist, PermissionDenied):
+        raise Http404 from None
+    except ValidationError as exc:
+        messages.error(request, _message(exc))
+        return redirect("deleted")
+    messages.success(request, "Note restored.")
+    return redirect("note", file_id=state.file.id)
 
 
 @login_required
@@ -466,6 +583,35 @@ _HEADING = re.compile(r'<h([1-4]) id="([^"]+)">(.*?)</h\1>', re.S)
 
 
 _LEADING_H1 = re.compile(r'^\s*<h1 id="[^"]*">(.*?)</h1>\n?', re.S)
+
+
+def _render_note(vault, entry, text: str, title: str) -> str:
+    body = text[notefmt.split_frontmatter(text)[1] :]
+    html = markdown.render(body, markdown.Linker.for_entries(vault.entries.values(), entry))
+    return _without_title_heading(html, title)
+
+
+def _changes_since(file, base: int, theirs: str) -> list[tuple[str, str]]:
+    """What changed between the revision the editor opened and now, as
+    ("+" or "-", line) pairs: only the changed lines, in order."""
+    if not 1 <= base <= file.revision:
+        return []
+    try:
+        before = get_store().get(revision_key(file.id, base)).decode("utf-8", errors="replace")
+    except Exception:  # an object gone from the store: show no diff, not an error
+        return []
+    diff = difflib.ndiff(before.splitlines(), theirs.splitlines())
+    return [(line[0], line[2:]) for line in diff if line[:1] in ("+", "-")]
+
+
+def _editable_note(request, file_id) -> sharing.Entry:
+    """The note, if this person can edit it. Not found otherwise, even for
+    readers: the edit pages are for editors."""
+    file = File.objects.filter(pk=file_id, kind=File.Kind.NOTE, deleted_at__isnull=True).select_related("owner", "folder").first()
+    if file is None or not permissions.can_edit(request.user, file):
+        raise Http404
+    role = permissions.file_role(request.user, file)
+    return sharing.Entry(file=file, path=display_path(request.user, file), role=role)
 
 
 def _without_title_heading(html: str, title: str):

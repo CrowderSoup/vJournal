@@ -4,10 +4,11 @@
   <div class="topbar">
     <a class="round" href="{% url 'notes' %}{% if folder %}?path={{ folder|urlencode }}{% endif %}" data-back aria-label="Back"><svg class="i"><use href="#i-back"/></svg></a>
     <span class="title muted" style="font-weight:600">{% if crumbs %}{{ crumbs|last|first }}{% else %}Folders{% endif %}</span>
-    {% if outline or properties %}
+    {% if can_edit %}<a class="round" href="{% url 'note-edit' entry.file.id %}" aria-label="Edit" accesskey="e"><svg class="i"><use href="#i-edit"/></svg></a>{% endif %}
+    {% if outline or properties or is_owner %}
       <details class="sheet">
-        <summary class="round" aria-label="On this page"><svg class="i"><use href="#i-list"/></svg></summary>
-        <div class="sheet-panel" role="dialog" aria-label="On this page">
+        <summary class="round" aria-label="About this note"><svg class="i"><use href="#i-more"/></svg></summary>
+        <div class="sheet-panel" role="dialog" aria-label="About this note">
           {% if outline %}
             <p class="sheet-title">On this page</p>
             <nav class="outline">{% for h in outline %}<a class="depth-{{ h.depth }}" href="#{{ h.id }}" data-close-sheet>{{ h.text }}</a>{% endfor %}</nav>
@@ -16,9 +17,28 @@
             <p class="sheet-title">Properties</p>
             <dl class="props">{% for key, value in properties %}<dt>{{ key }}</dt><dd>{{ value|default:"—" }}</dd>{% endfor %}</dl>
           {% endif %}
+          {% if is_owner %}
+            <p class="sheet-title">Rename or move</p>
+            <form class="row" method="post" action="{% url 'note-move' entry.file.id %}">
+              {% csrf_token %}
+              <input type="text" name="path" value="{{ path_without_md }}" required maxlength="1000" autocomplete="off" aria-label="Folder and name" spellcheck="false">
+              <button class="btn" type="submit">Move</button>
+            </form>
+            <p class="muted" style="margin:-4px 4px 0">Folder/Name. Links that use just the note's name keep working.</p>
+            <div class="sheet-actions">
+              <details class="confirm">
+                <summary class="btn danger"><svg class="i"><use href="#i-trash"/></svg>Delete note…</summary>
+                <form method="post" action="{% url 'note-delete' entry.file.id %}">
+                  {% csrf_token %}
+                  <p class="muted" style="margin:8px 4px">It goes to Recently deleted, and the vault's copy to .trash. You can bring it back.</p>
+                  <button class="btn solid-danger" type="submit">Delete “{{ title }}”</button>
+                </form>
+              </details>
+            </div>
+          {% endif %}
         </div>
       </details>
-    {% else %}
+    {% elif not can_edit %}
       <span class="round ghost" aria-hidden="true"></span>
     {% endif %}
   </div>

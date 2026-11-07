@@ -245,3 +245,103 @@
   vv.addEventListener("scroll", place);
   place();
 })();
+
+// --- editing a note ------------------------------------------------------------
+// Without this script the editor is a textarea that posts. With it: Write and
+// Preview tabs, Ctrl/Cmd+S, a warning before leaving with unsaved changes, and
+// a draft kept in this browser so a killed tab on a phone loses nothing.
+(() => {
+  const form = document.querySelector("form[data-editor]");
+  if (!form) return;
+  const text = form.querySelector("[data-text]");
+  const preview = document.querySelector("[data-preview]");
+  const tabs = document.querySelector("[data-tabs]");
+  const draftNote = document.querySelector("[data-draft-note]");
+  const key = `vjournal:draft:${form.dataset.editor}`;
+  const revision = form.dataset.revision;
+  const original = text.value;
+  let submitting = false;
+
+  const store = {
+    get() { try { return JSON.parse(localStorage.getItem(key) || "null"); } catch (_) { return null; } },
+    set(value) { try { localStorage.setItem(key, JSON.stringify(value)); } catch (_) { /* private mode: no drafts */ } },
+    clear() { try { localStorage.removeItem(key); } catch (_) { /* nothing to clear */ } },
+  };
+
+  // A draft from this same revision that differs: bring it back. One from an
+  // older revision is stale (the note changed since), so drop it.
+  const draft = store.get();
+  if (draft && draft.revision === revision && draft.text !== text.value && !form.hasAttribute("data-conflict")) {
+    text.value = draft.text;
+    draftNote.hidden = false;
+  } else if (draft && draft.revision !== revision) {
+    store.clear();
+  }
+  document.querySelector("[data-discard-draft]")?.addEventListener("click", () => {
+    text.value = original;
+    store.clear();
+    draftNote.hidden = true;
+    text.focus();
+  });
+
+  let timer;
+  text.addEventListener("input", () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      if (text.value === original) store.clear(); else store.set({ revision, text: text.value });
+    }, 400);
+  });
+
+  form.addEventListener("submit", () => { submitting = true; store.clear(); });
+  window.addEventListener("beforeunload", (event) => {
+    if (!submitting && text.value !== original) { event.preventDefault(); event.returnValue = ""; }
+  });
+  document.addEventListener("keydown", (event) => {
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
+      event.preventDefault();
+      form.requestSubmit();
+    }
+  });
+
+  // Desktop: start typing where a journal entry goes, at the end. On a
+  // phone, don't throw the keyboard up until they tap.
+  if (!matchMedia("(pointer: coarse)").matches) {
+    text.focus({ preventScroll: true });
+    text.setSelectionRange(text.value.length, text.value.length);
+  }
+
+  // Conflict: start over from their version, keeping yours one undo away.
+  const useTheirs = document.querySelector("[data-use-theirs]");
+  if (useTheirs) {
+    useTheirs.hidden = false;
+    useTheirs.addEventListener("click", () => {
+      text.focus();
+      text.select();
+      document.execCommand?.("insertText", false, document.querySelector("[data-theirs]").textContent) ||
+        (text.value = document.querySelector("[data-theirs]").textContent);
+    });
+  }
+
+  if (!tabs || !preview) return;
+  tabs.hidden = false;
+  const [writeTab, previewTab] = tabs.querySelectorAll("[data-tab]");
+  const show = async (which) => {
+    writeTab.setAttribute("aria-selected", String(which === "write"));
+    previewTab.setAttribute("aria-selected", String(which === "preview"));
+    form.hidden = which !== "write";
+    preview.hidden = which !== "preview";
+    if (which === "write") { text.focus({ preventScroll: true }); return; }
+    const body = new FormData();
+    body.append("text", text.value);
+    body.append("csrfmiddlewaretoken", form.querySelector("[name=csrfmiddlewaretoken]").value);
+    try {
+      const resp = await fetch(previewTab.dataset.previewUrl, { method: "POST", body, headers: { "X-Requested-With": "fetch" }, credentials: "same-origin" });
+      const data = await resp.json();
+      preview.querySelector(".note").innerHTML = data.html;
+    } catch (_) {
+      preview.querySelector(".note").textContent = "Couldn't show a preview. Your text is safe; switch back to Write.";
+    }
+  };
+  writeTab.addEventListener("click", () => show("write"));
+  previewTab.addEventListener("click", () => show("preview"));
+})();

@@ -8,6 +8,7 @@ from django.utils import timezone
 
 from apps.files import notes, services, sharing
 from apps.files.models import File, Folder
+from apps.files.storage import get_store
 from apps.users.models import User
 from apps.web.titles import display_title
 
@@ -142,17 +143,21 @@ def test_today_opens_todays_daily_note(me, aaron):
     assert me.get("/today")["Location"] == f"/n/{daily.id}/"
 
 
-def test_today_also_finds_dashed_dates(me, aaron):
+def test_today_follows_the_daily_notes_settings(me, aaron, settings):
+    settings.DAILY_NOTES_FOLDER, settings.DAILY_NOTES_FORMAT = "Journal", "YYYY-MM-DD"
     now = timezone.localdate()
     daily = note(aaron, f"Journal/{now:%Y-%m-%d}.md")
     assert me.get("/today")["Location"] == f"/n/{daily.id}/"
 
 
-def test_no_note_today_goes_to_the_daily_folder(me, aaron):
-    note(aaron, "Daily/2020/01/01.md")
-    resp = me.get("/today", follow=True)
-    assert resp.redirect_chain[-1][0] == "/notes/?path=Daily"
-    assert "no note for" in resp.content.decode()
+def test_no_note_today_makes_one_from_the_template(me, aaron):
+    note(aaron, "_Templates/daily.md", "# {{date:dddd}}\n")
+    now = timezone.localdate()
+    location = me.get("/today")["Location"]
+    made = File.objects.get(owner=aaron, name=f"{now:%d}.md", deleted_at__isnull=True)
+    assert location == f"/n/{made.id}/" and made.path == f"Daily/{now:%Y}/{now:%m}/{now:%d}.md"
+    assert get_store().get(made.storage_key).decode() == f"# {now:%A}\n"
+    assert me.get("/today")["Location"] == location  # once
 
 
 def test_tags_page_counts_notes(me, aaron, avery):
@@ -268,7 +273,7 @@ def test_a_folder_shows_its_subfolders_lists_and_notes(me, nested):
     assert "?path=Projects%2FvTodo" in main or "?path=Projects/vTodo" in main
     assert "1 list" in main and "1 note" in main  # what's inside each subfolder
     assert "Ideas" in main and "Launch checklist" not in main  # only this level
-    assert "New list here" in main and "Share…" in main
+    assert "New here" in main and "Share…" in main
     deeper = me.get("/notes/?path=Projects/vTodo").content.decode().split('id="main"')[1]
     assert "Launch checklist" in deeper
 
