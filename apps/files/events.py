@@ -28,6 +28,12 @@ CHANNEL = "vjournal_files"
 RESYNC = None
 
 
+def vault_key(owner_id) -> str:
+    """The key for "something in this person's notes changed in vJournal",
+    which the vault sync (apps.web.api.wait) listens for."""
+    return f"vault-{owner_id}"
+
+
 def publish(file_id, revision: int) -> None:
     """Announce a new revision. Call it after the commit (on_commit)."""
     payload = f"{file_id}:{revision}"

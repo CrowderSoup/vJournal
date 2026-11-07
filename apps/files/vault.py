@@ -62,7 +62,7 @@ from pathlib import Path
 
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError
-from django.db.models import F
+from django.db.models import F, Max
 from django.utils import timezone
 
 from . import notefmt, notes
@@ -253,6 +253,21 @@ def import_pushed(manifest: dict, upload_dir: Path | None, owner, *, dry_run: bo
     skipped (and so not deleted) until the next push."""
     source = _pushed(manifest, upload_dir)
     return _Sync(source, owner, dry_run=dry_run).run(allow_empty=bool(manifest.get("allow_empty")))
+
+
+def change_cursor(owner) -> str:
+    """Where the owner's notes are: the latest time any of them changed
+    (edited, created, moved, deleted), as a sortable string. The vault sync
+    keeps the cursor from its last run and waits until this passes it."""
+    latest = File.objects.filter(owner=owner, kind__in=notes.KINDS).aggregate(latest=Max("updated_at"))["latest"]
+    return f"{latest.timestamp():.6f}" if latest else "0"
+
+
+def cursor_after(cursor: str, current: str) -> bool:
+    try:
+        return float(current) > float(cursor or 0)
+    except ValueError:
+        return True  # a cursor we didn't make: sync, to be safe
 
 
 def acknowledge(owner, done: list) -> int:
