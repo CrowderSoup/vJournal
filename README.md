@@ -82,22 +82,27 @@ VJOURNAL_TOKEN=vj_... scripts/push_vault.py ~/Notes --dry-run
 VJOURNAL_TOKEN=vj_... scripts/push_vault.py ~/Notes
 ```
 
-Tokens are stored hashed. Revoke one by deleting it in the admin. On a
-timer, as a systemd user unit:
+Tokens are stored hashed. Revoke one by deleting it in the admin.
+
+`--watch` keeps it running and syncs within seconds: after the folder
+changes and settles for a few seconds, when vJournal says a note changed
+there (a long poll on `/api/vault/wait`), and every 15 minutes regardless.
+Errors are logged and retried with a backoff. As a systemd user service:
 
 ```ini
-# ~/.config/systemd/user/vjournal-push.service
-[Service]
-Type=oneshot
-EnvironmentFile=%h/.config/vjournal/push.env   # VJOURNAL_TOKEN=vj_...
-ExecStart=/usr/bin/python3 %h/vJournal/scripts/push_vault.py %h/Notes
+# ~/.config/systemd/user/vjournal-sync.service
+[Unit]
+Description=Keep ~/Notes and vJournal in step
+After=network-online.target
 
-# ~/.config/systemd/user/vjournal-push.timer
-[Timer]
-OnCalendar=*:0/15
-Persistent=true
+[Service]
+EnvironmentFile=%h/.config/vjournal/push.env   # VJOURNAL_TOKEN=vj_...
+ExecStart=/usr/bin/python3 %h/vJournal/scripts/push_vault.py %h/Notes --watch
+Restart=always
+RestartSec=30
+
 [Install]
-WantedBy=timers.target
+WantedBy=default.target
 ```
 
 Daily notes and templates follow Obsidian's core plugins:

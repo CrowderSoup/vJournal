@@ -33,4 +33,5 @@ urlpatterns = [
     path("api/vault/plan", api.plan, name="vault-plan"),
     path("api/vault/push", api.push, name="vault-push"),
     path("api/vault/ack", api.ack, name="vault-ack"),
+    path("api/vault/wait", api.wait, name="vault-wait"),
 ]
