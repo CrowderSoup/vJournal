@@ -3,15 +3,31 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-  <meta name="theme-color" content="#2f6f4f">
+  <meta name="theme-color" content="#F2EDE6" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#11161D" media="(prefers-color-scheme: dark)">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="vJournal">
   <title>{% block title %}vJournal{% endblock %}</title>
+  <link rel="preload" href="{% static 'web/fonts/plus-jakarta-sans.woff2' %}" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="{% static 'web/app.css' %}">
+  <link rel="icon" href="{% static 'web/icons/icon.svg' %}" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="{% static 'web/icons/apple-touch-icon.png' %}">
+  <link rel="manifest" href="{% url 'manifest' %}">
+  <script src="{% static 'web/app.js' %}" defer></script>
   {% block head %}{% endblock %}
 </head>
-<body>
-  <main>
-    {% if messages %}<div class="messages">{% for message in messages %}<p class="{{ message.tags }}">{{ message }}</p>{% endfor %}</div>{% endif %}
+<body class="{% block body_class %}{% endblock %}">
+{% include "web/_icons.html" %}
+{% block frame %}
+<div class="app{% if shell %} with-sidebar{% endif %}">
+  {% if shell %}{% include "web/_sidebar.html" %}<div class="scrim" data-drawer-close></div>{% endif %}
+  <main class="main {% block main_class %}{% endblock %}" id="main">
+    {% block topbar %}{% endblock %}
+    {% if messages %}<div class="messages" role="status">{% for message in messages %}<p class="{{ message.tags }}">{{ message }}</p>{% endfor %}</div>{% endif %}
     {% block content %}{% endblock %}
   </main>
+</div>
+{% if shell %}{% include "web/_bottombar.html" %}{% endif %}
+{% endblock %}
 </body>
 </html>

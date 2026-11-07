@@ -1,31 +1,48 @@
 {% extends "base.html" %}
 {% block title %}Share {{ path }} · vJournal{% endblock %}
+{% block topbar %}
+  <div class="topbar">
+    <a class="round" href="{{ back }}" data-back aria-label="Back"><svg class="i"><use href="#i-back"/></svg></a>
+    <span class="title">Share</span>
+    <span class="round ghost" aria-hidden="true"></span>
+  </div>
+{% endblock %}
 {% block content %}
-  <header><a href="{{ back }}">‹ Back</a></header>
-  <h1>Share {{ path }}</h1>
-  {% if kind == "folder" %}<p class="muted">Everything in this folder is shared, including lists added later.</p>{% endif %}
+  <div class="page-head">
+    <h1>{{ path|cut:".list" }}</h1>
+    <p class="muted">{% if kind == "folder" %}A folder. Everything in it is shared, including lists added later.{% else %}A list.{% endif %}</p>
+  </div>
 
-  {% if shares %}
-    <h2>People with access</h2>
-    <ul class="plain card">{% for share in shares %}
-      <li class="item">
-        <span class="tick">{{ share.user.get_full_name|default:share.user.username }} <span class="muted">· {{ share.role }}</span></span>
-        <form method="post">{% csrf_token %}
-          <input type="hidden" name="action" value="remove"><input type="hidden" name="username" value="{{ share.user.username }}">
-          <button class="danger" type="submit">Remove</button>
-        </form>
-      </li>
-    {% endfor %}</ul>
-  {% else %}
-    <p class="muted">Only you can see this.</p>
-  {% endif %}
+  <div class="section" style="margin-top:4px">
+    <span class="label">People with access</span>
+    {% if shares %}
+      <ul class="plain card">{% for share in shares %}
+        <li class="row-link">
+          <span class="badge"><svg class="i sm"><use href="#i-people"/></svg></span>
+          <span class="text"><span class="title">{{ share.user.get_full_name|default:share.user.username }}</span><span class="meta">{% if share.role == "read" %}Can view{% else %}Can edit{% endif %}</span></span>
+          <form method="post">{% csrf_token %}
+            <input type="hidden" name="action" value="remove"><input type="hidden" name="username" value="{{ share.user.username }}">
+            <button class="btn danger" type="submit">Remove</button>
+          </form>
+        </li>
+      {% endfor %}</ul>
+    {% else %}
+      <p class="empty"><svg class="i sm" style="vertical-align:-3px"><use href="#i-lock"/></svg> Only you can see this.</p>
+    {% endif %}
+  </div>
 
-  <h2>Add someone</h2>
-  <form method="post" class="row">
-    {% csrf_token %}
-    <input type="text" name="username" placeholder="Username" required autocomplete="off" autocapitalize="none" aria-label="Username">
-    <select name="role" aria-label="Access" style="width:auto"><option value="edit">Can edit</option><option value="read">Can view</option></select>
-    <button type="submit">Share</button>
-  </form>
-  <p class="muted">They need to have signed in to vJournal once.</p>
+  <div class="section">
+    <span class="label">Add someone</span>
+    <form class="card stack" style="padding:16px" method="post">
+      {% csrf_token %}
+      <label class="field"><span>Their vJournal username</span>
+        <input type="text" name="username" placeholder="avery" required autocomplete="off" autocapitalize="none" spellcheck="false">
+      </label>
+      <label class="field"><span>Access</span>
+        <select name="role"><option value="edit">Can edit</option><option value="read">Can view</option></select>
+      </label>
+      <button class="btn" type="submit"><svg class="i"><use href="#i-share"/></svg>Share</button>
+      <p class="muted" style="margin:0">They need to have signed in to vJournal once.</p>
+    </form>
+  </div>
 {% endblock %}

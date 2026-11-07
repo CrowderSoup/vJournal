@@ -66,7 +66,7 @@ class Linker:
         return url + _fragment(subpath)
 
     def tag_url(self, name: str) -> str:
-        return reverse("notes") + "?" + urllib.parse.urlencode({"tag": name})
+        return reverse("search") + "?" + urllib.parse.urlencode({"tag": name})
 
 
 def render(text: str, linker: Linker) -> str:

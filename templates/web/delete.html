@@ -1,12 +1,21 @@
 {% extends "base.html" %}
 {% block title %}Delete {{ state.doc.title }} · vJournal{% endblock %}
+{% block topbar %}
+  <div class="topbar">
+    <a class="round" href="{% url 'list' state.file.id %}" data-back aria-label="Back"><svg class="i"><use href="#i-back"/></svg></a>
+    <span class="title">Delete</span>
+    <span class="round ghost" aria-hidden="true"></span>
+  </div>
+{% endblock %}
 {% block content %}
-  <header><a href="{% url 'list' state.file.id %}">‹ Back</a></header>
-  <h1>Delete {{ state.doc.title }}?</h1>
-  <p>This hides the list from you and from anyone you shared it with. You can restore it later, with its shares and history, from Recently deleted.</p>
-  <form method="post" action="{% url 'delete-list' state.file.id %}">
-    {% csrf_token %}
-    <input type="hidden" name="confirm" value="yes">
-    <button class="danger" type="submit">Delete this list</button>
-  </form>
+  <div class="card stack" style="padding:20px;display:grid;gap:14px">
+    <h1 style="margin:0;font-size:1.5rem;font-weight:800">Delete {{ state.doc.title }}?</h1>
+    <p style="margin:0">This hides the list from you and from anyone you shared it with. You can bring it back later, with its shares and history, from Recently deleted.</p>
+    <form method="post" action="{% url 'delete-list' state.file.id %}" style="display:grid">
+      {% csrf_token %}
+      <input type="hidden" name="confirm" value="yes">
+      <button class="btn solid-danger" type="submit"><svg class="i"><use href="#i-trash"/></svg>Delete this list</button>
+    </form>
+    <a class="btn quiet" href="{% url 'list' state.file.id %}">Keep it</a>
+  </div>
 {% endblock %}

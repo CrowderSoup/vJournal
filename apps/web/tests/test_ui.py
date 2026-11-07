@@ -46,9 +46,11 @@ def test_home_lists_yours_and_shared(me, aaron, avery):
     services.create_list(aaron, "Groceries")
     theirs = services.create_list(avery, "Art supplies")
     sharing.share(avery, theirs.file, "aaron", "read")
-    page = me.get("/").content.decode()
+    page = me.get("/lists/").content.decode()
     assert "Groceries" in page and "Art supplies" in page
     assert "avery" in page and "read-only" in page
+    home = me.get("/").content.decode()
+    assert "Groceries" in home and "Art supplies" in home  # quick buttons and the drawer
 
 
 def test_create_a_list_and_land_on_it(me, aaron):
@@ -62,7 +64,7 @@ def test_create_a_list_in_a_folder_shared_with_you(client, aaron, avery):
     home = sharing.create_folder(aaron, "Household")
     sharing.share(aaron, home, "avery", "edit")
     client.force_login(avery)
-    assert "Shared/aaron/Household" in client.get("/").content.decode()  # offered in the folder picker
+    assert "Shared/aaron/Household" in client.get("/new").content.decode()  # offered in the folder picker
     client.post("/lists/new", {"title": "Costco", "folder": str(home.id)})
     assert File.objects.get(name="Costco.list").owner == aaron
 

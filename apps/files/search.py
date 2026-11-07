@@ -34,6 +34,17 @@ from .notes import SEARCH_CONFIG, note_title
 from .storage import get_store
 
 MAX_LIMIT = 50
+# Markdown syntax that reads as noise in a one-line snippet.
+_PLAIN = [
+    (re.compile(r"!\[\[[^\]\n]*\]\]|!\[[^\]\n]*\]\([^)\n]*\)"), ""),  # embeds, images
+    (re.compile(r"\[\[[^\]|\n]*\|([^\]\n]+)\]\]"), r"\1"),  # [[target|alias]]
+    (re.compile(r"\[\[([^\]#|\n]*)(?:#[^\]\n]*)?\]\]"), r"\1"),  # [[target#heading]]
+    (re.compile(r"\[([^\]\n]+)\]\([^)\n]*\)"), r"\1"),  # [text](url)
+    (re.compile(r"^[ \t]*(?:#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+(?:\[.\][ \t]+)?|\d+[.)][ \t]+)", re.M), ""),
+    (re.compile(r"\*\*|__|~~|`+|==|%%"), ""),
+    (re.compile(r"(?<!\w)\*(?=\S)|(?<=\S)\*(?!\w)"), ""),  # *emphasis*
+]
+
 SNIPPET_CHARS = 240
 # ts_headline: up to two fragments around the matches, each match in
 # <mark></mark>. Not **bold**: notes are Markdown and already use it.
@@ -60,6 +71,13 @@ class Hit:
             "revision": file.revision,
             "updated_at": file.updated_at.isoformat(),
         }
+
+
+def plain_text(markdown: str) -> str:
+    """Markdown with its syntax taken out, for snippets."""
+    for pattern, replacement in _PLAIN:
+        markdown = pattern.sub(replacement, markdown)
+    return markdown
 
 
 def search(user, query: str = "", *, tags=(), path: str | None = None, limit: int = 10) -> list[Hit]:
@@ -103,7 +121,7 @@ def search(user, query: str = "", *, tags=(), path: str | None = None, limit: in
 
 def _snippet(data: bytes, query: str, full_text: bool) -> str:
     text = data.decode("utf-8", errors="replace").replace("\x00", "")
-    body = text[notefmt.split_frontmatter(text)[1] :]
+    body = plain_text(text[notefmt.split_frontmatter(text)[1] :])
     if full_text:
         with connection.cursor() as cursor:
             cursor.execute(

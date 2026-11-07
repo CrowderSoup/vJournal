@@ -1,0 +1,47 @@
+{% load static %}<nav class="sidebar" id="sidebar" aria-label="Lists and folders">
+  <div class="brand-row">
+    <a class="brand" href="{% url 'home' %}"><img src="{% static 'web/icons/logo.svg' %}" alt="">vJournal</a>
+    <button class="round ghost only-phone" type="button" data-drawer-close aria-label="Close"><svg class="i"><use href="#i-close"/></svg></button>
+  </div>
+
+  <form class="searchbox compact" action="{% url 'search' %}" method="get" role="search">
+    <svg class="i sm"><use href="#i-search"/></svg>
+    <input type="search" name="q" placeholder="Search" aria-label="{% if shell.has_notes %}Search notes and lists{% else %}Search lists{% endif %}" autocomplete="off" enterkeyhint="search" data-search-shortcut>
+    <kbd aria-hidden="true">/</kbd>
+  </form>
+
+  <div class="nav-group">
+    <span class="label">Lists</span>
+    {% for item in shell.lists %}
+      <a class="nav-link" href="{{ item.url }}"{% if item.current %} aria-current="page"{% endif %}>
+        <svg class="i sm teal"><use href="#i-list"/></svg>
+        <span class="name">{{ item.name }}</span>
+        {% if item.meta %}<span class="count">{{ item.meta }}</span>{% endif %}
+      </a>
+    {% endfor %}
+    <a class="nav-link" href="{% url 'new' %}"><svg class="i sm"><use href="#i-plus"/></svg><span class="name">New list</span></a>
+  </div>
+
+  {% if shell.has_notes %}
+    <div class="nav-group">
+      <span class="label">Notes</span>
+      {% for row in shell.note_tree %}
+        <a class="nav-link indent-{{ row.meta|default:'0' }}" href="{{ row.url }}"{% if row.current %} aria-current="page"{% endif %}>
+          <svg class="i sm"><use href="#i-{% if row.kind == 'note' %}note{% elif row.kind == 'folder-open' %}chevron-down{% else %}folder{% endif %}"/></svg>
+          <span class="name">{{ row.name }}</span>
+          {% if row.count %}<span class="count">{{ row.count }}</span>{% endif %}
+        </a>
+      {% endfor %}
+    </div>
+  {% endif %}
+
+  <div class="nav-foot">
+    <a class="nav-link" href="{% url 'home' %}"{% if request.path == "/" %} aria-current="page"{% endif %}><svg class="i sm"><use href="#i-home"/></svg><span class="name">Home</span></a>
+    <a class="nav-link" href="{% url 'lists' %}"{% if request.path == "/lists/" %} aria-current="page"{% endif %}><svg class="i sm"><use href="#i-folder"/></svg><span class="name">Lists and folders</span></a>
+    <a class="nav-link" href="{% url 'deleted' %}"{% if request.path == "/deleted" %} aria-current="page"{% endif %}><svg class="i sm"><use href="#i-restore"/></svg><span class="name">Recently deleted</span></a>
+    <form method="post" action="{% url 'logout' %}">{% csrf_token %}
+      <button class="nav-link" type="submit"><svg class="i sm"><use href="#i-logout"/></svg><span class="name">Sign out</span></button>
+    </form>
+    <span class="who">Signed in as {{ user.get_full_name|default:user.username }}</span>
+  </div>
+</nav>

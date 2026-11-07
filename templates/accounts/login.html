@@ -1,14 +1,28 @@
 {% extends "base.html" %}
+{% load static %}
 {% block title %}Sign in · vJournal{% endblock %}
-{% block content %}
-  <h1>vJournal</h1>
-  {% if pocket_id_configured %}
-    <form method="post" action="{{ start_url }}">
-      {% csrf_token %}
-      {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
-      <p><button type="submit">Sign in with Pocket ID</button></p>
-    </form>
-  {% else %}
-    <p class="error">Sign-in isn't set up: POCKET_ID_URL, POCKET_ID_CLIENT_ID, and POCKET_ID_CLIENT_SECRET are needed.</p>
-  {% endif %}
+{% block body_class %}scene{% endblock %}
+{% block frame %}
+  <svg class="hills" viewBox="0 0 390 300" preserveAspectRatio="none" aria-hidden="true">
+    <path class="h1" d="M0 120 C70 80 130 96 190 118 C250 140 320 104 390 88 L390 300 L0 300 Z"/>
+    <path class="h2" d="M0 170 C80 140 150 150 220 172 C290 194 340 160 390 150 L390 300 L0 300 Z"/>
+    <path class="h3" d="M0 222 C90 200 170 206 240 224 C300 240 350 222 390 214 L390 300 L0 300 Z"/>
+  </svg>
+  <main class="solo">
+    <div class="solo-card">
+      <h1 class="wordmark"><img src="{% static 'web/icons/logo.svg' %}" alt="">vJournal</h1>
+      <p class="muted" style="margin:0">Lists and notes for the household.</p>
+      {% if messages %}<div class="messages" role="status" style="width:100%">{% for message in messages %}<p class="{{ message.tags }}">{{ message }}</p>{% endfor %}</div>{% endif %}
+      {% if pocket_id_configured %}
+        <form method="post" action="{{ start_url }}" style="width:100%;display:grid">
+          {% csrf_token %}
+          {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
+          <button class="btn wide" type="submit">Sign in with Pocket ID</button>
+        </form>
+        <p class="muted" style="margin:0">Your passkey, through id.crowdersoup.com.</p>
+      {% else %}
+        <p class="error">Sign-in isn't set up: POCKET_ID_URL, POCKET_ID_CLIENT_ID, and POCKET_ID_CLIENT_SECRET are needed.</p>
+      {% endif %}
+    </div>
+  </main>
 {% endblock %}

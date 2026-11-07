@@ -1,0 +1,33 @@
+{% if lists %}
+  <div class="section" style="margin-top:6px">
+    <span class="label">Lists</span>
+    <div class="card">{% for entry in lists %}
+      <a class="row-link" href="{% url 'list' entry.file.id %}">
+        <span class="badge list"><svg class="i sm"><use href="#i-list"/></svg></span>
+        <span class="text"><span class="title">{{ entry.file.name|cut:".list" }}</span><span class="meta">{% if entry.role != "owner" %}{{ entry.file.owner.username }}'s list{% else %}List{% endif %}{% if entry.file.folder %} · {{ entry.file.folder.path }}{% endif %}</span></span>
+      </a>
+    {% endfor %}</div>
+  </div>
+{% endif %}
+{% if notes %}
+  <div class="section" style="margin-top:6px">
+    <span class="label">{% if recent %}Recently changed{% else %}Notes{% endif %}</span>
+    <div class="card">{% for note in notes %}
+      <a class="row-link" href="{% url 'note' note.id %}">
+        <span class="badge"><svg class="i sm"><use href="#i-note"/></svg></span>
+        <span class="text">
+          <span class="title">{{ note.title }}</span>
+          <span class="meta">{{ note.where }}{% for t in note.tags %} · #{{ t }}{% endfor %}</span>
+          {% if note.snippet %}<span class="snippet">{{ note.snippet }}</span>{% endif %}
+        </span>
+      </a>
+    {% endfor %}</div>
+  </div>
+{% endif %}
+{% if not lists and not notes %}
+  {% if recent %}
+    <p class="empty">Search your lists{% if shell.has_notes %} and notes{% endif %}. Try a word, a "phrase", or -leave-out.</p>
+  {% else %}
+    <p class="empty">Nothing matches{% if query %} “{{ query }}”{% endif %}. Try fewer words{% if tag or folder %}, or remove a filter{% endif %}.</p>
+  {% endif %}
+{% endif %}

@@ -1,32 +1,78 @@
 {% extends "base.html" %}
 {% block title %}{{ title }} · vJournal{% endblock %}
+{% block main_class %}wide{% endblock %}
+{% block topbar %}
+  <div class="topbar">
+    <a class="round" href="{% url 'notes' %}{% if folder %}?path={{ folder|urlencode }}{% endif %}" data-back aria-label="Back"><svg class="i"><use href="#i-back"/></svg></a>
+    <span class="title muted" style="font-weight:600">{% if crumbs %}{{ crumbs|last|first }}{% else %}Notes{% endif %}</span>
+    {% if outline or properties %}
+      <details class="sheet only-narrow">
+        <summary class="round" aria-label="On this page"><svg class="i"><use href="#i-list"/></svg></summary>
+        <div class="sheet-panel" role="dialog" aria-label="On this page">
+          {% if outline %}
+            <p class="sheet-title">On this page</p>
+            <nav class="outline">{% for h in outline %}<a class="depth-{{ h.depth }}" href="#{{ h.id }}" data-close-sheet>{{ h.text }}</a>{% endfor %}</nav>
+          {% endif %}
+          {% if properties %}
+            <p class="sheet-title">Properties</p>
+            <dl class="props">{% for key, value in properties %}<dt>{{ key }}</dt><dd>{{ value|default:"—" }}</dd>{% endfor %}</dl>
+          {% endif %}
+        </div>
+      </details>
+    {% else %}
+      <span class="round ghost" aria-hidden="true"></span>
+    {% endif %}
+  </div>
+{% endblock %}
 {% block content %}
-  <header>
-    <a href="{% url 'notes' %}{% if folder %}?path={{ folder|urlencode }}{% endif %}">‹ {% if crumbs %}{{ crumbs|last|first }}{% else %}Notes{% endif %}</a>
-  </header>
-  <h1>{{ title }}</h1>
-  <p class="muted">{{ entry.path }}{% if entry.role == "read" %} · read-only{% endif %} · <time datetime="{{ entry.file.updated_at|date:'c' }}">{{ entry.file.updated_at|date:"M j, Y" }}</time></p>
-  {% if tags %}<p class="tags">{% for name in tags %}<a class="tag" href="{% url 'notes' %}?tag={{ name|urlencode }}">#{{ name }}</a> {% endfor %}</p>{% endif %}
-  {% if properties %}
-    <details class="panel properties">
-      <summary>Properties</summary>
-      <dl>{% for key, value in properties %}<dt>{{ key }}</dt><dd>{{ value|default:"—" }}</dd>{% endfor %}</dl>
-    </details>
-  {% endif %}
+  <div class="note-layout">
+    <article class="paper">
+      <header class="note-head">
+        {% if crumbs %}<p class="crumbs" style="padding:0"><a href="{% url 'notes' %}">Notes</a>{% for crumb, path in crumbs %} / <a href="{% url 'notes' %}?path={{ path|urlencode }}">{{ crumb }}</a>{% endfor %}</p>{% endif %}
+        <h1>{{ title }}</h1>
+        <div class="tags">
+          {% for name in tags %}<a class="tag" href="{% url 'search' %}?tag={{ name|urlencode }}">#{{ name }}</a>{% endfor %}
+          <span class="chip plain"><time datetime="{{ entry.file.updated_at|date:'c' }}">Edited {{ entry.file.updated_at|date:"M j, Y" }}</time></span>
+          {% if entry.role == "read" %}<span class="chip copper">Read-only · {{ entry.file.owner.username }}'s</span>{% elif entry.role == "edit" %}<span class="chip copper">{{ entry.file.owner.username }}'s</span>{% endif %}
+        </div>
+      </header>
+      <div class="note">{{ html|safe }}</div>
+    </article>
 
-  <article class="note">{{ html|safe }}</article>
-
-  <h2>Linked from</h2>
-  {% if backlinks.backlinks %}
-    <ul class="plain card files backlinks">{% for source in backlinks.backlinks %}
-      <li><a href="{% url 'note' source.id %}">
-        <span class="title">{{ source.title }}</span>
-        <span class="where">{{ source.path }}</span>
-        {% for link in source.links|slice:":3" %}<span class="snippet">{{ link.context }}</span>{% endfor %}
-      </a></li>
-    {% endfor %}</ul>
-    {% if backlinks.more %}<p class="muted">And more not shown.</p>{% endif %}
-  {% else %}
-    <p class="muted">No other notes link here.</p>
-  {% endif %}
+    <aside class="rail" aria-label="About this note">
+      {% if outline %}
+        <section class="rail-block only-wide">
+          <h2 class="label">On this page</h2>
+          <nav class="outline">{% for h in outline %}<a class="depth-{{ h.depth }}" href="#{{ h.id }}">{{ h.text }}</a>{% endfor %}</nav>
+        </section>
+      {% endif %}
+      <section class="rail-block">
+        <h2 class="label">Linked from {% if backlinks.backlinks %}{{ backlinks.backlinks|length }}{% if backlinks.more %}+{% endif %} note{{ backlinks.backlinks|length|pluralize }}{% endif %}</h2>
+        {% if backlinks.backlinks %}
+          <div class="card">{% for source in backlinks.backlinks %}
+            <a class="row-link backlink" href="{% url 'note' source.id %}">
+              <span class="text">
+                <span class="title">{{ source.title }}</span>
+                {% for link in source.links|slice:":2" %}<span class="snippet">{{ link.context }}</span>{% endfor %}
+              </span>
+            </a>
+          {% endfor %}</div>
+        {% else %}
+          <p class="muted" style="margin:0 4px">No other notes link here.</p>
+        {% endif %}
+      </section>
+      {% if links_out %}
+        <section class="rail-block">
+          <h2 class="label">Links to</h2>
+          <div class="tags">{% for link in links_out %}<a class="chip plain" href="{% url 'note' link.id %}">{{ link.title }}</a>{% endfor %}</div>
+        </section>
+      {% endif %}
+      {% if properties %}
+        <section class="rail-block only-wide">
+          <h2 class="label">Properties</h2>
+          <dl class="props">{% for key, value in properties %}<dt>{{ key }}</dt><dd>{{ value|default:"—" }}</dd>{% endfor %}</dl>
+        </section>
+      {% endif %}
+    </aside>
+  </div>
 {% endblock %}

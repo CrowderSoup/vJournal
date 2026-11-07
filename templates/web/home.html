@@ -1,56 +1,47 @@
 {% extends "base.html" %}
+{% load static %}
+{% block body_class %}scene{% endblock %}
+{% block topbar %}
+  <div class="topbar">
+    <a class="round only-phone" href="{% url 'lists' %}" data-drawer-open aria-label="Lists and folders" aria-controls="sidebar"><svg class="i"><use href="#i-sidebar"/></svg></a>
+    <span class="title">Home</span>
+    <details class="sheet">
+      <summary class="round" aria-label="More"><svg class="i"><use href="#i-more"/></svg></summary>
+      <div class="sheet-panel" role="dialog" aria-label="More">
+        <p class="sheet-title">vJournal</p>
+        <p class="muted" style="margin:0">Signed in as {{ user.get_full_name|default:user.username }}.</p>
+        <div class="sheet-actions">
+          <a class="btn quiet" href="{% url 'lists' %}"><svg class="i"><use href="#i-folder"/></svg>Lists and folders</a>
+          <a class="btn quiet" href="{% url 'deleted' %}"><svg class="i"><use href="#i-restore"/></svg>Recently deleted</a>
+          <form method="post" action="{% url 'logout' %}">{% csrf_token %}<button class="btn quiet" type="submit"><svg class="i"><use href="#i-logout"/></svg>Sign out</button></form>
+        </div>
+      </div>
+    </details>
+  </div>
+{% endblock %}
 {% block content %}
-  <header>
-    <h1>Lists</h1>
-    <nav class="row"><a class="panel" href="{% url 'notes' %}">Notes</a>
-    <form method="post" action="{% url 'logout' %}">{% csrf_token %}<button class="quiet" type="submit">Sign out</button></form></nav>
-  </header>
-  <p class="muted">Signed in as {{ user.get_full_name|default:user.username }}.</p>
-
-  <h2>Yours</h2>
-  {% if own %}
-    <ul class="plain card files">{% for entry in own %}
-      <li><a href="{% url 'list' entry.file.id %}"><span>{{ entry.file.name|cut:".list" }}</span>{% if entry.file.folder %}<span class="where">{{ entry.file.folder.path }}</span>{% endif %}</a></li>
-    {% endfor %}</ul>
-  {% else %}
-    <p class="muted">No lists yet. Start one below.</p>
-  {% endif %}
-  <p class="muted"><a href="{% url 'deleted' %}">Recently deleted</a></p>
-
-  {% if shared %}
-    <h2>Shared with you</h2>
-    <ul class="plain card files">{% for entry in shared %}
-      <li><a href="{% url 'list' entry.file.id %}"><span>{{ entry.file.name|cut:".list" }}</span><span class="where">{{ entry.file.owner.username }}{% if entry.file.folder %} · {{ entry.file.folder.path }}{% endif %}{% if entry.role == "read" %} · read-only{% endif %}</span></a></li>
-    {% endfor %}</ul>
-  {% endif %}
-
-  <details class="panel" {% if not own and not shared %}open{% endif %}>
-    <summary>New list</summary>
-    <form method="post" action="{% url 'create-list' %}">
-      {% csrf_token %}
-      <input type="text" name="title" placeholder="Groceries" required maxlength="200" autocomplete="off">
-      {% if folders %}
-        <select name="folder" aria-label="Folder">
-          <option value="">No folder</option>
-          {% for folder, path in folders %}<option value="{{ folder.id }}">{{ path }}</option>{% endfor %}
-        </select>
-      {% endif %}
-      <button type="submit">Create list</button>
-    </form>
-  </details>
-
-  <details class="panel">
-    <summary>Folders</summary>
-    {% if own_folders %}
-      <ul class="plain card files">{% for folder, path in own_folders %}
-        <li><a href="{% url 'share' 'folder' folder.id %}"><span>{{ path }}</span><span class="where">Share…</span></a></li>
-      {% endfor %}</ul>
-    {% endif %}
-    <form method="post" action="{% url 'create-folder' %}">
-      {% csrf_token %}
-      <input type="text" name="name" placeholder="Household" required maxlength="255" autocomplete="off">
-      <button type="submit">Create folder</button>
-      <p class="muted">Share a folder and everything in it is shared, including lists added later.</p>
-    </form>
-  </details>
+  <svg class="hills" viewBox="0 0 390 300" preserveAspectRatio="none" aria-hidden="true">
+    <path class="h1" d="M0 120 C70 80 130 96 190 118 C250 140 320 104 390 88 L390 300 L0 300 Z"/>
+    <path class="h2" d="M0 170 C80 140 150 150 220 172 C290 194 340 160 390 150 L390 300 L0 300 Z"/>
+    <path class="h3" d="M0 222 C90 200 170 206 240 224 C300 240 350 222 390 214 L390 300 L0 300 Z"/>
+  </svg>
+  <div class="home">
+    <div class="hero">
+      <h1 class="wordmark"><img src="{% static 'web/icons/logo.svg' %}" alt="">vJournal</h1>
+      <form class="searchbox" action="{% url 'search' %}" method="get" role="search">
+        <svg class="i"><use href="#i-search"/></svg>
+        <input type="search" name="q" placeholder="{% if shell.has_notes %}Search notes and lists{% else %}Search lists{% endif %}" aria-label="Search" autocomplete="off" enterkeyhint="search">
+      </form>
+      <nav class="shortcuts" style="--n: {{ shortcuts|length }}" aria-label="Shortcuts">
+        {% for s in shortcuts %}<a href="{{ s.url }}" aria-label="{{ s.label }}" title="{{ s.label }}"{% if s.drawer %} data-drawer-open aria-controls="sidebar"{% endif %}><svg class="i"><use href="#i-{{ s.icon }}"/></svg></a>{% endfor %}
+      </nav>
+    </div>
+    <div class="quick">
+      {% for item in quick_lists %}
+        <a class="pill" href="{{ item.url }}"><svg class="i"><use href="#i-list"/></svg><span class="name">{{ item.name }}</span></a>
+      {% endfor %}
+      {% if shell.has_notes %}<a class="pill" href="{% url 'today' %}"><svg class="i"><use href="#i-calendar"/></svg><span class="name">Today's note</span></a>{% endif %}
+      <a class="pill" href="{% url 'new' %}"><svg class="i"><use href="#i-plus"/></svg><span class="name">New list</span></a>
+    </div>
+  </div>
 {% endblock %}

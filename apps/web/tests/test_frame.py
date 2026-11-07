@@ -1,0 +1,231 @@
+"""The app frame and the pages around lists and notes: home, the drawer and
+sidebar, search, today, tags, and what makes it installable."""
+
+import datetime
+
+import pytest
+from django.utils import timezone
+
+from apps.files import notes, services, sharing
+from apps.files.models import File, Folder
+from apps.users.models import User
+from apps.web.titles import display_title
+
+
+@pytest.fixture
+def aaron(db):
+    return User.objects.create_user("aaron", first_name="Aaron")
+
+
+@pytest.fixture
+def avery(db):
+    return User.objects.create_user("avery")
+
+
+@pytest.fixture
+def me(client, aaron):
+    client.force_login(aaron)
+    return client
+
+
+def note(owner, path, data="x"):
+    folder = None
+    *parents, name = path.split("/")
+    for part in parents:
+        folder, _ = Folder.objects.get_or_create(owner=owner, parent=folder, name=part)
+    return notes.create_file(owner, folder, name, data.encode(), author=owner, ops=[{"op": "import"}])
+
+
+# --- home and the frame -------------------------------------------------------------
+
+
+def test_home_without_notes_is_about_lists(me, aaron):
+    services.create_list(aaron, "Groceries")
+    page = me.get("/").content.decode()
+    assert 'class="wordmark"' in page and 'action="/search/"' in page
+    assert "Search lists" in page and "Search notes" not in page
+    assert 'aria-label="Shared with you"' in page and 'aria-label="Tags"' not in page
+    assert 'class="pill" href="/l/' in page  # Groceries as a quick button
+
+
+def test_home_with_notes_offers_folders_today_and_tags(me, aaron):
+    note(aaron, "Projects/Plan.md")
+    page = me.get("/").content.decode()
+    for label in ("Folders", "Today&#x27;s note", "Tags", "Recently changed"):
+        assert f'aria-label="{label}"' in page, label
+
+
+def test_every_page_has_the_drawer_and_the_bar(me, aaron):
+    state = services.create_list(aaron, "Groceries")
+    for url in ("/", "/lists/", "/new", "/search/", f"/l/{state.file.id}/", "/deleted"):
+        page = me.get(url).content.decode()
+        assert 'id="sidebar"' in page and 'class="bottombar"' in page, url
+        assert f'href="/l/{state.file.id}/"' in page, url  # in the drawer
+
+
+def test_the_current_list_is_marked_in_the_drawer(me, aaron):
+    state = services.create_list(aaron, "Groceries")
+    page = me.get(f"/l/{state.file.id}/").content.decode()
+    assert f'href="/l/{state.file.id}/" aria-current="page"' in page
+
+
+def test_sign_in_has_no_frame(client, db):
+    page = client.get("/login/").content.decode()
+    assert 'id="sidebar"' not in page and 'class="bottombar"' not in page
+    assert "Sign in with Pocket ID" in page or "Sign-in isn't set up" in page
+
+
+def test_list_page_says_who_its_shared_with(me, aaron, avery):
+    household = sharing.create_folder(aaron, "Household")
+    sharing.share(aaron, household, "avery", "edit")
+    state = services.create_list(aaron, "Groceries", folder=household)
+    page = me.get(f"/l/{state.file.id}/").content.decode()
+    assert "Household · shared with avery" in page
+
+
+def test_lists_index_and_new(me, aaron):
+    sharing.create_folder(aaron, "Household")
+    lists = me.get("/lists/").content.decode()
+    assert "Household" in lists and "Share…" in lists
+    new = me.get("/new").content.decode()
+    assert 'action="/lists/new"' in new and 'action="/folders/new"' in new and "Household" in new
+    resp = me.post("/folders/new", {"name": "Trips"})
+    assert resp["Location"] == "/lists/"
+
+
+def test_failed_creates_go_back_to_new(me, aaron):
+    services.create_list(aaron, "Groceries")
+    assert me.post("/lists/new", {"title": "Groceries"})["Location"] == "/new"
+    sharing.create_folder(aaron, "Household")
+    assert me.post("/folders/new", {"name": "Household"})["Location"] == "/new"
+
+
+# --- search ---------------------------------------------------------------------------
+
+
+def test_search_finds_lists_and_notes(me, aaron, avery):
+    services.create_list(aaron, "Grocery List")
+    theirs = services.create_list(avery, "Grocery run")
+    sharing.share(avery, theirs.file, "aaron", "read")
+    services.create_list(avery, "Grocery secret")
+    note(aaron, "Recipes/Grocery staples.md", "# Staples\nRice and beans.\n")
+    page = me.get("/search/?q=groc").content.decode()
+    assert "Grocery List" in page and "Grocery run" in page and "avery's list" in page
+    assert "Grocery secret" not in page
+
+
+def test_search_answers_a_fetch_with_just_the_results(me, aaron):
+    services.create_list(aaron, "Packing")
+    resp = me.get("/search/?q=pack", HTTP_X_REQUESTED_WITH="fetch")
+    data = resp.json()
+    assert data["count"] == 1 and "Packing" in data["html"] and "<html" not in data["html"]
+
+
+def test_search_with_nothing_typed_shows_recent_notes(me, aaron):
+    note(aaron, "Daily/2026/11/06.md", "today")
+    page = me.get("/search/").content.decode()
+    assert "Recently changed" in page and "Friday, Nov 6" in page
+
+
+def test_search_filters_show_as_removable_chips(me, aaron):
+    page = me.get("/search/?tag=project&path=Projects").content.decode()
+    assert "#project" in page and "In Projects" in page
+    assert 'href="/search/?q=&amp;path=Projects"' in page  # dropping the tag keeps the folder
+
+
+# --- today and tags --------------------------------------------------------------------
+
+
+def test_today_opens_todays_daily_note(me, aaron):
+    now = timezone.localdate()
+    daily = note(aaron, f"Daily/{now:%Y}/{now:%m}/{now:%d}.md")
+    assert me.get("/today")["Location"] == f"/n/{daily.id}/"
+
+
+def test_today_also_finds_dashed_dates(me, aaron):
+    now = timezone.localdate()
+    daily = note(aaron, f"Journal/{now:%Y-%m-%d}.md")
+    assert me.get("/today")["Location"] == f"/n/{daily.id}/"
+
+
+def test_no_note_today_goes_to_the_daily_folder(me, aaron):
+    note(aaron, "Daily/2020/01/01.md")
+    resp = me.get("/today", follow=True)
+    assert resp.redirect_chain[-1][0] == "/notes/?path=Daily"
+    assert "no note for" in resp.content.decode()
+
+
+def test_tags_page_counts_notes(me, aaron, avery):
+    note(aaron, "a.md", "#project #idea")
+    note(aaron, "b.md", "#Project")
+    note(avery, "c.md", "#secret")
+    page = me.get("/tags/").content.decode()
+    assert 'href="/search/?tag=project">#Project <span' in page or 'href="/search/?tag=project">#project <span' in page
+    assert "secret" not in page
+    assert page.index("project") < page.index("idea")  # most used first
+
+
+# --- folders, notes, and the sidebar tree ------------------------------------------------
+
+
+def test_daily_notes_read_as_dates_newest_first(me, aaron):
+    note(aaron, "Daily/2026/11/05.md")
+    note(aaron, "Daily/2026/11/06.md")
+    page = me.get("/notes/?path=Daily/2026/11").content.decode()
+    main = page.split('id="main"')[1]
+    assert main.index("Friday, Nov 6") < main.index("Thursday, Nov 5")
+    sidebar = page.split('id="sidebar"')[1].split("</nav>")[0]
+    assert sidebar.index("Friday, Nov 6") < sidebar.index("Thursday, Nov 5")
+
+
+def test_the_sidebar_opens_down_to_the_current_note(me, aaron):
+    plan = note(aaron, "Projects/Gerald/Plan.md")
+    note(aaron, "Projects/Other.md")
+    note(aaron, "Personal/Gift ideas.md")
+    page = me.get(f"/n/{plan.id}/").content.decode()
+    assert f'href="/n/{plan.id}/" aria-current="page"' in page
+    assert "?path=Projects%2FGerald" in page  # the open subfolder
+    assert "Gift ideas" not in page.split('id="sidebar"')[1].split("</nav>")[0]  # a closed folder's notes
+    home = me.get("/").content.decode()
+    assert "?path=Projects%2FGerald" not in home  # top level only elsewhere
+
+
+def test_note_page_has_an_outline(me, aaron):
+    doc = note(aaron, "Spec.md", "# Spec\n## Goals\ntext\n## Plan\n### Week 1\n")
+    page = me.get(f"/n/{doc.id}/").content.decode()
+    assert 'href="#goals"' in page and 'href="#week-1"' in page and "On this page" in page
+
+
+@pytest.mark.parametrize(
+    "path,title,expected",
+    [
+        ("Daily/2026/11/06.md", "06", "Friday, Nov 6"),
+        ("Journal/2026-11-06.md", "2026-11-06", "Friday, Nov 6"),
+        ("Daily/2019/03/04.md", "04", "Monday, Mar 4, 2019"),
+        ("Daily/2026/11/06.md", "A big day", "A big day"),  # a real title wins
+        ("Daily/2026/13/40.md", "40", "40"),
+        ("Projects/Plan.md", "Plan", "Plan"),
+    ],
+)
+def test_display_titles(path, title, expected, monkeypatch):
+    monkeypatch.setattr(timezone, "localdate", lambda: datetime.date(2026, 11, 7))
+    assert display_title(path, title) == expected
+
+
+# --- installable -----------------------------------------------------------------------
+
+
+def test_manifest(client, db):
+    resp = client.get("/manifest.webmanifest")
+    assert resp["Content-Type"] == "application/manifest+json"
+    data = resp.json()
+    assert data["display"] == "standalone" and data["start_url"] == "/"
+    assert any(i.get("purpose") == "maskable" for i in data["icons"])
+
+
+def test_service_worker_is_served_at_the_root(client, db):
+    resp = client.get("/sw.js")
+    assert resp["Content-Type"].startswith("text/javascript")
+    assert resp["Service-Worker-Allowed"] == "/" and resp["Cache-Control"] == "no-cache"
+    body = resp.content.decode()
+    assert "/static/" in body and "You're offline" in body
