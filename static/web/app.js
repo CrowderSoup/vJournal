@@ -5,7 +5,6 @@
 (() => {
   const root = document.documentElement;
   const sidebar = document.getElementById("sidebar");
-  const wide = window.matchMedia("(min-width: 1024px)");
 
   const openDrawer = () => {
     root.classList.add("drawer-open");
@@ -19,8 +18,7 @@
 
   document.addEventListener("click", (event) => {
     const opener = event.target.closest("[data-drawer-open]");
-    // On a wide screen the sidebar is always there, so the opener is a link.
-    if (opener && sidebar && !wide.matches) { event.preventDefault(); openDrawer(); return; }
+    if (opener && sidebar) { event.preventDefault(); openDrawer(); return; }
     if (event.target.closest("[data-drawer-close]")) { event.preventDefault(); closeDrawer(); return; }
 
     // Back: go back if we came from here, otherwise follow the link (a fresh tab).
@@ -56,8 +54,7 @@
     if (event.key === "/" && !event.metaKey && !event.ctrlKey && !event.altKey) {
       const typing = event.target.closest?.("input, textarea, select, [contenteditable]");
       if (typing) return;
-      const box = document.querySelector("[data-live-search] input[name=q], .hero input[name=q]")
-        || (wide.matches ? document.querySelector("[data-search-shortcut]") : null);
+      const box = document.querySelector("[data-live-search] input[name=q], .hero input[name=q]");
       event.preventDefault();
       if (box) { box.focus(); box.select(); } else { location.href = "/search/"; }
     }
@@ -67,8 +64,6 @@
   const typingField = (el) => el && el.matches?.("input[type=text], input[type=search], textarea");
   document.addEventListener("focusin", (event) => { if (typingField(event.target)) root.classList.add("kb"); });
   document.addEventListener("focusout", (event) => { if (typingField(event.target)) root.classList.remove("kb"); });
-
-  wide.addEventListener?.("change", closeDrawer);
 
   if ("serviceWorker" in navigator && location.protocol === "https:") {
     navigator.serviceWorker.register("/sw.js").catch(() => {});

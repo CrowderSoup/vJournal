@@ -1,13 +1,12 @@
 {% load static %}<nav class="sidebar" id="sidebar" aria-label="Lists and folders">
   <div class="brand-row">
     <a class="brand" href="{% url 'home' %}"><img src="{% static 'web/icons/logo.svg' %}" alt="">vJournal</a>
-    <button class="round ghost only-phone" type="button" data-drawer-close aria-label="Close"><svg class="i"><use href="#i-close"/></svg></button>
+    <button class="round ghost" type="button" data-drawer-close aria-label="Close"><svg class="i"><use href="#i-close"/></svg></button>
   </div>
 
   <form class="searchbox compact" action="{% url 'search' %}" method="get" role="search">
     <svg class="i sm"><use href="#i-search"/></svg>
-    <input type="search" name="q" placeholder="Search" aria-label="{% if shell.has_notes %}Search notes and lists{% else %}Search lists{% endif %}" autocomplete="off" enterkeyhint="search" data-search-shortcut>
-    <kbd aria-hidden="true">/</kbd>
+    <input type="search" name="q" placeholder="Search" aria-label="{% if shell.has_notes %}Search notes and lists{% else %}Search lists{% endif %}" autocomplete="off" enterkeyhint="search">
   </form>
 
   <div class="nav-group">
@@ -22,14 +21,14 @@
     <a class="nav-link" href="{% url 'new' %}"><svg class="i sm"><use href="#i-plus"/></svg><span class="name">New list</span></a>
   </div>
 
-  {% if shell.has_notes %}
+  {% if shell.folders %}
     <div class="nav-group">
-      <span class="label">Notes</span>
-      {% for row in shell.note_tree %}
-        <a class="nav-link indent-{{ row.meta|default:'0' }}" href="{{ row.url }}"{% if row.current %} aria-current="page"{% endif %}>
-          <svg class="i sm"><use href="#i-{% if row.kind == 'note' %}note{% elif row.kind == 'folder-open' %}chevron-down{% else %}folder{% endif %}"/></svg>
-          <span class="name">{{ row.name }}</span>
-          {% if row.count %}<span class="count">{{ row.count }}</span>{% endif %}
+      <span class="label">Folders</span>
+      {% for folder in shell.folders %}
+        <a class="nav-link" href="{{ folder.url }}"{% if folder.current %} aria-current="page"{% endif %}>
+          <svg class="i sm"><use href="#i-folder"/></svg>
+          <span class="name">{{ folder.name }}</span>
+          {% if folder.count %}<span class="count">{{ folder.count }}</span>{% endif %}
         </a>
       {% endfor %}
     </div>

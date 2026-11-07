@@ -1,5 +1,5 @@
-"""What every signed-in page's frame needs: the drawer on a phone, the
-sidebar on a wide screen. Computed only when a template reads it."""
+"""What every signed-in page's frame needs: the drawer's lists and
+folders. Computed only when a template reads it."""
 
 from __future__ import annotations
 
@@ -8,9 +8,7 @@ from functools import cached_property
 from urllib.parse import urlencode
 
 from apps.files import permissions, sharing
-from apps.files.models import File
-
-from .titles import DATED, display_title
+from apps.files.models import File, Folder
 
 
 @dataclass
@@ -20,7 +18,6 @@ class NavItem:
     count: int | str = ""
     meta: str = ""
     current: bool = False
-    kind: str = ""
 
 
 class Shell:
@@ -58,85 +55,22 @@ class Shell:
         return bool(self._notes)
 
     @cached_property
-    def note_tree(self) -> list[NavItem]:
-        """The note folders, as a tree. Top-level folders only, except on a
-        note or folder page, where the folders down to it are open and the
-        folder it's in lists its notes. Counts are notes all the way down."""
-        notes = self._notes
+    def folders(self) -> list[NavItem]:
+        """Top-level folders, with how much is in each (all the way down).
+        Folders are opened one level at a time from here; what's shared
+        with you sits under Shared."""
         counts: dict[str, int] = {}
-        children: dict[str, set[str]] = {}
-        here: dict[str, list[sharing.Entry]] = {}
-        loose = 0
-        for entry in notes:
-            folder, _, _ = entry.path.rpartition("/")
-            if not folder:
-                loose += 1
-            here.setdefault(folder, []).append(entry)
-            parts = folder.split("/") if folder else []
-            for i in range(len(parts)):
-                path = "/".join(parts[: i + 1])
-                counts[path] = counts.get(path, 0) + 1
-                children.setdefault("/".join(parts[:i]), set()).add(parts[i])
-
-        current_id, open_folder = self._current_note()
-        if current_id is not None:
-            current = next((e for e in notes if e.file.id == current_id), None)
-            open_folder = current.path.rpartition("/")[0] if current else ""
-        chain = set()
-        parts = open_folder.split("/") if open_folder else []
-        for i in range(len(parts)):
-            chain.add("/".join(parts[: i + 1]))
-
-        rows: list[NavItem] = []
-        if loose:
-            rows.append(NavItem(name="Top level", url="/notes/", count=loose, meta="0", current=open_folder == "" and self.request.path == "/notes/"))
-
-        def walk(prefix: str, depth: int):
-            def order(name):
-                return (prefix == "" and name == sharing.SHARED_ROOT, name.lower())
-
-            for name in sorted(children.get(prefix, ()), key=order):
-                path = f"{prefix}/{name}" if prefix else name
-                is_open = path in chain
-                rows.append(
-                    NavItem(
-                        name=name,
-                        url=f"/notes/?{urlencode({'path': path})}",
-                        count=counts.get(path, 0),
-                        meta=str(min(depth, 3)),
-                        current=path == open_folder and current_id is None,
-                        kind="folder-open" if is_open else "folder",
-                    )
-                )
-                if is_open:
-                    walk(path, depth + 1)
-            if prefix and prefix == open_folder:
-                inside = here.get(prefix, ())
-                # Daily notes newest first, like the folder page; the rest by name.
-                dated = sorted((e for e in inside if DATED.search(e.path)), key=lambda e: e.path, reverse=True)
-                rest = sorted((e for e in inside if not DATED.search(e.path)), key=lambda e: e.path.lower())
-                for entry in dated + rest:
-                    rows.append(
-                        NavItem(
-                            name=display_title(entry.path, entry.file.name.removesuffix(".md")),
-                            url=f"/n/{entry.file.id}/",
-                            meta=str(min(depth, 3)),
-                            current=entry.file.id == current_id,
-                            kind="note",
-                        )
-                    )
-
-        walk("", 0)
-        return rows
-
-    def _current_note(self):
-        """(note id, "") on a note page, (None, folder) on a folder page."""
-        match = getattr(self.request, "resolver_match", None)
-        if match and match.url_name == "note":
-            return match.kwargs.get("file_id"), ""
-        if self.request.path == "/notes/":
-            return None, self.request.GET.get("path", "").strip().strip("/")
-        return None, ""
+        for entry in [*self._lists, *self._notes]:
+            top, sep, _ = entry.path.partition("/")
+            if sep:
+                counts[top] = counts.get(top, 0) + 1
+        for name in Folder.objects.filter(owner=self.user, parent__isnull=True).values_list("name", flat=True):
+            counts.setdefault(name, 0)  # an empty folder you just made
+        here = self.request.GET.get("path", "").split("/")[0] if self.request.path == "/notes/" else None
+        return [
+            NavItem(name=name, url=f"/notes/?{urlencode({'path': name})}", count=count or "", current=name == here)
+            for name, count in sorted(counts.items(), key=lambda kv: (kv[0] == sharing.SHARED_ROOT, kv[0].lower()))
+        ]
 
 
 def shell(request):
