@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block title %}Lists · vJournal{% endblock %}
+{% block topbar %}
+  <div class="topbar">
+    <a class="round" href="{% url 'home' %}" data-back aria-label="Back"><svg class="i"><use href="#i-back"/></svg></a>
+    <span class="title">Lists and folders</span>
+    <a class="round" href="{% url 'new' %}" aria-label="New list"><svg class="i"><use href="#i-plus"/></svg></a>
+  </div>
+{% endblock %}
+{% block content %}
+  <div class="section" style="margin-top:4px">
+    <span class="label">Yours</span>
+    {% if own %}
+      <div class="card">{% for entry in own %}
+        <a class="row-link" href="{% url 'list' entry.file.id %}">
+          <span class="badge list"><svg class="i sm"><use href="#i-list"/></svg></span>
+          <span class="text"><span class="title">{{ entry.file.name|cut:".list" }}</span>{% if entry.file.folder %}<span class="meta">{{ entry.file.folder.path }}</span>{% endif %}</span>
+          <svg class="i sm end"><use href="#i-chevron"/></svg>
+        </a>
+      {% endfor %}</div>
+    {% else %}
+      <p class="empty">No lists yet. <a href="{% url 'new' %}">Start one</a>: groceries, packing, chores.</p>
+    {% endif %}
+  </div>
+
+  {% if shared %}
+    <div class="section" id="shared">
+      <span class="label">Shared with you</span>
+      <div class="card">{% for entry in shared %}
+        <a class="row-link" href="{% url 'list' entry.file.id %}">
+          <span class="badge list"><svg class="i sm"><use href="#i-list"/></svg></span>
+          <span class="text"><span class="title">{{ entry.file.name|cut:".list" }}</span><span class="meta">{{ entry.file.owner.username }}{% if entry.file.folder %} · {{ entry.file.folder.path }}{% endif %}{% if entry.role == "read" %} · read-only{% endif %}</span></span>
+          <svg class="i sm end"><use href="#i-chevron"/></svg>
+        </a>
+      {% endfor %}</div>
+    </div>
+  {% endif %}
+
+  <div class="section">
+    <span class="label">Folders</span>
+    {% if own_folders %}
+      <div class="card">{% for folder, path in own_folders %}
+        <a class="row-link" href="{% url 'share' 'folder' folder.id %}">
+          <span class="badge folder"><svg class="i sm"><use href="#i-folder"/></svg></span>
+          <span class="text"><span class="title">{{ path }}</span><span class="meta">Share a folder and everything in it is shared</span></span>
+          <span class="end">Share…</span>
+        </a>
+      {% endfor %}</div>
+    {% else %}
+      <p class="empty">Folders group lists, and sharing one shares everything in it. <a href="{% url 'new' %}#folder">Make a folder</a>.</p>
+    {% endif %}
+  </div>
+
+  <p class="muted" style="text-align:center;margin-top:24px"><a href="{% url 'deleted' %}">Recently deleted</a></p>
+{% endblock %}

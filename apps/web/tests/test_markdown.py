@@ -78,8 +78,8 @@ def test_relative_markdown_links_and_images(render):
 
 def test_tags_link_to_tag_search_but_not_headings_or_code(render):
     html = render("# Heading\nSome #idea and #nested/tag, not a#b or #1984.\n\n`#code`\n")
-    assert '<a class="tag" href="/notes/?tag=idea">#idea</a>' in html
-    assert '<a class="tag" href="/notes/?tag=nested%2Ftag">#nested/tag</a>' in html
+    assert '<a class="tag" href="/search/?tag=idea">#idea</a>' in html
+    assert '<a class="tag" href="/search/?tag=nested%2Ftag">#nested/tag</a>' in html
     assert "a#b" in html and "#1984" in html
     assert "<code>#code</code>" in html
     assert '<h1 id="heading">Heading</h1>' in html

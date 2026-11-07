@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}Tags · vJournal{% endblock %}
+{% block topbar %}
+  <div class="topbar">
+    <a class="round" href="{% url 'home' %}" data-back aria-label="Back"><svg class="i"><use href="#i-back"/></svg></a>
+    <span class="title">Tags</span>
+    <a class="round" href="{% url 'search' %}" aria-label="Search"><svg class="i"><use href="#i-search"/></svg></a>
+  </div>
+{% endblock %}
+{% block content %}
+  {% if tags %}
+    <p class="muted" style="padding:0 4px">{{ tags|length }} tag{{ tags|length|pluralize }}, most used first.</p>
+    <div class="tags" style="gap:8px">
+      {% for t in tags %}<a class="chip" href="{% url 'search' %}?tag={{ t.key|urlencode }}">#{{ t.name }} <span style="opacity:.7;font-variant-numeric:tabular-nums">{{ t.count }}</span></a>{% endfor %}
+    </div>
+  {% else %}
+    <p class="empty">No tags yet. Notes with #tags, or tags in their frontmatter, show up here.</p>
+  {% endif %}
+{% endblock %}

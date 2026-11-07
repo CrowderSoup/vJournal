@@ -77,6 +77,7 @@ TEMPLATES = [
             "context_processors": [
                 "django.template.context_processors.request",
                 "apps.accounts.context_processors.sign_in",
+                "apps.web.context_processors.shell",
                 "django.contrib.auth.context_processors.auth",
                 "django.contrib.messages.context_processors.messages",
             ],
@@ -141,7 +142,8 @@ SOCIALACCOUNT_PROVIDERS = {
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 LANGUAGE_CODE = "en-us"
-TIME_ZONE = "UTC"
+# Dates people see (note dates, "today"). One household, one zone.
+TIME_ZONE = env("TIME_ZONE", default="America/Denver")
 USE_I18N = True
 USE_TZ = True
 

@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}New list · vJournal{% endblock %}
+{% block topbar %}
+  <div class="topbar">
+    <a class="round" href="{% url 'home' %}" data-back aria-label="Back"><svg class="i"><use href="#i-back"/></svg></a>
+    <span class="title">New</span>
+    <span class="round ghost" aria-hidden="true"></span>
+  </div>
+{% endblock %}
+{% block content %}
+  <div class="section" style="margin-top:4px">
+    <span class="label">A list</span>
+    <form class="card stack" style="padding:16px" method="post" action="{% url 'create-list' %}">
+      {% csrf_token %}
+      <label class="field"><span>Name</span>
+        <input type="text" name="title" placeholder="Groceries" required maxlength="200" autocomplete="off" autofocus enterkeyhint="go">
+      </label>
+      {% if folders %}
+        <label class="field"><span>Folder</span>
+          <select name="folder">
+            <option value="">No folder</option>
+            {% for folder, path in folders %}<option value="{{ folder.id }}">{{ path }}</option>{% endfor %}
+          </select>
+        </label>
+      {% endif %}
+      <button class="btn" type="submit"><svg class="i"><use href="#i-plus"/></svg>Create list</button>
+    </form>
+  </div>
+
+  <div class="section" id="folder">
+    <span class="label">A folder</span>
+    <form class="card stack" style="padding:16px" method="post" action="{% url 'create-folder' %}">
+      {% csrf_token %}
+      <label class="field"><span>Name</span>
+        <input type="text" name="name" placeholder="Household" required maxlength="255" autocomplete="off">
+      </label>
+      <button class="btn quiet" type="submit"><svg class="i"><use href="#i-folder"/></svg>Create folder</button>
+      <p class="muted" style="margin:0">Share a folder and everything in it is shared, including lists added later.</p>
+    </form>
+  </div>
+{% endblock %}

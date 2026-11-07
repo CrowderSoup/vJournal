@@ -1,23 +1,25 @@
 {% extends "base.html" %}
 {% block title %}Recently deleted · vJournal{% endblock %}
+{% block topbar %}
+  <div class="topbar">
+    <a class="round" href="{% url 'lists' %}" data-back aria-label="Back"><svg class="i"><use href="#i-back"/></svg></a>
+    <span class="title">Recently deleted</span>
+    <span class="round ghost" aria-hidden="true"></span>
+  </div>
+{% endblock %}
 {% block content %}
-  <header><a href="{% url 'home' %}">‹ Lists</a></header>
-  <h1>Recently deleted</h1>
-  <p class="muted">These lists are hidden from you and from anyone they were shared with. Restoring brings them back with their shares and history.</p>
+  <p class="muted" style="padding:0 4px">Deleted lists are hidden from you and from anyone they were shared with. Restoring one brings it back with its shares and history.</p>
   {% if deleted %}
-    <ul class="plain card files">{% for file in deleted %}
-      <li>
-        <form class="restore" method="post" action="{% url 'restore-list' file.id %}">
-          {% csrf_token %}
-          <span class="name">
-            <span>{{ file.name|cut:".list" }}</span>
-            <span class="where">{% if file.folder %}{{ file.folder.path }} · {% endif %}{{ file.deleted_at|date:"N j, Y" }}</span>
-          </span>
-          <button type="submit">Restore</button>
+    <ul class="plain card">{% for file in deleted %}
+      <li class="row-link">
+        <span class="badge"><svg class="i sm"><use href="#i-list"/></svg></span>
+        <span class="text"><span class="title">{{ file.name|cut:".list" }}</span><span class="meta">{% if file.folder %}{{ file.folder.path }} · {% endif %}Deleted {{ file.deleted_at|date:"M j, Y" }}</span></span>
+        <form method="post" action="{% url 'restore-list' file.id %}">{% csrf_token %}
+          <button class="btn quiet" type="submit"><svg class="i sm"><use href="#i-restore"/></svg>Restore</button>
         </form>
       </li>
     {% endfor %}</ul>
   {% else %}
-    <p class="muted">Nothing deleted recently.</p>
+    <p class="empty">Nothing deleted recently.</p>
   {% endif %}
 {% endblock %}

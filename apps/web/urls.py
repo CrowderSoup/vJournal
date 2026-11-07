@@ -1,9 +1,16 @@
 from django.urls import path
 
-from . import api, live, views
+from . import api, live, pwa, views
 
 urlpatterns = [
     path("", views.home, name="home"),
+    path("lists/", views.lists_index, name="lists"),
+    path("new", views.new, name="new"),
+    path("search/", views.search, name="search"),
+    path("today", views.today, name="today"),
+    path("tags/", views.tags, name="tags"),
+    path("manifest.webmanifest", pwa.manifest, name="manifest"),
+    path("sw.js", pwa.service_worker, name="service-worker"),
     path("deleted", views.recently_deleted, name="deleted"),
     path("lists/new", views.create_list, name="create-list"),
     path("folders/new", views.create_folder, name="create-folder"),

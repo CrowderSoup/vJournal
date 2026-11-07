@@ -9,18 +9,23 @@ Everything goes through apps.files.services and sharing, like the MCP tools.
 
 from __future__ import annotations
 
+import datetime
+import re
 import urllib.parse
 import uuid
+from html import unescape
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError
+from django.db.models import Count, Min
 from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import redirect, render
 from django.template.loader import render_to_string
 from django.urls import reverse
-from django.utils.html import escape
+from django.utils import timezone
+from django.utils.html import escape, strip_tags
 from django.utils.safestring import mark_safe
 from django.views.decorators.http import require_POST
 
@@ -32,24 +37,52 @@ from apps.files.paths import display_path
 from apps.files.storage import get_store
 
 from . import markdown
+from .context_processors import Shell
+from .titles import DATED as _DATED
+from .titles import display_title
 
 FETCH_HEADER = "fetch"  # X-Requested-With from static/web/app.js
 
 
 @login_required
 def home(request):
+    shell = Shell(request)
+    if shell.has_notes:
+        shortcuts = [
+            {"label": "Folders", "icon": "folder", "url": reverse("notes")},
+            {"label": "Lists", "icon": "list", "url": reverse("lists")},
+            {"label": "Today's note", "icon": "calendar", "url": reverse("today")},
+            {"label": "Tags", "icon": "hash", "url": reverse("tags")},
+            {"label": "Recently changed", "icon": "clock", "url": reverse("search")},
+        ]
+    else:
+        shortcuts = [
+            {"label": "Lists", "icon": "list", "url": reverse("lists")},
+            {"label": "New list", "icon": "plus", "url": reverse("new")},
+            {"label": "Shared with you", "icon": "people", "url": reverse("lists") + "#shared"},
+            {"label": "Recently deleted", "icon": "restore", "url": reverse("deleted")},
+        ]
+    return render(request, "web/home.html", {"shell": shell, "shortcuts": shortcuts, "quick_lists": shell.lists[: 2 if shell.has_notes else 3]})
+
+
+@login_required
+def lists_index(request):
     entries = sharing.visible_files(request.user)
     folders = sharing.addable_folders(request.user)
     return render(
         request,
-        "web/home.html",
+        "web/lists.html",
         {
             "own": [e for e in entries if e.role == permissions.OWNER],
             "shared": [e for e in entries if e.role != permissions.OWNER],
-            "folders": folders,
             "own_folders": [(f, path) for f, path in folders if f.owner_id == request.user.pk],
         },
     )
+
+
+@login_required
+def new(request):
+    return render(request, "web/new.html", {"folders": sharing.addable_folders(request.user)})
 
 
 @login_required
@@ -60,10 +93,10 @@ def create_list(request):
         state = services.create_list(request.user, request.POST.get("title", ""), folder=folder)
     except (listfmt.ListFormatError, ValidationError, PermissionDenied) as exc:
         messages.error(request, _message(exc))
-        return redirect("home")
+        return redirect("new")
     except IntegrityError:
         messages.error(request, "There's already a list with that name there.")
-        return redirect("home")
+        return redirect("new")
     return redirect("list", file_id=state.file.id)
 
 
@@ -75,9 +108,13 @@ def create_folder(request):
         sharing.create_folder(request.user, request.POST.get("name", "").strip(), parent=parent)
     except (ValidationError, PermissionDenied) as exc:
         messages.error(request, _message(exc))
+        return redirect("new")
     except IntegrityError:
         messages.error(request, "There's already a folder with that name there.")
-    return redirect("home")
+        return redirect("new")
+    else:
+        messages.success(request, "Folder created. Share it from Lists and folders.")
+    return redirect("lists")
 
 
 @login_required
@@ -126,7 +163,7 @@ def delete_list(request, file_id):
         messages.error(request, _message(exc))
         return redirect("list", file_id=file_id)
     messages.success(request, "List deleted.")
-    return redirect("home")
+    return redirect("lists")
 
 
 @login_required
@@ -183,39 +220,133 @@ def share_page(request, kind, target_id):
     )
 
 
-# --- notes (read-only) ----------------------------------------------------------
+# --- search, notes (read-only) ---------------------------------------------------
+
+
+@login_required
+def search(request):
+    """One search over lists and notes: words, a #tag, a folder. Typing in
+    the box fetches just the results (static/web/app.js), so they update as
+    you type; without JavaScript it's a plain form."""
+    query = request.GET.get("q", "").strip()
+    tag = request.GET.get("tag", "").strip().lstrip("#")
+    folder = request.GET.get("path", "").strip().strip("/")
+    context = {"query": query, "tag": tag, "folder": folder, **_search_results(request.user, query, tag, folder)}
+    if request.headers.get("X-Requested-With") == FETCH_HEADER:
+        html = render_to_string("web/_search_results.html", context, request=request)
+        return JsonResponse({"html": html, "count": context["count"]})
+    return render(request, "web/search.html", context)
+
+
+def _search_results(user, query: str, tag: str, folder: str) -> dict:
+    lists = []
+    if query and not tag and not folder:
+        words = query.casefold().split()
+        for entry in sharing.visible_files(user):
+            name = entry.file.name.removesuffix(".list")
+            if all(w in name.casefold() for w in words):
+                lists.append(entry)
+    hits = note_search.search(user, query, tags=[tag] if tag else (), path=folder or None, limit=40)
+    notes = [
+        {
+            "id": hit.entry.file.id,
+            "title": display_title(hit.entry.path, hit.title),
+            "where": _where(hit.entry.path),
+            "snippet": _snippet_html(hit.snippet),
+            "tags": hit.tags[:3],
+        }
+        for hit in hits
+    ]
+    recent = not (query or tag or folder)
+    return {"lists": lists, "notes": notes, "recent": recent, "count": len(lists) + len(notes)}
+
+
+@login_required
+def today(request):
+    """Today's daily note, wherever the vault keeps it (Daily/2026/11/06.md,
+    Daily/2026-11-06.md, ...). Otherwise the daily folder, or all notes."""
+    now = timezone.localdate()
+    endings = (f"{now:%Y}/{now:%m}/{now:%d}.md", f"{now:%Y-%m-%d}.md")
+    entries = sharing.visible_files(request.user, kinds=(File.Kind.NOTE,))
+    own = [e for e in entries if e.role == permissions.OWNER]
+    for entry in own:
+        if entry.path.endswith(endings):
+            return redirect("note", file_id=entry.file.id)
+    messages.info(request, f"There's no note for {now:%A, %b} {now.day} yet.")
+    daily = next((e.path.split("/")[0] for e in own if e.path.split("/")[0].lower() in ("daily", "journal")), None)
+    return redirect(reverse("notes") + (f"?path={daily}" if daily else ""))
+
+
+@login_required
+def tags(request):
+    ids = [e.file.id for e in sharing.visible_files(request.user, kinds=(File.Kind.NOTE,))]
+    rows = (
+        Tag.objects.filter(file_id__in=ids)
+        .values("key")
+        .annotate(count=Count("file", distinct=True), name=Min("name"))
+        .order_by("-count", "key")
+    )
+    return render(request, "web/tags.html", {"tags": list(rows)})
 
 
 @login_required
 def notes_home(request):
-    """Browse notes by folder, or search them (words, a tag, a folder)."""
-    query = request.GET.get("q", "").strip()
-    tag = request.GET.get("tag", "").strip().lstrip("#")
+    """Browse notes by folder. Searching lives at /search/; old links with
+    ?q= or ?tag= go there."""
+    if request.GET.get("q") or request.GET.get("tag"):
+        return redirect(reverse("search") + "?" + request.GET.urlencode())
     folder = request.GET.get("path", "").strip().strip("/")
-    context = {"query": query, "tag": tag, "folder": folder, "crumbs": _crumbs(folder)}
-    if query or tag:
-        hits = note_search.search(request.user, query, tags=[tag] if tag else (), path=folder or None, limit=50)
-        context["hits"] = [(hit, _snippet_html(hit.snippet)) for hit in hits]
-        return render(request, "web/notes.html", context)
-
     entries = sharing.visible_files(request.user, kinds=(File.Kind.NOTE,))
     prefix = f"{folder}/" if folder else ""
-    subfolders, here = set(), []
+    counts: dict[str, int] = {}
+    here = []
     for entry in entries:
         if not entry.path.startswith(prefix):
             continue
         rest = entry.path[len(prefix) :]
         if "/" in rest:
-            subfolders.add(rest.split("/", 1)[0])
+            name = rest.split("/", 1)[0]
+            counts[name] = counts.get(name, 0) + 1
         else:
             here.append(entry)
-    if folder and not subfolders and not here:
+    if folder and not counts and not here:
         raise Http404
-    context["subfolders"] = [(name, f"{prefix}{name}") for name in sorted(subfolders, key=str.lower)]
-    context["here"] = sorted(here, key=lambda e: e.path.lower())
-    context["recent"] = note_search.search(request.user, limit=8) if not folder else []
-    context["empty"] = not entries
-    return render(request, "web/notes.html", context)
+    titles = dict(NoteMeta.objects.filter(file_id__in=[e.file.id for e in here]).values_list("file_id", "frontmatter"))
+    # Dated notes (a daily folder) newest first, then the rest by title.
+    dated = sorted((e for e in here if _DATED.search(e.path)), key=lambda e: e.path, reverse=True)
+    undated = [e for e in here if not _DATED.search(e.path)]
+    notes = [
+        {
+            "id": e.file.id,
+            "title": display_title(e.path, note_title(e.file, titles.get(e.file.id) or {})),
+            "updated_at": e.file.updated_at,
+            "read_only": e.role == "read",
+        }
+        for e in dated
+    ] + sorted(
+        (
+            {
+                "id": e.file.id,
+                "title": note_title(e.file, titles.get(e.file.id) or {}),
+                "updated_at": e.file.updated_at,
+                "read_only": e.role == "read",
+            }
+            for e in undated
+        ),
+        key=lambda n: n["title"].lower(),
+    )
+    return render(
+        request,
+        "web/notes.html",
+        {
+            "folder": folder,
+            "name": folder.rsplit("/", 1)[-1] if folder else "Notes",
+            "crumbs": _crumbs(folder),
+            "subfolders": [(name, f"{prefix}{name}", count) for name, count in sorted(counts.items(), key=lambda kv: kv[0].lower())],
+            "notes": notes,
+            "empty": not entries,
+        },
+    )
 
 
 @login_required
@@ -229,17 +360,33 @@ def note_detail(request, file_id):
     meta = NoteMeta.objects.filter(file=file).first()
     frontmatter = meta.frontmatter if meta else {}
     body = text[notefmt.split_frontmatter(text)[1] :]
+    html = markdown.render(body, markdown.Linker.for_entries(vault.entries.values(), entry))
+    title = display_title(entry.path, note_title(file, frontmatter))
+    html = _without_title_heading(html, title)
     folder = entry.path.rpartition("/")[0]
+    backlinks = reading.backlinks_in(vault, entry)
+    for source in backlinks["backlinks"]:
+        source["title"] = display_title(source["path"], source["title"])
+    links_out = []
+    seen = set()
+    for link in file.links_out.all():
+        if link.target_id and link.target_id not in seen and link.target_id != file.id:
+            target = vault.entries.get(link.target_id)
+            if target is not None and target.file.kind == File.Kind.NOTE:
+                seen.add(link.target_id)
+                links_out.append({"id": target.file.id, "title": display_title(target.path, target.file.name.removesuffix(".md"))})
     return render(
         request,
         "web/note.html",
         {
             "entry": entry,
-            "title": note_title(file, frontmatter),
-            "html": markdown.render(body, markdown.Linker.for_entries(vault.entries.values(), entry)),
-            "properties": [(k, _property(v)) for k, v in frontmatter.items() if k not in ("title", "tags", "tag")],
+            "title": title,
+            "html": html,
+            "outline": _outline(html),
+            "properties": [(k, _property(v)) for k, v in frontmatter.items() if k not in ("title", "tags", "tag", "aliases")],
             "tags": list(Tag.objects.filter(file=file).values_list("name", flat=True)),
-            "backlinks": reading.backlinks_in(vault, entry),
+            "backlinks": backlinks,
+            "links_out": links_out,
             "folder": folder,
             "crumbs": _crumbs(folder),
         },
@@ -264,6 +411,41 @@ def attachment(request, file_id):
     response["X-Content-Type-Options"] = "nosniff"
     response["Cache-Control"] = "private, max-age=3600"
     return response
+
+
+_HEADING = re.compile(r'<h([1-4]) id="([^"]+)">(.*?)</h\1>', re.S)
+
+
+_LEADING_H1 = re.compile(r'^\s*<h1 id="[^"]*">(.*?)</h1>\n?', re.S)
+
+
+def _without_title_heading(html: str, title: str):
+    """Most notes open with "# Their title". The page already shows the
+    title, so drop that heading rather than show it twice."""
+    m = _LEADING_H1.match(html)
+    if m and unescape(strip_tags(m.group(1))).strip().casefold() == title.strip().casefold():
+        return html[m.end() :]
+    return html
+
+
+def _where(path: str) -> str:
+    folder = path.rpartition("/")[0]
+    return folder.replace("/", " / ") if folder else "Top level"
+
+
+def _outline(html: str) -> list[dict]:
+    """The note's headings, for "On this page"."""
+    items = []
+    for level, anchor, inner in _HEADING.findall(html):
+        text = strip_tags(inner).strip()
+        if text:
+            items.append({"level": int(level), "id": anchor, "text": unescape(text)})
+    if len(items) < 2:
+        return []
+    top = min(i["level"] for i in items)
+    for i in items:
+        i["depth"] = min(i["level"] - top, 2)
+    return items
 
 
 def _crumbs(folder: str) -> list[tuple[str, str]]:
@@ -305,7 +487,20 @@ def _list_context(request, state) -> dict:
         "groups": _grouped(state.doc),
         "sections": state.doc.sections(),
         "checked_count": sum(1 for i in state.doc.items if i.checked),
+        "shared_with": _shared_with(request.user, state.file),
     }
+
+
+def _shared_with(user, file) -> str:
+    """Who else has this list, for the line under its title (owner only)."""
+    if file.owner_id != user.pk:
+        return ""
+    names = {s.user.username for s in sharing.shares_of(user, file)}
+    folder = file.folder
+    while folder is not None:
+        names |= {s.user.username for s in sharing.shares_of(user, folder)}
+        folder = folder.parent
+    return ", ".join(sorted(names))
 
 
 def _fragment(request, state) -> dict:

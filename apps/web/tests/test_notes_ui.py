@@ -52,14 +52,18 @@ def test_notes_need_sign_in(client, vault):
     assert client.get(f"/a/{file('pic.png').id}").status_code == 302
 
 
-def test_home_links_to_notes(me):
-    assert 'href="/notes/"' in me.get("/").content.decode()
+def test_home_offers_notes_only_to_people_with_notes(me, aaron):
+    page = me.get("/").content.decode()
+    assert 'href="/notes/"' not in page and "Today's note" not in page
+    note(aaron, "Home.md", "hi")
+    page = me.get("/").content.decode()
+    assert 'href="/notes/"' in page and 'href="/today"' in page
 
 
 def test_browse_folders(me, vault):
     page = me.get("/notes/").content.decode()
-    assert "Home" in page and "?path=Projects" in page
-    assert "Recently changed" in page
+    assert "Home base" in page and "?path=Projects" in page
+    assert "Recently changed" in me.get("/search/").content.decode()
     page = me.get("/notes/?path=Projects").content.decode()
     assert "Plan" in page and "?path=Projects/Deep" in page
     assert "pic.png" not in page  # attachments aren't listed
@@ -67,12 +71,14 @@ def test_browse_folders(me, vault):
 
 
 def test_search_and_tags(me, vault):
-    page = me.get("/notes/?tag=project").content.decode()
+    page = me.get("/search/?tag=project").content.decode()
     assert f"/n/{file('Plan.md').id}/" in page
     assert f"/n/{file('Home.md').id}/" not in page
-    page = me.get("/notes/?q=plan&path=Projects").content.decode()
+    page = me.get("/search/?q=plan&path=Projects").content.decode()
     assert f"/n/{file('Plan.md').id}/" in page
-    assert "Nothing matches" in me.get("/notes/?q=zzzz").content.decode()
+    assert "Nothing matches" in me.get("/search/?q=zzzz").content.decode()
+    # Old links still work.
+    assert me.get("/notes/?tag=project")["Location"] == "/search/?tag=project"
 
 
 def test_snippets_are_escaped_except_marks(me, aaron):
@@ -86,7 +92,7 @@ def test_a_note_renders_with_links_tags_properties_and_backlinks(me, vault):
     assert "<h1>Home base</h1>" in page
     assert f'href="/n/{file("Plan.md").id}/"' in page
     assert f'<img src="/a/{file("pic.png").id}"' in page
-    assert 'href="/notes/?tag=start"' in page
+    assert 'href="/search/?tag=start"' in page
     assert "<dt>status</dt><dd>draft</dd>" in page
     assert "Linked from" in page and "Back [[Home]]." in page
 
@@ -95,14 +101,14 @@ def test_other_peoples_notes_and_attachments_are_404(client, avery, vault):
     client.force_login(avery)
     assert client.get(f"/n/{file('Home.md').id}/").status_code == 404
     assert client.get(f"/a/{file('pic.png').id}").status_code == 404
-    assert "Home" not in client.get("/notes/").content.decode()
+    assert f"/n/{file('Home.md').id}/" not in client.get("/notes/").content.decode()
 
 
 def test_a_shared_folder_shows_its_notes(client, avery, vault):
     sharing.share(vault, Folder.objects.get(owner=vault, name="Projects", parent=None), "avery", "read")
     client.force_login(avery)
     page = client.get(f"/n/{file('Plan.md').id}/").content.decode()
-    assert "Shared/aaron/Projects/Plan.md" in page and "read-only" in page
+    assert "?path=Shared/aaron/Projects" in page and "Read-only" in page
     # Home isn't shared: its link is plain text, and it isn't a backlink.
     assert f"/n/{file('Home.md').id}/" not in page
     assert "No other notes link here" in page

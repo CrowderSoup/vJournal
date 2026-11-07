@@ -1,22 +1,28 @@
 {% extends "base.html" %}
+{% load static %}
 {% block title %}Connect {{ application.name|default:"an app" }} · vJournal{% endblock %}
-{% block content %}
-  {% if not error %}
-    <form id="authorizationForm" method="post">
-      {% csrf_token %}
-      {% for field in form %}{% if field.is_hidden %}{{ field }}{% endif %}{% endfor %}
-      <h1>Connect {{ application.name|default:"this app" }} to vJournal?</h1>
-      <p>It will act as <strong>{{ user.get_full_name|default:user.username }}</strong> and be able to:</p>
-      <ul>{% for scope in scopes_descriptions %}<li>{{ scope }}</li>{% endfor %}</ul>
-      <p class="muted">That includes lists other people share with you. You can disconnect it at any time.</p>
-      {{ form.errors }}{{ form.non_field_errors }}
-      <p>
-        <button type="submit" name="allow" value="Authorize">Connect</button>
-        <button type="submit" class="quiet">Cancel</button>
-      </p>
-    </form>
-  {% else %}
-    <h1>Can't connect</h1>
-    <p class="error">{{ error.error }}: {{ error.description }}</p>
-  {% endif %}
+{% block frame %}
+  <main class="solo">
+    <div class="solo-card">
+      <h1 class="wordmark" style="font-size:2rem"><img src="{% static 'web/icons/logo.svg' %}" alt="">vJournal</h1>
+      <div class="card">
+        {% if not error %}
+          <form id="authorizationForm" method="post" style="display:grid;gap:14px">
+            {% csrf_token %}
+            {% for field in form %}{% if field.is_hidden %}{{ field }}{% endif %}{% endfor %}
+            <h2 style="margin:0;font-size:1.3rem;font-weight:800">Connect {{ application.name|default:"this app" }} to vJournal?</h2>
+            <p style="margin:0">It will act as <strong>{{ user.get_full_name|default:user.username }}</strong> and be able to:</p>
+            <ul style="margin:0;padding-left:20px">{% for scope in scopes_descriptions %}<li>{{ scope }}</li>{% endfor %}</ul>
+            <p class="muted" style="margin:0">That includes lists other people share with you. You can disconnect it at any time.</p>
+            {{ form.errors }}{{ form.non_field_errors }}
+            <button class="btn" type="submit" name="allow" value="Authorize">Connect</button>
+            <button class="btn quiet" type="submit">Cancel</button>
+          </form>
+        {% else %}
+          <h2 style="margin:0;font-size:1.3rem;font-weight:800">Can't connect</h2>
+          <p class="error" style="margin:0">{{ error.error }}: {{ error.description }}</p>
+        {% endif %}
+      </div>
+    </div>
+  </main>
 {% endblock %}
