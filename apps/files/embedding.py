@@ -105,7 +105,7 @@ def embed_documents(texts: list[str]) -> list[list[float]]:
     if not texts:
         return []
     try:
-        return [list(v) for v in _model().passage_embed(texts)]
+        return [list(v) for v in _model().passage_embed(texts, batch_size=settings.EMBEDDING_BATCH_SIZE)]
     except Unavailable:
         raise
     except Exception as e:
@@ -119,6 +119,11 @@ def embed_query(text: str) -> list[float]:
         raise
     except Exception as e:
         raise Unavailable(f"embedding failed: {e}") from e
+
+
+def load() -> None:
+    """Load the model now, raising Unavailable if it can't be."""
+    _model()
 
 
 _loaded: tuple[str, object] | None = None

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from typing import NamedTuple
 
 from django.conf import settings
 from django.db import connections, transaction
@@ -62,16 +63,37 @@ def _missing(model: str) -> Q:
     return Q(embedding__isnull=True) | ~Q(model=model)
 
 
-def embed_pending(file_ids=None) -> int:
+class Embedded(NamedTuple):
+    chunks: int  # chunks embedded
+    failed: list  # (file_id, error) for notes that couldn't be
+
+
+def embed_pending(file_ids=None, *, progress=None) -> Embedded:
     """Embed the chunks that have no embedding from the current model, of
-    these notes or of every note. Returns how many it embedded."""
+    these notes or of every note. A note that fails is logged and skipped,
+    so one bad note doesn't stop the rest. Raises embedding.Unavailable if
+    the model itself can't load. `progress(notes_done, notes_total)` is
+    called after each note."""
     model = embedding.model_name()
     if not model:
-        return 0
+        return Embedded(0, [])
     pending = NoteChunk.objects.filter(_missing(model), file__deleted_at__isnull=True)
     if file_ids is not None:
         pending = pending.filter(file_id__in=file_ids)
-    return sum(_embed_file(file_id, model) for file_id in set(pending.values_list("file_id", flat=True)))
+    todo = sorted(set(pending.values_list("file_id", flat=True)), key=str)
+    if not todo:
+        return Embedded(0, [])
+    embedding.load()
+    done, failed = 0, []
+    for i, file_id in enumerate(todo, 1):
+        try:
+            done += _embed_file(file_id, model)
+        except Exception as e:
+            log.exception("couldn't embed note %s", file_id)
+            failed.append((file_id, e))
+        if progress:
+            progress(i, len(todo))
+    return Embedded(done, failed)
 
 
 def _embed_file(file_id, model: str) -> int:

@@ -4,7 +4,7 @@ import re
 import threading
 
 import pytest
-from django.core.management import call_command
+from django.core.management import CommandError, call_command
 from django.db import connection
 
 from apps.files import embedding, notefmt, notes, semantic, sharing
@@ -24,6 +24,7 @@ class FakeModel:
 
     def __init__(self):
         self.embedded: list[str] = []
+        self.batch_sizes: list[int] = []
 
     def _vector(self, text):
         v = [0.0] * EMBEDDING_DIMENSIONS
@@ -33,7 +34,8 @@ class FakeModel:
         norm = math.sqrt(sum(x * x for x in v)) or 1
         return [x / norm for x in v]
 
-    def passage_embed(self, texts):
+    def passage_embed(self, texts, batch_size=256):
+        self.batch_sizes.append(batch_size)
         self.embedded += texts
         return [self._vector(t) for t in texts]
 
@@ -146,9 +148,9 @@ def test_writing_a_note_chunks_it_and_embedding_fills_them_in(aaron, model):
     chunks = list(NoteChunk.objects.filter(file=log).order_by("ordinal"))
     assert [(c.ordinal, c.revision, c.embedding) for c in chunks] == [(0, 1, None), (1, 1, None)]
 
-    assert semantic.embed_pending() == 2
+    assert semantic.embed_pending().chunks == 2
     assert NoteChunk.objects.filter(file=log, model="fake", embedding__isnull=False).count() == 2
-    assert semantic.embed_pending() == 0
+    assert semantic.embed_pending().chunks == 0
 
 
 @postgres_only
@@ -159,7 +161,7 @@ def test_unchanged_sections_keep_their_embeddings(aaron, model):
 
     notes.write_file(log.id, b"# Log\n## Mon\nGym.\n## Tue\nRan.\n## Wed\nSwam.\n", author=aaron, ops=[])
     assert NoteChunk.objects.filter(file=log, embedding__isnull=True).count() == 1
-    assert semantic.embed_pending() == 1
+    assert semantic.embed_pending().chunks == 1
     assert model.embedded == ["Log › Wed\n\n## Wed\nSwam."]
 
 
@@ -197,6 +199,59 @@ def test_embed_notes_command(vault, capsys):
     assert "embedded 0 chunks" in capsys.readouterr().out
     call_command("embed_notes", "--all")
     assert "embedded 3 chunks" in capsys.readouterr().out
+
+
+@postgres_only
+def test_embedding_uses_small_batches(aaron, model, settings):
+    # fastembed's default batch of 256 long chunks took about 2 GB and got
+    # the process killed in production.
+    note(aaron, "Log.md", "Gym.\n")
+    semantic.embed_pending()
+    assert model.batch_sizes == [settings.EMBEDDING_BATCH_SIZE] == [8]
+
+
+@postgres_only
+def test_a_note_that_fails_is_skipped_and_the_rest_are_embedded(aaron, model, monkeypatch):
+    good = note(aaron, "Good.md", "Gym.\n")
+    bad = note(aaron, "Bad.md", "Swam.\n")
+    passage_embed = model.passage_embed
+
+    def flaky(texts, batch_size=256):
+        if any("Swam" in t for t in texts):
+            raise RuntimeError("out of cheese")
+        return passage_embed(texts, batch_size)
+
+    monkeypatch.setattr(model, "passage_embed", flaky)
+    seen = []
+    result = semantic.embed_pending(progress=lambda done, total: seen.append((done, total)))
+    assert result.chunks == 1
+    assert [(file_id, str(e)) for file_id, e in result.failed] == [(bad.id, "embedding failed: out of cheese")]
+    assert seen == [(1, 2), (2, 2)]
+    assert NoteChunk.objects.get(file=good).model == "fake"
+    assert NoteChunk.objects.get(file=bad).embedding is None
+
+
+@postgres_only
+def test_embed_notes_reports_failures_and_exits_non_zero(aaron, model, monkeypatch, capsys):
+    note(aaron, "Bad.md", "Swam.\n")
+    monkeypatch.setattr(model, "passage_embed", lambda texts, batch_size=256: 1 / 0)
+    with pytest.raises(CommandError, match="1 notes couldn't be embedded"):
+        call_command("embed_notes")
+    captured = capsys.readouterr()
+    assert "1/1 notes" in captured.out
+    assert "couldn't embed note" in captured.err
+
+
+@postgres_only
+def test_a_model_that_wont_load_stops_embed_notes(aaron, model, monkeypatch):
+    note(aaron, "Log.md", "Gym.\n")
+
+    def broken(name):
+        raise embedding.Unavailable("no model here")
+
+    monkeypatch.setattr(embedding, "_load", broken)
+    with pytest.raises(CommandError, match="no model here"):
+        call_command("embed_notes")
 
 
 def test_embed_notes_does_nothing_when_off(db, capsys):

@@ -28,7 +28,18 @@ class Command(BaseCommand):
         if all:
             NoteChunk.objects.update(embedding=None, model="")
         try:
-            done = semantic.embed_pending()
+            result = semantic.embed_pending(progress=self._progress)
         except embedding.Unavailable as e:
             raise CommandError(str(e)) from e
-        self.stdout.write(f"embedded {done} chunks of {NoteChunk.objects.count()} with {embedding.model_name()}")
+        self.stdout.write(
+            f"embedded {result.chunks} chunks of {NoteChunk.objects.count()} with {embedding.model_name()}"
+        )
+        if result.failed:
+            for file_id, error in result.failed:
+                self.stderr.write(f"  couldn't embed note {file_id}: {error}")
+            raise CommandError(f"{len(result.failed)} notes couldn't be embedded (the rest were)")
+
+    def _progress(self, done, total):
+        if done % 50 == 0 or done == total:
+            self.stdout.write(f"  {done}/{total} notes")
+            self.stdout.flush()

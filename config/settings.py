@@ -172,6 +172,9 @@ STORAGES = {
 EMBEDDING_MODEL = env("EMBEDDING_MODEL", default="")
 EMBEDDING_CACHE_DIR = env("EMBEDDING_CACHE_DIR", default="")
 EMBEDDING_THREADS = env.int("EMBEDDING_THREADS", default=1)
+# Chunks per model call. Memory grows fast with it: 120 long chunks peaked at
+# about 2 GB with fastembed's default (256), 590 MB at 16, 370 MB at 8.
+EMBEDDING_BATCH_SIZE = env.int("EMBEDDING_BATCH_SIZE", default=8)
 # Cosine distance past which a passage isn't a match. For bge-small-en-v1.5,
 # related text measured 0.25 to 0.39, and nonsense queries no closer than 0.42.
 EMBEDDING_MAX_DISTANCE = env.float("EMBEDDING_MAX_DISTANCE", default=0.40)
