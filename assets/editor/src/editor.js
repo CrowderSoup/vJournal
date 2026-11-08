@@ -16,7 +16,10 @@ const theme = EditorView.theme({
     fontFamily: "var(--font-read)",
     lineHeight: "1.68",
     height: "auto",
-    overflow: "visible",
+    // overflow: visible makes WebKit report a width of 0, so a long
+    // line (a banner URL) is laid out as if it were hundreds of rows
+    // and the rest of the note is left blank.
+    overflow: "auto",
   },
   ".cm-content": {
     caretColor: "var(--teal)",
@@ -84,6 +87,12 @@ export function mount(textarea) {
   textarea.classList.add("editor-source");
   textarea.setAttribute("aria-hidden", "true");
   textarea.tabIndex = -1;
+  // The first measure can run before the card has a width, or before
+  // the reading font has loaded. A long line (a banner URL) is then
+  // counted as hundreds of rows, and everything under it stays blank.
+  const remeasure = () => { if (!view.destroyed) view.requestMeasure(); };
+  requestAnimationFrame(remeasure);
+  document.fonts?.ready.then(remeasure);
 
   const flush = () => {
     const next = view.state.doc.toString();
@@ -98,6 +107,19 @@ export function mount(textarea) {
       const end = view.state.doc.length;
       view.focus();
       view.dispatch({ selection: { anchor: end }, scrollIntoView: true });
+    },
+    // Put the cursor at the end without focusing or scrolling, so a
+    // phone doesn't open the keyboard on the properties at the top.
+    placeEnd() {
+      const end = view.state.doc.length;
+      if (view.state.selection.main.head === end && view.state.selection.main.empty) return;
+      const y = window.scrollY;
+      view.dispatch({ selection: { anchor: end } });
+      // Moving the caret can scroll the page to the end of the note.
+      // Put it back. The phone should still be looking at the top.
+      const pin = () => { if (window.scrollY !== y) window.scrollTo(window.scrollX, y); };
+      pin();
+      requestAnimationFrame(pin);
     },
     setValue(next) {
       const current = view.state.doc.toString();

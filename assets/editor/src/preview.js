@@ -4,7 +4,8 @@
 // step aside when it leaves, the way Obsidian's editor does.
 
 import { syntaxTree } from "@codemirror/language";
-import { Decoration, ViewPlugin, WidgetType } from "@codemirror/view";
+import { StateField } from "@codemirror/state";
+import { Decoration, EditorView, WidgetType } from "@codemirror/view";
 
 const HEADING = /^(?:ATX|Setext)Heading([1-6])$/;
 const INLINE = {
@@ -196,6 +197,7 @@ class Builder {
     this.items = [];
     this.callouts = [];
     this.quotes = [];
+    this.blocks = new Set();
   }
 
   mark(from, to, cls) {
@@ -204,6 +206,23 @@ class Builder {
 
   replace(from, to, spec = {}) {
     if (from < to) this.items.push(Decoration.replace(spec).range(from, to));
+  }
+
+  // A block widget has to cover whole lines, including the line break,
+  // or the editor leaves a blank hole where the text was.
+  block(from, to, spec = {}) {
+    if (from >= this.doc.length) return;
+    const start = this.doc.lineAt(from).from;
+    if (this.blocks.has(start)) return;
+    const endLine = this.doc.lineAt(Math.min(Math.max(to, from + 1) - 1, this.doc.length));
+    let end = endLine.to;
+    if (end < this.doc.length && this.doc.sliceString(end, end + 1) === "\n") end += 1;
+    for (let pos = start; pos < end;) {
+      const line = this.doc.lineAt(pos);
+      this.blocks.add(line.from);
+      pos = line.to + 1;
+    }
+    this.replace(start, end, { ...spec, block: true });
   }
 
   line(at, cls) {
@@ -225,32 +244,35 @@ function decorate(node, b) {
   const heading = HEADING.exec(name);
 
   if (name === "Frontmatter") {
-    if (!active(state, node.from, node.to)) b.replace(node.from, node.to, { widget: new PropsWidget(), block: true });
+    if (!active(state, node.from, node.to)) b.block(node.from, node.to, { widget: new PropsWidget() });
     else forLines(doc, node.from, node.to, (line) => b.line(line.from, "cm-frontmatter"));
     return false;
   }
 
   if (name === "FencedCode" || name === "CodeBlock") {
     const on = active(state, node.from, node.to);
-    const marks = [];
+    const fenceAt = new Set();
     let textFrom = node.to;
     let textTo = node.from;
     for (let child = node.node.firstChild; child; child = child.nextSibling) {
-      if (child.name === "CodeMark" || child.name === "CodeInfo") marks.push(child);
+      if (child.name === "CodeMark" || child.name === "CodeInfo") fenceAt.add(doc.lineAt(child.from).from);
       if (child.name === "CodeText") {
         textFrom = Math.min(textFrom, child.from);
         textTo = Math.max(textTo, child.to);
       }
     }
-    if (!on && name === "FencedCode" && textTo > textFrom) {
-      const open = marks[0];
-      if (open) b.replace(open.from, textFrom);
-      const close = marks[marks.length - 1];
-      if (close && close.from >= textTo) b.replace(textTo, close.to);
+    const folded = !on && name === "FencedCode";
+    if (folded) {
+      for (const at of fenceAt) b.block(at, at + 1);
     } else {
-      for (const mark of marks) b.mark(mark.from, mark.to, "cm-formatting");
+      for (let child = node.node.firstChild; child; child = child.nextSibling) {
+        if (child.name === "CodeMark" || child.name === "CodeInfo") b.mark(child.from, child.to, "cm-formatting");
+      }
     }
-    forLines(doc, on || name === "CodeBlock" ? node.from : textFrom, on || name === "CodeBlock" ? node.to : textTo, (line) => {
+    const showFrom = folded && textTo > textFrom ? textFrom : node.from;
+    const showTo = folded && textTo > textFrom ? textTo : node.to;
+    forLines(doc, showFrom, showTo, (line) => {
+      if (folded && fenceAt.has(line.from)) return;
       b.line(line.from, "cm-code-line");
     });
     return false;
@@ -259,7 +281,7 @@ function decorate(node, b) {
   if (name === "Table") {
     if (!active(state, node.from, node.to)) {
       const { rows, aligns } = readTable(node.node, doc);
-      if (rows.length) b.replace(node.from, node.to, { widget: new TableWidget(rows, aligns), block: true });
+      if (rows.length) b.block(node.from, node.to, { widget: new TableWidget(rows, aligns) });
       return false;
     }
     forLines(doc, node.from, node.to, (line) => b.line(line.from, "cm-table-src"));
@@ -268,7 +290,7 @@ function decorate(node, b) {
 
   if (name === "HorizontalRule") {
     const line = doc.lineAt(node.from);
-    if (!active(state, line.from, line.to)) b.replace(line.from, line.to, { widget: new RuleWidget(), block: true });
+    if (!active(state, line.from, line.to)) b.block(line.from, line.to, { widget: new RuleWidget() });
     else b.mark(node.from, node.to, "cm-formatting");
     return false;
   }
@@ -365,8 +387,7 @@ function decorate(node, b) {
     const on = parent ? active(state, parent.from, parent.to) : true;
     const setext = parent && parent.name.startsWith("Setext");
     if (!on && setext) {
-      const from = b.text(node.from - 1, node.from) === "\n" ? node.from - 1 : node.from;
-      b.replace(from, node.to);
+      b.block(node.from, node.to);
     } else if (!on && node.from === parent.from) {
       let to = node.to;
       if (b.text(to, to + 1) === " ") to += 1;
@@ -476,12 +497,21 @@ export function buildDecorations(state) {
   return b.items.length ? b.finish() : Decoration.none;
 }
 
+// A state field, not a view plugin. Plugin decorations are applied too
+// late to change the line layout, and CodeMirror refuses block widgets
+// from them. A rule, a table, or collapsed properties would throw and
+// leave the rest of the note blank.
+export const previewField = StateField.define({
+  create(state) { return buildDecorations(state); },
+  update(decos, tr) {
+    // Transaction.selection is set only when this transaction moves
+    // the cursor. (selectionSet lives on view updates, not here.)
+    return tr.docChanged || tr.selection ? buildDecorations(tr.state) : decos;
+  },
+  provide: (field) => EditorView.decorations.from(field),
+});
+
 export function livePreview() {
-  return ViewPlugin.fromClass(class {
-    constructor(view) { this.decorations = buildDecorations(view.state); }
-    update(update) {
-      if (update.docChanged || update.selectionSet) this.decorations = buildDecorations(update.state);
-    }
-  }, { decorations: (plugin) => plugin.decorations });
+  return previewField;
 }
 
