@@ -39,7 +39,9 @@
     const sheet = event.target;
     if (!sheet.matches?.("details.sheet") || !sheet.open) return;
     document.querySelectorAll("details.sheet[open]").forEach((other) => { if (other !== sheet) other.open = false; });
-    const field = sheet.querySelector(".sheet-panel input[type=text]");
+    // Only a field that asked for it. The note sheet's path box must not take
+    // the cursor: typing there, then Enter, moves the note.
+    const field = sheet.querySelector(".sheet-panel [data-autofocus]");
     if (field && !matchMedia("(pointer: coarse)").matches) field.focus();
   }, true);
 
@@ -63,11 +65,27 @@
   // Typing on a phone: the floating bar would sit on the keyboard, so hide it.
   const typingField = (el) => el && el.matches?.("input[type=text], input[type=search], textarea");
   document.addEventListener("focusin", (event) => { if (typingField(event.target)) root.classList.add("kb"); });
-  document.addEventListener("focusout", (event) => { if (typingField(event.target)) root.classList.remove("kb"); });
+  document.addEventListener("focusout", (event) => {
+    // focusout fires before the next focusin. Moving from one field to
+    // another must not flash the bar back in between.
+    if (typingField(event.target) && !typingField(event.relatedTarget)) root.classList.remove("kb");
+  });
 
   if ("serviceWorker" in navigator && location.protocol === "https:") {
     navigator.serviceWorker.register("/sw.js").catch(() => {});
   }
+})();
+
+// --- the New page: land in the form the link asked for -------------------------
+// The page leads with a note. "New list" and "Make a folder" point at #list
+// and #folder. A phone doesn't get the keyboard until the field is tapped.
+(() => {
+  const ids = ["note", "list", "folder"];
+  if (!ids.every((id) => document.getElementById(id))) return;
+  const hash = location.hash.slice(1);
+  const which = ids.includes(hash) ? hash : "note";
+  if (matchMedia("(pointer: coarse)").matches) return;
+  document.getElementById(which)?.querySelector("input[type=text]")?.focus();
 })();
 
 // --- search as you type ---------------------------------------------------------
@@ -116,15 +134,40 @@
     items.innerHTML = data.html;
     items.dataset.revision = data.revision;
     if (title && data.title) { title.textContent = data.title; document.title = `${data.title} · vJournal`; }
-    if (addForm && data.sections) syncSections(addForm.querySelector("select[name=section]"), data.sections);
+    if (addForm && data.sections) syncSections(data.sections);
   }
 
-  function syncSections(select, sections) {
-    if (!select) return;
+  // The add bar only has a section picker once a list has sections. Creating
+  // the first one (from an item's Move) has to grow that picker in place.
+  function syncSections(sections) {
+    if (!addForm) return;
+    let select = addForm.querySelector("select[name=section]");
+    if (!sections.length) { select?.remove(); return; }
+    if (!select) {
+      select = document.createElement("select");
+      select.name = "section";
+      select.setAttribute("aria-label", "Section");
+      addForm.querySelector("button[type=submit]")?.before(select);
+    }
     const current = select.value;
     select.replaceChildren(new Option("No section", ""), ...sections.map((s) => new Option(s, s)));
     select.value = sections.includes(current) ? current : "";
   }
+
+  // Don't let a background refresh wipe an open item editor, or land an
+  // older response on top of a newer one.
+  let held = false;
+  const bump = (delta) => {
+    const next = Math.max(0, (Number(items.dataset.pending) || 0) + delta);
+    if (next) items.dataset.pending = String(next);
+    else delete items.dataset.pending;
+  };
+  const shouldHold = () => {
+    if (items.dataset.pending) return true;
+    if (items.querySelector("details.sheet[open]")) return true;
+    const active = document.activeElement;
+    return Boolean(active && items.contains(active) && active.matches("input, textarea, select"));
+  };
 
   function flash(message) {
     let box = document.querySelector(".messages");
@@ -143,6 +186,7 @@
     if (!form.matches("form[data-op]")) return;
     event.preventDefault();
     if (form.classList.contains("busy")) return;
+    bump(1);
 
     // Tick it straight away; the server's answer replaces this a moment later.
     const toggled = form.matches("form.toggle") && form.closest(".item");
@@ -175,15 +219,33 @@
       form.submit(); // offline or the fetch failed: fall back to a normal post
     } finally {
       form.classList.remove("busy");
+      bump(-1);
+      if (held) setTimeout(release, 0);
     }
   });
 
   // For live updates: fetch the current items when someone else edits.
   window.vjournalRefresh = async () => {
+    if (shouldHold()) { held = true; return 0; }
+    held = false;
     const resp = await fetch(items.dataset.itemsUrl, { headers: { "X-Requested-With": "fetch" }, credentials: "same-origin" });
-    if (resp.ok) apply(await resp.json());
+    if (!resp.ok) return resp.status;
+    const data = await resp.json();
+    if (Number(data.revision) < Number(items.dataset.revision) || shouldHold()) {
+      if (shouldHold()) held = true;
+      return resp.status;
+    }
+    apply(data);
     return resp.status;
   };
+
+  function release() {
+    if (held && !shouldHold()) window.vjournalRefresh();
+  }
+  document.addEventListener("toggle", (event) => {
+    if (event.target.matches?.("details.sheet") && !event.target.open) release();
+  }, true);
+  items.addEventListener("focusout", () => setTimeout(release, 0));
 })();
 
 // --- live updates: when someone else changes the list, fetch the new items ---------
@@ -259,8 +321,15 @@
   const draftNote = document.querySelector("[data-draft-note]");
   const key = `vjournal:draft:${form.dataset.editor}`;
   const revision = form.dataset.revision;
-  const original = text.value;
+  const serverText = text.value;
+  const conflict = form.hasAttribute("data-conflict");
+  const baseInput = form.querySelector("[name=base_revision]");
+  const draftText = draftNote?.querySelector("[data-draft-text]");
   let submitting = false;
+  const norm = (value) => (value || "").replace(/\r\n/g, "\n");
+  // On a conflict, what's saved is their version. Everywhere else it's the
+  // text the editor opened with.
+  const savedText = () => conflict ? (document.querySelector("[data-theirs]")?.textContent ?? serverText) : serverText;
 
   const store = {
     get() { try { return JSON.parse(localStorage.getItem(key) || "null"); } catch (_) { return null; } },
@@ -268,33 +337,55 @@
     clear() { try { localStorage.removeItem(key); } catch (_) { /* nothing to clear */ } },
   };
 
-  // A draft from this same revision that differs: bring it back. One from an
-  // older revision is stale (the note changed since), so drop it.
+  const remember = () => {
+    if (norm(text.value) === norm(savedText())) { store.clear(); return; }
+    store.set({ revision: baseInput?.value || revision, text: text.value });
+  };
+
+  // A killed tab must not lose what was typed. A draft from an older
+  // revision is brought back too, and saving it asks you to compare first
+  // instead of quietly replacing the note.
   const draft = store.get();
-  if (draft && draft.revision === revision && draft.text !== text.value && !form.hasAttribute("data-conflict")) {
+  if (conflict) {
+    remember();
+  } else if (draft && norm(draft.text) !== norm(serverText)) {
     text.value = draft.text;
-    draftNote.hidden = false;
-  } else if (draft && draft.revision !== revision) {
+    if (String(draft.revision) !== String(revision) && baseInput) {
+      baseInput.value = draft.revision;
+      if (draftText) draftText.textContent = "Brought back what you hadn't saved. This note changed since then, so saving will ask you to compare first.";
+    }
+    if (draftNote) draftNote.hidden = false;
+  } else if (draft) {
     store.clear();
   }
   document.querySelector("[data-discard-draft]")?.addEventListener("click", () => {
-    text.value = original;
+    text.value = serverText;
+    if (baseInput) baseInput.value = revision;
     store.clear();
     draftNote.hidden = true;
     text.focus();
   });
-
-  let timer;
-  text.addEventListener("input", () => {
-    clearTimeout(timer);
-    timer = setTimeout(() => {
-      if (text.value === original) store.clear(); else store.set({ revision, text: text.value });
-    }, 400);
+  document.querySelector("[data-keep-theirs]")?.addEventListener("click", () => {
+    text.value = savedText();
+    store.clear();
   });
 
-  form.addEventListener("submit", () => { submitting = true; store.clear(); });
+  let timer;
+  const flush = () => { clearTimeout(timer); remember(); };
+  text.addEventListener("input", () => {
+    clearTimeout(timer);
+    timer = setTimeout(remember, 400);
+  });
+  // A phone can kill a hidden tab before the pause above has run.
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flush(); });
+  window.addEventListener("pagehide", flush);
+
+  // Keep the draft until the note page comes back. A conflict, or a tab
+  // killed while saving, still has the text.
+  form.addEventListener("submit", () => { submitting = true; flush(); });
   window.addEventListener("beforeunload", (event) => {
-    if (!submitting && text.value !== original) { event.preventDefault(); event.returnValue = ""; }
+    flush();
+    if (!submitting && norm(text.value) !== norm(savedText())) { event.preventDefault(); event.returnValue = ""; }
   });
   document.addEventListener("keydown", (event) => {
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
@@ -315,10 +406,13 @@
   if (useTheirs) {
     useTheirs.hidden = false;
     useTheirs.addEventListener("click", () => {
+      const theirs = document.querySelector("[data-theirs]").textContent;
       text.focus();
       text.select();
-      document.execCommand?.("insertText", false, document.querySelector("[data-theirs]").textContent) ||
-        (text.value = document.querySelector("[data-theirs]").textContent);
+      document.execCommand?.("insertText", false, theirs) || (text.value = theirs);
+      clearTimeout(timer);
+      store.clear();
+      if (draftNote) draftNote.hidden = true;
     });
   }
 
@@ -336,6 +430,7 @@
     body.append("csrfmiddlewaretoken", form.querySelector("[name=csrfmiddlewaretoken]").value);
     try {
       const resp = await fetch(previewTab.dataset.previewUrl, { method: "POST", body, headers: { "X-Requested-With": "fetch" }, credentials: "same-origin" });
+      if (!resp.ok) throw new Error("preview failed");
       const data = await resp.json();
       preview.querySelector(".note").innerHTML = data.html;
     } catch (_) {

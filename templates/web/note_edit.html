@@ -1,10 +1,10 @@
 {% extends "base.html" %}
-{% block title %}Editing {{ entry.file.name|cut:".md" }} · vJournal{% endblock %}
+{% block title %}Editing {{ title }} · vJournal{% endblock %}
 {% block body_class %}editing{% endblock %}
 {% block topbar %}
   <div class="topbar sticky">
     <a class="round" href="{% url 'note' entry.file.id %}" aria-label="Cancel" data-cancel><svg class="i"><use href="#i-close"/></svg></a>
-    <span class="title"><span class="muted" style="font-weight:600">Editing</span> {{ entry.file.name|cut:".md" }}</span>
+    <span class="title"><span class="muted" style="font-weight:600">Editing</span> {{ title }}</span>
     <button class="btn" type="submit" form="editor" data-save>Save</button>
   </div>
 {% endblock %}
@@ -22,7 +22,7 @@
       </details>
       <div class="row" style="flex-wrap:wrap">
         <button class="btn quiet" type="button" data-use-theirs hidden>Start over from theirs</button>
-        <a class="btn quiet" href="{% url 'note' entry.file.id %}">Keep theirs, drop mine</a>
+        <a class="btn quiet" href="{% url 'note' entry.file.id %}" data-keep-theirs>Keep theirs, drop mine</a>
       </div>
     </div>
   {% endif %}
@@ -38,5 +38,5 @@
     <textarea class="editor" name="text" aria-label="Note text" spellcheck="true" autocapitalize="sentences" data-text>{{ text }}</textarea>
   </form>
   <article class="paper preview" data-preview hidden aria-live="polite"><div class="note"></div></article>
-  <p class="muted editor-help" data-draft-note hidden>Brought back what you hadn't saved. <button type="button" class="linkish" data-discard-draft>Discard it</button></p>
+  <p class="muted editor-help" data-draft-note hidden><span data-draft-text>Brought back what you hadn't saved.</span> <button type="button" class="linkish" data-discard-draft>Discard it</button></p>
 {% endblock %}

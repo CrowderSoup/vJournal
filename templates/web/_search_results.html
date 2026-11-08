@@ -1,10 +1,11 @@
+{% load names %}
 {% if lists %}
   <div class="section" style="margin-top:6px">
     <span class="label">Lists</span>
     <div class="card">{% for entry in lists %}
       <a class="row-link" href="{% url 'list' entry.file.id %}">
         <span class="badge list"><svg class="i sm"><use href="#i-list"/></svg></span>
-        <span class="text"><span class="title">{{ entry.file.name|cut:".list" }}</span><span class="meta">{% if entry.role != "owner" %}{{ entry.file.owner.username }}'s list{% else %}List{% endif %}{% if entry.file.folder %} · {{ entry.file.folder.path }}{% endif %}</span></span>
+        <span class="text"><span class="title">{{ entry.file.name|stripsuffix:".list" }}</span><span class="meta">{% if entry.role != "owner" %}{{ entry.file.owner.username }}'s list{% else %}List{% endif %}{% if entry.file.folder %} · {{ entry.file.folder.path }}{% endif %}</span></span>
       </a>
     {% endfor %}</div>
   </div>

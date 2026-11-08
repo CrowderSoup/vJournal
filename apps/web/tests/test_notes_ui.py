@@ -87,6 +87,15 @@ def test_snippets_are_escaped_except_marks(me, aaron):
     assert _snippet_html("a <mark>b</mark> <script>x</script>") == "a <mark>b</mark> &lt;script&gt;x&lt;/script&gt;"
 
 
+def test_outgoing_links_use_the_notes_own_title(me, aaron):
+    note(aaron, "Index.md", "See [[Garden plan]].\n")
+    note(aaron, "Garden plan.md", "---\ntitle: The garden\n---\n# The garden\n")
+    notes.resolve_links(aaron)
+    page = me.get(f"/n/{file('Index.md').id}/").content.decode()
+    rail = page.split("Links to", 1)[1]
+    assert "The garden" in rail and "Garden plan" not in rail
+
+
 def test_a_note_renders_with_links_tags_properties_and_backlinks(me, vault):
     page = me.get(f"/n/{file('Home.md').id}/").content.decode()
     assert "<h1>Home base</h1>" in page

@@ -83,6 +83,32 @@ def test_create_folder(me, aaron):
     assert "already a folder" in resp.content.decode()
 
 
+def test_a_failed_create_keeps_the_folder_you_picked(me, aaron):
+    home = sharing.create_folder(aaron, "Household")
+    services.create_list(aaron, "Groceries", folder=home)
+    resp = me.post("/lists/new", {"title": "Groceries", "folder": str(home.id)})
+    assert resp["Location"] == f"/new?folder={home.id}"
+
+
+def test_a_folder_made_inside_another_lands_there(me, aaron):
+    home = sharing.create_folder(aaron, "Household")
+    page = me.get(f"/new?folder={home.id}").content.decode()
+    assert 'name="parent"' in page and f'<option value="{home.id}" selected>Household</option>' in page
+    resp = me.post("/folders/new", {"name": "Pantry", "parent": str(home.id)})
+    pantry = Folder.objects.get(name="Pantry")
+    assert pantry.parent == home and pantry.owner == aaron
+    assert resp["Location"] == "/notes/?path=Household%2FPantry"
+
+
+def test_a_name_with_dots_keeps_them(me, aaron):
+    from django.template import Context, Template
+
+    services.create_list(aaron, "Q3.list")
+    assert "Q3.list" in me.get("/lists/").content.decode()
+    rendered = Template("{% load names %}{{ name|stripsuffix:'.list' }}").render(Context({"name": "Q3.list.list"}))
+    assert rendered == "Q3.list"
+
+
 # --- the list page --------------------------------------------------------------
 
 
@@ -238,6 +264,8 @@ def test_share_page_explains_unknown_people(me, groceries):
 
 def test_folder_share_page(me, aaron, avery):
     home = sharing.create_folder(aaron, "Household")
+    page = me.get(f"/share/folder/{home.id}/").content.decode()
+    assert 'href="/notes/?path=Household"' in page  # back to the folder, not home
     me.post(f"/share/folder/{home.id}/", {"username": "avery", "role": "edit"})
     assert sharing.shares_of(aaron, home)[0].user == avery
 

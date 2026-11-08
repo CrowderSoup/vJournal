@@ -180,7 +180,12 @@ html.kb .bottombar { display: none; }
   border-radius: var(--radius); border: 1px solid var(--line); background: var(--card); box-shadow: var(--shadow-sm);
   color: var(--ink-subtle); text-decoration: none; cursor: text;
 }
-.searchbox input[type=search] { flex: 1; min-width: 0; min-height: 0; height: auto; padding: 0; border: 0; border-radius: 0; outline: 0; background: transparent; box-shadow: none; font-size: 1.06rem; color: var(--ink); }
+/* The box is the field. The input is only the text, so it must not grow its
+   own border, focus ring, or the browser's search-field chrome. */
+.searchbox input[type=search] { appearance: none; flex: 1; min-width: 0; min-height: 0; height: auto; margin: 0; padding: 0; border: 0; border-radius: 0; outline: 0; background: transparent; box-shadow: none; font-size: 1.06rem; color: var(--ink); }
+.searchbox input[type=search]::-webkit-search-decoration,
+.searchbox input[type=search]::-webkit-search-results-button,
+.searchbox input[type=search]::-webkit-search-results-decoration { display: none; }
 .searchbox input[type=search]::-webkit-search-cancel-button { cursor: pointer; }
 .searchbox input::placeholder { color: var(--ink-subtle); }
 .searchbox:focus-within { border-color: var(--teal); box-shadow: 0 0 0 3px var(--mark); }
@@ -216,6 +221,12 @@ input[type=text], input[type=search], select, textarea {
   background: var(--card); color: var(--ink); font-size: 1rem;
 }
 input[type=text]:focus, input[type=search]:focus, select:focus { outline: 0; border-color: var(--teal); box-shadow: 0 0 0 3px var(--mark); }
+/* These sit inside a frame that already shows focus. A second ring here is the
+   box-within-a-box on the search field and the add bar. */
+.searchbox input[type=search]:focus,
+.searchbox input[type=search]:focus-visible,
+.add-bar input[name=text]:focus,
+.add-bar input[name=text]:focus-visible { appearance: none; border: 0; outline: 0; box-shadow: none; background: transparent; }
 form.stack { display: grid; gap: 12px; }
 form.row, .row { display: flex; gap: 10px; align-items: center; }
 form.row > input, form.row > select { flex: 1; min-width: 0; width: auto; }
@@ -317,7 +328,7 @@ body.scene { background: linear-gradient(180deg, var(--sky-top) 0%, var(--paper)
 }
 .add-bar form { display: flex; align-items: center; gap: 8px; min-height: 56px; padding: 6px 6px 6px 16px; border-radius: var(--radius); background: var(--card); border: 1px solid var(--line); box-shadow: var(--shadow-md); }
 .add-bar form:focus-within { border-color: var(--teal); }
-.add-bar input[name=text] { flex: 1; min-width: 0; min-height: 44px; border: 0; padding: 0; background: transparent; box-shadow: none !important; font-size: 1.06rem; }
+.add-bar input[name=text] { appearance: none; flex: 1; min-width: 0; min-height: 44px; margin: 0; border: 0; padding: 0; outline: 0; background: transparent; box-shadow: none; font-size: 1.06rem; }
 .add-bar select { width: auto; max-width: 8.5rem; min-height: 44px; border-radius: 12px; background: var(--paper-2); font-size: 0.9rem; }
 .add-bar button { flex: none; width: 44px; height: 44px; padding: 0; border-radius: 12px; border: 0; display: grid; place-items: center; background: var(--teal); color: var(--on-teal); cursor: pointer; }
 .has-add-bar .main { padding-bottom: calc(var(--bar-h) + var(--bar-gap) + 110px); }
