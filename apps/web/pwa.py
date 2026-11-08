@@ -1,4 +1,6 @@
-"""Installable on a phone: a web app manifest and a small service worker.
+"""Installable on a phone: a web app manifest, a small service worker, and
+the Digital Asset Links that let the Android app (android/) open the site
+full screen.
 
 The service worker caches only static files (they're content-hashed, so a
 cached copy is never stale) and, when the network is gone, answers a page
@@ -6,6 +8,7 @@ load with a short offline page instead of the browser's error. Lists and
 notes always come from the server: nothing personal is cached.
 """
 
+from django.conf import settings
 from django.http import HttpResponse, JsonResponse
 from django.templatetags.static import static
 from django.views.decorators.cache import cache_control
@@ -33,9 +36,17 @@ def manifest(request):
                 {"src": static("web/icons/icon.svg"), "sizes": "any", "type": "image/svg+xml"},
             ],
             "shortcuts": [
+                {"name": "Today's note", "url": "/today"},
                 {"name": "Search", "url": "/search/"},
                 {"name": "New list", "url": "/new"},
             ],
+            # Shows vJournal in Android's share sheet (the installed web app
+            # and the Android app both read this).
+            "share_target": {
+                "action": "/add",
+                "method": "GET",
+                "params": {"title": "title", "text": "text", "url": "url"},
+            },
         },
         content_type="application/manifest+json",
     )
@@ -84,3 +95,26 @@ def service_worker(request):
     response["Cache-Control"] = "no-cache"
     response["Service-Worker-Allowed"] = "/"
     return response
+
+
+@cache_control(max_age=3600)
+def assetlinks(request):
+    """Says the Android app signed with ANDROID_CERT_SHA256 speaks for this
+    site, so it opens as a Trusted Web Activity without a URL bar. Empty
+    until the app is set up: Chrome then shows the bar, nothing breaks."""
+    fingerprints = [f.strip().upper() for f in settings.ANDROID_CERT_SHA256 if f.strip()]
+    if not fingerprints:
+        return JsonResponse([], safe=False)
+    return JsonResponse(
+        [
+            {
+                "relation": ["delegate_permission/common.handle_all_urls"],
+                "target": {
+                    "namespace": "android_app",
+                    "package_name": settings.ANDROID_PACKAGE,
+                    "sha256_cert_fingerprints": fingerprints,
+                },
+            }
+        ],
+        safe=False,
+    )

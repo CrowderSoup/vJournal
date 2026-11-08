@@ -24,6 +24,7 @@ from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import redirect, render
 from django.template.loader import render_to_string
 from django.urls import reverse
+from django.utils import timezone
 from django.utils.html import escape, strip_tags
 from django.utils.safestring import mark_safe
 from django.views.decorators.http import require_POST
@@ -292,6 +293,70 @@ def today(request):
         messages.error(request, _message(exc))
         return redirect("notes")
     return redirect("note", file_id=file.id)
+
+
+@login_required
+def receive(request):
+    """Add to vJournal: what another app shared (Android's share sheet, via
+    the manifest's share_target) goes into today's note, a list, or a new
+    note. The share arrives as a GET; saving is a normal form post."""
+    if request.method == "POST":
+        return _receive_save(request)
+    title = request.GET.get("title", "")
+    text = _shared_text(title, request.GET.get("text", ""), request.GET.get("url", ""))
+    return _receive_page(request, text, _shared_name(title, text))
+
+
+def _receive_page(request, text: str, name: str, *, status=200):
+    lists = [e for e in sharing.visible_files(request.user) if e.role != permissions.READ]
+    return render(request, "web/receive.html", {"text": text, "name": name, "lists": lists}, status=status)
+
+
+def _receive_save(request):
+    text = request.POST.get("text", "").strip()
+    where = request.POST.get("where", "")
+    if not text:
+        messages.error(request, "There's nothing to add.")
+        return redirect("receive")
+    try:
+        if where == "today":
+            file, _ = daily.daily_note(request.user)
+            editing.append_to_note(request.user, file.id, text)
+            messages.success(request, "Added to today's note.")
+            return redirect("note", file_id=file.id)
+        if where == "note":
+            state = editing.create_note(request.user, request.POST.get("name", "").strip() or _shared_name("", text), text)
+            return redirect("note", file_id=state.file.id)
+        if where.startswith("list:"):
+            file_id = uuid.UUID(where.removeprefix("list:"))
+            lines = [line.strip().removeprefix("- ").strip() for line in text.splitlines()]
+            services.edit_list(request.user, file_id, [{"op": "add", "text": line, "section": None} for line in lines if line])
+            messages.success(request, "Added to the list.")
+            return redirect("list", file_id=file_id)
+    except (ValueError, File.DoesNotExist):
+        raise Http404 from None
+    except (ValidationError, PermissionDenied, listfmt.ListFormatError) as exc:
+        messages.error(request, _message(exc))
+        return _receive_page(request, text, request.POST.get("name", ""), status=400)
+    raise Http404
+
+
+def _shared_text(title: str, text: str, url: str) -> str:
+    """One block from a share's parts. Apps fill them unevenly: most put the
+    link in text, some repeat the title there, a few send only the url."""
+    parts = []
+    for part in (title.strip(), text.strip(), url.strip()):
+        if part and not any(part in seen for seen in parts):
+            parts.append(part)
+    return "\n".join(parts)
+
+
+def _shared_name(title: str, text: str) -> str:
+    """A name for a new note: the share's title, else its first line."""
+    first = title.strip() or next((line.strip() for line in text.splitlines() if line.strip()), "")
+    name = re.sub(r"[\\/:*?\"<>|#^\[\]]+", " ", first)
+    name = re.sub(r"\s+", " ", name).strip()[:80].strip()
+    return name or f"Shared {timezone.localdate():%Y-%m-%d}"
 
 
 @login_required

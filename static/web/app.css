@@ -244,6 +244,7 @@ ul.plain { list-style: none; padding: 0; margin: 0; }
 .card > li + li, .card > .row-link + .row-link { border-top: 1px solid var(--line-soft); }
 .row-link { display: flex; align-items: center; gap: 14px; min-height: 60px; padding: 10px 14px; color: var(--ink); text-decoration: none; }
 .row-link:hover { background: var(--paper-2); }
+button.row-link { width: 100%; border: 0; background: none; text-align: left; cursor: pointer; }
 .row-link .badge { flex: none; width: 38px; height: 38px; border-radius: 11px; display: grid; place-items: center; background: var(--line-soft); color: var(--ink-soft); }
 .row-link .badge.list { background: var(--teal-soft); color: var(--teal); }
 .row-link .badge.folder { background: var(--copper-soft); color: var(--copper); }

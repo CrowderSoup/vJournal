@@ -48,6 +48,8 @@ env:
     PUBLIC_URL: https://vjournal.crowdersoup.com
     ALLOWED_HOSTS: vjournal.crowdersoup.com
     CSRF_TRUSTED_ORIGINS: https://vjournal.crowdersoup.com
+    # The Android app's signing key (android/README.md), for assetlinks.json.
+    ANDROID_CERT_SHA256: B7:54:0B:6F:ED:16:61:2F:7A:5B:FB:39:D6:43:58:BB:6F:D0:65:0F:4D:74:BA:3A:A7:1B:3B:52:26:E3:B1:3C
     REQUIRE_SECRET_KEY: "true"
     WEB_WORKERS: "2"
     POCKET_ID_URL: https://id.crowdersoup.com
