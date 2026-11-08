@@ -25,8 +25,16 @@ from .models import EMBEDDING_DIMENSIONS
 # About 375 tokens of English, inside the model's 512. A longer section is
 # cut at a blank line, else at a line break or space.
 MAX_CHUNK_CHARS = 1500
+# A section shorter than this joins its neighbours (up to MAX_CHUNK_CHARS),
+# and a chunk with fewer words than MIN_CHUNK_WORDS, even then, is left out:
+# it's searched by its words only. A near-empty chunk ("Date: 2026-10-01",
+# one to-do) lands close to every query, nonsense included, and measured
+# closer to "asdfgh qwerty" (0.37) than real matches were to theirs.
+MIN_CHUNK_CHARS = 300
+MIN_CHUNK_WORDS = 5
 # Guards against a pasted log or dump, as notes.MAX_INDEXED_CHARS does.
 MAX_CHUNKS = 300
+_WORD = re.compile(r"[^\W\d_]{2,}")
 _HEADING_LINE = re.compile(r"^[ \t]*#{1,6}[ \t].*$", re.MULTILINE)
 
 
@@ -48,8 +56,10 @@ class Chunk:
 
 
 def chunks(text: str, body_start: int, title: str) -> list[Chunk]:
-    """The note's body cut at its headings, each section at most
-    MAX_CHUNK_CHARS. A section with nothing under its heading is skipped."""
+    """The note's body cut at its headings, each chunk at most
+    MAX_CHUNK_CHARS. Short sections are merged with the ones after them
+    (or, at the end, before them); a section with nothing under its
+    heading is skipped."""
     sections = []  # (start, end, heading path)
     path: list[tuple[int, str]] = []
     pos = body_start
@@ -59,16 +69,41 @@ def chunks(text: str, body_start: int, title: str) -> list[Chunk]:
         pos = heading.start
     sections.append((pos, len(text), [t for _, t in path]))
 
-    found = []
+    pieces = []  # [start, end, heading path]
     for a, b, headings in sections:
+        for start, end in _pieces(text, a, b):
+            if not _HEADING_LINE.sub("", text[start:end]).strip():
+                continue
+            last = pieces[-1] if pieces else None
+            if last and last[1] - last[0] < MIN_CHUNK_CHARS and end - last[0] <= MAX_CHUNK_CHARS:
+                last[1], last[2] = end, _common(last[2], headings)
+            else:
+                pieces.append([start, end, headings])
+    if len(pieces) > 1:
+        before, last = pieces[-2], pieces[-1]
+        if last[1] - last[0] < MIN_CHUNK_CHARS and last[1] - before[0] <= MAX_CHUNK_CHARS:
+            pieces[-2:] = [[before[0], last[1], _common(before[2], last[2])]]
+
+    found = []
+    for start, end, headings in pieces:
+        if len(_WORD.findall(_HEADING_LINE.sub("", text[start:end]))) < MIN_CHUNK_WORDS:
+            continue
         # A note's # heading is often its title again.
         context = " › ".join([title, *(h for h in headings if h.casefold() != title.casefold())])
-        for start, end in _pieces(text, a, b):
-            if _HEADING_LINE.sub("", text[start:end]).strip():
-                found.append(Chunk(start, end, f"{context}\n\n{text[start:end]}"))
-                if len(found) == MAX_CHUNKS:
-                    return found
+        found.append(Chunk(start, end, f"{context}\n\n{text[start:end]}"))
+        if len(found) == MAX_CHUNKS:
+            break
     return found
+
+
+def _common(a: list[str], b: list[str]) -> list[str]:
+    """The heading path two merged sections share."""
+    shared = []
+    for x, y in zip(a, b):
+        if x != y:
+            break
+        shared.append(x)
+    return shared
 
 
 def _pieces(text: str, a: int, b: int):

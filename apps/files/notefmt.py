@@ -37,7 +37,8 @@ from dataclasses import dataclass, field
 # when what apps.files.notes.index_note stores changes. The next import (or
 # manage.py reindex_notes) then re-indexes every note, without writing
 # revisions. 2: the full-text search vector. 3: chunks for semantic search.
-PARSER_VERSION = 3
+# 4: short sections merged into their neighbours' chunks.
+PARSER_VERSION = 4
 
 _BOM = "﻿"
 _DELIMITER = re.compile(r"---[ \t]*")

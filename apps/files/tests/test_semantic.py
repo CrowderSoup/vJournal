@@ -43,10 +43,18 @@ class FakeModel:
         return [self._vector(text)]
 
 
+@pytest.fixture(autouse=True)
+def tiny_chunks(monkeypatch):
+    # Most tests here use notes of a few words. The minimums that keep real
+    # vaults' near-empty sections out have tests of their own below.
+    monkeypatch.setattr(embedding, "MIN_CHUNK_CHARS", 0)
+    monkeypatch.setattr(embedding, "MIN_CHUNK_WORDS", 1)
+
+
 @pytest.fixture
 def model(settings, monkeypatch):
     settings.EMBEDDING_MODEL = "fake"
-    settings.EMBEDDING_MAX_DISTANCE = 0.95
+    settings.EMBEDDING_MIN_MARGIN = 0.05
     fake = FakeModel()
     monkeypatch.setattr(embedding, "_load", lambda name: fake)
     monkeypatch.setattr(embedding, "_loaded", None)
@@ -126,6 +134,38 @@ def test_long_sections_are_cut_at_blank_lines_and_capped(monkeypatch):
 
     monkeypatch.setattr(embedding, "MAX_CHUNKS", 2)
     assert len(embedding.chunks(text, 0, "T")) == 2
+
+
+def test_short_sections_merge_with_their_neighbours(monkeypatch):
+    monkeypatch.setattr(embedding, "MIN_CHUNK_CHARS", 300)
+    monkeypatch.setattr(embedding, "MIN_CHUNK_WORDS", 5)
+    about = "A self-hosted IndieWeb feed reader with a Star Trek theme, read over Microsub. " * 4
+    run = "Easy three miles by the river, then strides and a long cooldown walk home. " * 4
+    text = (
+        "# PADD\nDate: 2026-10-01\n"  # too short alone: joins what follows
+        f"## What it is\n{about}\n"
+        "## Briefing\n### Schedule\nFlash mob at eight.\n"  # likewise
+        f"### Run\n{run}\n"
+        "### From last time\n7 files waiting to be filed.\n"  # short and last: joins what's before
+    )
+    found = embedding.chunks(text, 0, "PADD")
+    # Merged sections keep the headings they share.
+    assert [c.text.split("\n")[0] for c in found] == ["PADD", "PADD › Briefing"]
+    assert text[found[0].start : found[0].end].startswith("# PADD\nDate: 2026-10-01\n## What it is")
+    # "## Briefing" has nothing of its own, so it starts at Schedule; the context still has it.
+    assert text[found[1].start : found[1].end].startswith("### Schedule\nFlash mob")
+    assert text[found[1].start : found[1].end].endswith("7 files waiting to be filed.")
+    assert all(c.end - c.start <= embedding.MAX_CHUNK_CHARS for c in found)
+
+
+def test_chunks_with_almost_no_words_are_left_out(monkeypatch):
+    monkeypatch.setattr(embedding, "MIN_CHUNK_CHARS", 300)
+    monkeypatch.setattr(embedding, "MIN_CHUNK_WORDS", 5)
+    assert embedding.chunks("# Thursday the 6th\n\n## Todo\n\n- [ ] Figure out whitebard\n- [ ] ", 0, "06") == []
+    assert embedding.chunks("Date: 2026-10-01", 0, "PADD") == []
+    # Short but real: five words, numbers and checkboxes aside.
+    workout = "## Todo\n- [ ] Pushups: 10\n- [ ] Sit-ups: 10, 10\n- [ ] Plank: 30s\n- [ ] Sally ups: 1:30"
+    assert len(embedding.chunks(workout, 0, "27")) == 1
 
 
 def test_one_huge_paragraph_is_cut_at_spaces():
@@ -300,11 +340,14 @@ def test_quotes_and_exclusions_mean_words_only(vault):
 
 
 @postgres_only
-def test_far_passages_dont_count(vault, settings):
-    settings.EMBEDDING_MAX_DISTANCE = 0.5
-    assert search(vault, "tired") == []  # one shared word in a long passage is too far
-    settings.EMBEDDING_MAX_DISTANCE = 0.95
+def test_a_match_must_stand_out_from_the_median(vault, settings):
+    # "tired" shares a word with one of three notes; the others are at
+    # distance 1, so the median is 1.
+    settings.EMBEDDING_MIN_MARGIN = 0.5
+    assert search(vault, "tired") == []  # one word in a longer passage isn't 0.5 closer
+    settings.EMBEDDING_MIN_MARGIN = 0.05
     assert paths(search(vault, "tired")) == ["Work/Reflections.md"]
+    # Equally far from everything: nothing stands out, so nothing counts.
     assert search(vault, "kayak") == []
 
 

@@ -20,7 +20,7 @@ from typing import NamedTuple
 
 from django.conf import settings
 from django.db import connections, transaction
-from django.db.models import Q
+from django.db.models import Aggregate, FloatField, Q
 from pgvector.django import CosineDistance
 
 from . import embedding, notefmt, notes
@@ -152,12 +152,24 @@ def _work() -> None:
             connections.close_all()  # this thread's connections only
 
 
+class _Median(Aggregate):
+    template = "percentile_cont(0.5) WITHIN GROUP (ORDER BY %(expressions)s)"
+    output_field = FloatField()
+
+
 def closest(file_ids, query: str, limit: int) -> dict:
     """file_id -> its chunk closest to the query, among these notes (a
-    queryset of ids), closest first. Chunks further than
-    settings.EMBEDDING_MAX_DISTANCE don't count: vector search always finds
-    *something*, and past that it's noise. Empty if the model is off or
-    unavailable."""
+    queryset of ids), closest first. Empty if the model is off or
+    unavailable.
+
+    Vector search always finds *something*, and how close counts as a match
+    depends on the query: nonsense ("asdfgh qwerty") is about as close to
+    everything as a real query is to its best matches. What a real match
+    has is distance from the crowd. So a chunk counts only if it's at least
+    settings.EMBEDDING_MIN_MARGIN closer to the query than the median chunk
+    is. On a 1,300-chunk vault that kept every nonsense query to nothing,
+    where a fixed cutoff let one through to 127 notes.
+    """
     if not embedding.enabled():
         return {}
     try:
@@ -165,10 +177,17 @@ def closest(file_ids, query: str, limit: int) -> dict:
     except embedding.Unavailable:
         log.warning("semantic search unavailable; keyword only", exc_info=True)
         return {}
+    embedded = NoteChunk.objects.filter(model=embedding.model_name(), embedding__isnull=False)
+    # Over every embedded chunk, not only these notes: a folder or tag
+    # filter can leave too few for a steady median. It's one number, and
+    # says nothing about any note.
+    median = embedded.aggregate(median=_Median(CosineDistance("embedding", vector)))["median"]
+    if median is None:
+        return {}
     rows = (
-        NoteChunk.objects.filter(file_id__in=file_ids, model=embedding.model_name(), embedding__isnull=False)
+        embedded.filter(file_id__in=file_ids)
         .annotate(distance=CosineDistance("embedding", vector))
-        .filter(distance__lt=settings.EMBEDDING_MAX_DISTANCE)
+        .filter(distance__lte=median - settings.EMBEDDING_MIN_MARGIN)
         .defer("embedding")
         .order_by("distance")[: limit * 4]
     )
