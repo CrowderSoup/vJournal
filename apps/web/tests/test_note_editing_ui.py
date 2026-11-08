@@ -47,6 +47,7 @@ def test_the_note_page_offers_edit_to_editors_only(me, client, aaron, avery, pla
 def test_edit_shows_the_text_and_saves_it(me, plan):
     page = me.get(f"/n/{plan.id}/edit").content.decode()
     assert "Grow [[Tomatoes]]." in page and 'name="base_revision" value="1"' in page
+    assert "/static/web/editor.js" in page
     resp = me.post(f"/n/{plan.id}/edit", {"text": "# Plan\r\nGrow beans.\r\n", "base_revision": "1"})
     assert resp.status_code == 302 and resp["Location"] == f"/n/{plan.id}/"
     assert text(plan) == "# Plan\nGrow beans.\n"
