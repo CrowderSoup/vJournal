@@ -142,9 +142,10 @@ and runs after `reindex_notes` on every deploy; `--all` re-embeds
 everything, for a new model (one with a size other than 384 needs a
 migration too).
 
-It needs the pgvector extension. On the managed database, run
-`CREATE EXTENSION IF NOT EXISTS vector;` once as an admin (`doadmin`)
-before the first deploy with it, in case the `vjournal` user can't.
+It needs the pgvector extension, which isn't trusted, so the `vjournal`
+user can't create it. Create it once as doadmin before the first deploy
+with it, from crowder-cloud:
+`terraform/scripts/db-create-extension.sh vjournal vector`.
 
 ## Sign-in
 

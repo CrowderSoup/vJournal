@@ -13,8 +13,9 @@ class Migration(migrations.Migration):
 
     operations = [
         # Postgres only (CreateExtension does nothing elsewhere), and only if
-        # it isn't there yet: on a managed database, an admin may need to run
-        # CREATE EXTENSION vector once before this deploys.
+        # it isn't there yet. pgvector isn't trusted, so in production it's
+        # created beforehand as doadmin (crowder-cloud's
+        # db-create-extension.sh); here it's for CI and development.
         pgvector.django.VectorExtension(),
         migrations.CreateModel(
             name="NoteChunk",
