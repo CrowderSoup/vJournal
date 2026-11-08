@@ -52,6 +52,36 @@ def test_edit_shows_the_text_and_saves_it(me, plan):
     assert text(plan) == "# Plan\nGrow beans.\n"
 
 
+def test_the_note_page_can_edit_without_leaving(me, plan):
+    """Edit fetches a fragment and saves in place, so the address stays the note."""
+    page = me.get(f"/n/{plan.id}/").content.decode()
+    assert "data-edit" in page and f'href="/n/{plan.id}/edit"' in page
+    fragment = me.get(f"/n/{plan.id}/edit", HTTP_X_REQUESTED_WITH="fetch")
+    body = fragment.content.decode()
+    assert fragment.status_code == 200 and "<html" not in body.lower()
+    assert "Grow [[Tomatoes]]." in body and f'data-note-url="/n/{plan.id}/"' in body
+    saved = me.post(
+        f"/n/{plan.id}/edit",
+        {"text": "beans\n", "base_revision": "1"},
+        HTTP_X_REQUESTED_WITH="fetch",
+    )
+    assert saved.status_code == 204 and saved.content == b""
+    assert text(plan) == "beans\n"
+
+
+def test_a_fetch_conflict_stays_a_fragment(me, aaron, plan):
+    editing.append_to_note(aaron, plan.id, "- added by an agent")
+    resp = me.post(
+        f"/n/{plan.id}/edit",
+        {"text": "my version", "base_revision": "1"},
+        HTTP_X_REQUESTED_WITH="fetch",
+    )
+    page = resp.content.decode()
+    assert resp.status_code == 409 and "<html" not in page.lower()
+    assert "changed while you were editing" in page and "my version" in page
+    assert text(plan).endswith("- added by an agent\n")
+
+
 def test_a_stale_save_shows_both_versions_and_writes_nothing(me, aaron, plan):
     editing.append_to_note(aaron, plan.id, "- added by an agent")
     resp = me.post(f"/n/{plan.id}/edit", {"text": "my version", "base_revision": "1"})
@@ -87,7 +117,8 @@ def test_new_note_opens_the_editor(me, aaron):
     folder = sharing.create_folder(aaron, "Ideas")
     resp = me.post("/notes/new", {"name": "Garden", "folder": str(folder.id)})
     made = File.objects.get(owner=aaron, name="Garden.md")
-    assert resp["Location"] == f"/n/{made.id}/edit" and made.path == "Ideas/Garden.md"
+    assert resp["Location"] == f"/n/{made.id}/?edit=1" and made.path == "Ideas/Garden.md"
+    assert "data-edit" in me.get(resp["Location"]).content.decode()
 
 
 def test_new_note_from_a_template(me, aaron):

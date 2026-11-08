@@ -309,134 +309,256 @@
 })();
 
 // --- editing a note ------------------------------------------------------------
-// Without this script the editor is a textarea that posts. With it: Write and
-// Preview tabs, Ctrl/Cmd+S, a warning before leaving with unsaved changes, and
-// a draft kept in this browser so a killed tab on a phone loses nothing.
+// Without this script the editor is a textarea that posts, at /edit. With it,
+// Edit on the note page swaps the editor in where you already are, so Back
+// still leaves the note. A direct visit to /edit (no JavaScript, or a new
+// tab) still posts, and a save replaces that history entry with the note.
 (() => {
-  const form = document.querySelector("form[data-editor]");
-  if (!form) return;
-  const text = form.querySelector("[data-text]");
-  const preview = document.querySelector("[data-preview]");
-  const tabs = document.querySelector("[data-tabs]");
-  const draftNote = document.querySelector("[data-draft-note]");
-  const key = `vjournal:draft:${form.dataset.editor}`;
-  const revision = form.dataset.revision;
-  const serverText = text.value;
-  const conflict = form.hasAttribute("data-conflict");
-  const baseInput = form.querySelector("[name=base_revision]");
-  const draftText = draftNote?.querySelector("[data-draft-text]");
-  let submitting = false;
-  const norm = (value) => (value || "").replace(/\r\n/g, "\n");
-  // On a conflict, what's saved is their version. Everywhere else it's the
-  // text the editor opened with.
-  const savedText = () => conflict ? (document.querySelector("[data-theirs]")?.textContent ?? serverText) : serverText;
+  const main = document.getElementById("main");
+  let controller = null;
+  // The note, as it was before Edit. Null on a standalone /edit page.
+  let savedView = null;
+  let savedTitle = "";
+  let savedScroll = 0;
+  let opening = false;
 
-  const store = {
-    get() { try { return JSON.parse(localStorage.getItem(key) || "null"); } catch (_) { return null; } },
-    set(value) { try { localStorage.setItem(key, JSON.stringify(value)); } catch (_) { /* private mode: no drafts */ } },
-    clear() { try { localStorage.removeItem(key); } catch (_) { /* nothing to clear */ } },
-  };
-
-  const remember = () => {
-    if (norm(text.value) === norm(savedText())) { store.clear(); return; }
-    store.set({ revision: baseInput?.value || revision, text: text.value });
-  };
-
-  // A killed tab must not lose what was typed. A draft from an older
-  // revision is brought back too, and saving it asks you to compare first
-  // instead of quietly replacing the note.
-  const draft = store.get();
-  if (conflict) {
-    remember();
-  } else if (draft && norm(draft.text) !== norm(serverText)) {
-    text.value = draft.text;
-    if (String(draft.revision) !== String(revision) && baseInput) {
-      baseInput.value = draft.revision;
-      if (draftText) draftText.textContent = "Brought back what you hadn't saved. This note changed since then, so saving will ask you to compare first.";
-    }
-    if (draftNote) draftNote.hidden = false;
-  } else if (draft) {
-    store.clear();
-  }
-  document.querySelector("[data-discard-draft]")?.addEventListener("click", () => {
-    text.value = serverText;
-    if (baseInput) baseInput.value = revision;
-    store.clear();
-    draftNote.hidden = true;
-    text.focus();
-  });
-  document.querySelector("[data-keep-theirs]")?.addEventListener("click", () => {
-    text.value = savedText();
-    store.clear();
-  });
-
-  let timer;
-  const flush = () => { clearTimeout(timer); remember(); };
-  text.addEventListener("input", () => {
-    clearTimeout(timer);
-    timer = setTimeout(remember, 400);
-  });
-  // A phone can kill a hidden tab before the pause above has run.
-  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flush(); });
-  window.addEventListener("pagehide", flush);
-
-  // Keep the draft until the note page comes back. A conflict, or a tab
-  // killed while saving, still has the text.
-  form.addEventListener("submit", () => { submitting = true; flush(); });
-  window.addEventListener("beforeunload", (event) => {
-    flush();
-    if (!submitting && norm(text.value) !== norm(savedText())) { event.preventDefault(); event.returnValue = ""; }
-  });
-  document.addEventListener("keydown", (event) => {
-    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
-      event.preventDefault();
-      form.requestSubmit();
-    }
-  });
-
-  // Desktop: start typing where a journal entry goes, at the end. On a
-  // phone, don't throw the keyboard up until they tap.
-  if (!matchMedia("(pointer: coarse)").matches) {
-    text.focus({ preventScroll: true });
-    text.setSelectionRange(text.value.length, text.value.length);
+  function closeInPlace() {
+    if (savedView == null || !main) return false;
+    const html = savedView;
+    const title = savedTitle;
+    const scroll = savedScroll;
+    savedView = null;
+    controller?.abort();
+    controller = null;
+    main.innerHTML = html;
+    document.body.classList.remove("editing");
+    if (title) document.title = title;
+    window.scrollTo(0, scroll);
+    return true;
   }
 
-  // Conflict: start over from their version, keeping yours one undo away.
-  const useTheirs = document.querySelector("[data-use-theirs]");
-  if (useTheirs) {
-    useTheirs.hidden = false;
-    useTheirs.addEventListener("click", () => {
-      const theirs = document.querySelector("[data-theirs]").textContent;
-      text.focus();
-      text.select();
-      document.execCommand?.("insertText", false, theirs) || (text.value = theirs);
-      clearTimeout(timer);
+  function mountEditor(form) {
+    if (!form) return;
+    controller?.abort();
+    controller = new AbortController();
+    const { signal } = controller;
+    const text = form.querySelector("[data-text]");
+    const preview = document.querySelector("[data-preview]");
+    const tabs = document.querySelector("[data-tabs]");
+    const draftNote = document.querySelector("[data-draft-note]");
+    const key = `vjournal:draft:${form.dataset.editor}`;
+    const revision = form.dataset.revision;
+    const serverText = text.value;
+    const conflict = form.hasAttribute("data-conflict");
+    const baseInput = form.querySelector("[name=base_revision]");
+    const draftText = draftNote?.querySelector("[data-draft-text]");
+    const noteUrl = form.dataset.noteUrl;
+    let submitting = false;
+    const norm = (value) => (value || "").replace(/\r\n/g, "\n");
+    // On a conflict, what's saved is their version. Everywhere else it's the
+    // text the editor opened with.
+    const savedText = () => conflict ? (document.querySelector("[data-theirs]")?.textContent ?? serverText) : serverText;
+
+    const store = {
+      get() { try { return JSON.parse(localStorage.getItem(key) || "null"); } catch (_) { return null; } },
+      set(value) { try { localStorage.setItem(key, JSON.stringify(value)); } catch (_) { /* private mode: no drafts */ } },
+      clear() { try { localStorage.removeItem(key); } catch (_) { /* nothing to clear */ } },
+    };
+
+    const remember = () => {
+      if (norm(text.value) === norm(savedText())) { store.clear(); return; }
+      store.set({ revision: baseInput?.value || revision, text: text.value });
+    };
+
+    // A killed tab must not lose what was typed. A draft from an older
+    // revision is brought back too, and saving it asks you to compare first
+    // instead of quietly replacing the note.
+    const draft = store.get();
+    if (conflict) {
+      remember();
+    } else if (draft && norm(draft.text) !== norm(serverText)) {
+      text.value = draft.text;
+      if (String(draft.revision) !== String(revision) && baseInput) {
+        baseInput.value = draft.revision;
+        if (draftText) draftText.textContent = "Brought back what you hadn't saved. This note changed since then, so saving will ask you to compare first.";
+      }
+      if (draftNote) draftNote.hidden = false;
+    } else if (draft) {
       store.clear();
-      if (draftNote) draftNote.hidden = true;
-    });
+    }
+    let timer;
+    const flush = () => { clearTimeout(timer); remember(); };
+    document.querySelector("[data-discard-draft]")?.addEventListener("click", () => {
+      text.value = serverText;
+      if (baseInput) baseInput.value = revision;
+      store.clear();
+      draftNote.hidden = true;
+      text.focus();
+    }, { signal });
+    document.querySelector("[data-keep-theirs]")?.addEventListener("click", (event) => {
+      text.value = savedText();
+      store.clear();
+      submitting = true;
+      event.preventDefault();
+      location.replace(event.currentTarget.href);
+    }, { signal });
+    document.querySelector("[data-cancel]")?.addEventListener("click", (event) => {
+      event.preventDefault();
+      flush();
+      if (closeInPlace()) return;
+      submitting = true;
+      location.replace(event.currentTarget.href);
+    }, { signal });
+    text.addEventListener("input", () => {
+      clearTimeout(timer);
+      timer = setTimeout(remember, 400);
+    }, { signal });
+    // A phone can kill a hidden tab before the pause above has run.
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flush(); }, { signal });
+    window.addEventListener("pagehide", flush, { signal });
+
+    const showSavedNote = () => {
+      submitting = true;
+      // Same history entry. /edit becomes the note; the note page just reloads.
+      location.replace(noteUrl || location.pathname);
+    };
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      submitting = true;
+      flush();
+      let resp;
+      try {
+        resp = await fetch(form.action, {
+          method: "POST",
+          body: new FormData(form),
+          headers: { "X-Requested-With": "fetch" },
+          credentials: "same-origin",
+          redirect: "manual",
+          signal,
+        });
+      } catch (err) {
+        if (err.name === "AbortError") return;
+        submitting = false;
+        form.submit(); // the request never landed; a normal post still works
+        return;
+      }
+      if (resp.status === 204) { showSavedNote(); return; }
+      if ((resp.status === 409 || resp.status === 400) && main) {
+        const html = await resp.text();
+        if (html.includes("data-editor")) {
+          submitting = false;
+          main.innerHTML = html;
+          document.body.classList.add("editing");
+          const title = main.querySelector("[data-editor-title]")?.getAttribute("data-editor-title");
+          if (title) document.title = title;
+          window.scrollTo(0, 0);
+          mountEditor(main.querySelector("form[data-editor]"));
+          return;
+        }
+      }
+      // Login expired, or something else we don't swap in place.
+      showSavedNote();
+    }, { signal });
+    window.addEventListener("beforeunload", (event) => {
+      flush();
+      if (!submitting && norm(text.value) !== norm(savedText())) { event.preventDefault(); event.returnValue = ""; }
+    }, { signal });
+    document.addEventListener("keydown", (event) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
+        event.preventDefault();
+        form.requestSubmit();
+      }
+    }, { signal });
+
+    // Desktop: start typing where a journal entry goes, at the end. On a
+    // phone, don't throw the keyboard up until they tap.
+    if (!matchMedia("(pointer: coarse)").matches) {
+      text.focus({ preventScroll: true });
+      text.setSelectionRange(text.value.length, text.value.length);
+    }
+
+    // Conflict: start over from their version, keeping yours one undo away.
+    const useTheirs = document.querySelector("[data-use-theirs]");
+    if (useTheirs) {
+      useTheirs.hidden = false;
+      useTheirs.addEventListener("click", () => {
+        const theirs = document.querySelector("[data-theirs]").textContent;
+        text.focus();
+        text.select();
+        document.execCommand?.("insertText", false, theirs) || (text.value = theirs);
+        clearTimeout(timer);
+        store.clear();
+        if (draftNote) draftNote.hidden = true;
+      }, { signal });
+    }
+
+    if (!tabs || !preview) return;
+    tabs.hidden = false;
+    const [writeTab, previewTab] = tabs.querySelectorAll("[data-tab]");
+    const show = async (which) => {
+      writeTab.setAttribute("aria-selected", String(which === "write"));
+      previewTab.setAttribute("aria-selected", String(which === "preview"));
+      form.hidden = which !== "write";
+      preview.hidden = which !== "preview";
+      if (which === "write") { text.focus({ preventScroll: true }); return; }
+      const body = new FormData();
+      body.append("text", text.value);
+      body.append("csrfmiddlewaretoken", form.querySelector("[name=csrfmiddlewaretoken]").value);
+      try {
+        const resp = await fetch(previewTab.dataset.previewUrl, { method: "POST", body, headers: { "X-Requested-With": "fetch" }, credentials: "same-origin" });
+        if (!resp.ok) throw new Error("preview failed");
+        const data = await resp.json();
+        preview.querySelector(".note").innerHTML = data.html;
+      } catch (_) {
+        preview.querySelector(".note").textContent = "Couldn't show a preview. Your text is safe; switch back to Write.";
+      }
+    };
+    writeTab.addEventListener("click", () => show("write"), { signal });
+    previewTab.addEventListener("click", () => show("preview"), { signal });
   }
 
-  if (!tabs || !preview) return;
-  tabs.hidden = false;
-  const [writeTab, previewTab] = tabs.querySelectorAll("[data-tab]");
-  const show = async (which) => {
-    writeTab.setAttribute("aria-selected", String(which === "write"));
-    previewTab.setAttribute("aria-selected", String(which === "preview"));
-    form.hidden = which !== "write";
-    preview.hidden = which !== "preview";
-    if (which === "write") { text.focus({ preventScroll: true }); return; }
-    const body = new FormData();
-    body.append("text", text.value);
-    body.append("csrfmiddlewaretoken", form.querySelector("[name=csrfmiddlewaretoken]").value);
+  async function openEditor(url) {
+    if (!main || opening || document.body.classList.contains("editing")) return;
+    opening = true;
     try {
-      const resp = await fetch(previewTab.dataset.previewUrl, { method: "POST", body, headers: { "X-Requested-With": "fetch" }, credentials: "same-origin" });
-      if (!resp.ok) throw new Error("preview failed");
-      const data = await resp.json();
-      preview.querySelector(".note").innerHTML = data.html;
+      const resp = await fetch(url, { headers: { "X-Requested-With": "fetch" }, credentials: "same-origin", redirect: "manual" });
+      if (resp.type === "opaqueredirect" || !resp.ok) { location.href = url; return; }
+      if (savedView == null) {
+        savedView = main.innerHTML;
+        savedTitle = document.title;
+        savedScroll = window.scrollY;
+      }
+      main.innerHTML = await resp.text();
+      const form = main.querySelector("form[data-editor]");
+      if (!form) { location.href = url; return; }
+      document.body.classList.add("editing");
+      const title = main.querySelector("[data-editor-title]")?.getAttribute("data-editor-title");
+      if (title) document.title = title;
+      window.scrollTo(0, 0);
+      mountEditor(form);
     } catch (_) {
-      preview.querySelector(".note").textContent = "Couldn't show a preview. Your text is safe; switch back to Write.";
+      location.href = url;
+    } finally {
+      opening = false;
     }
-  };
-  writeTab.addEventListener("click", () => show("write"));
-  previewTab.addEventListener("click", () => show("preview"));
+  }
+
+  // Edit stays on this page. The link still goes to /edit without this script.
+  document.addEventListener("click", (event) => {
+    const link = event.target.closest("[data-edit]");
+    if (!link || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+    event.preventDefault();
+    openEditor(link.href);
+  });
+
+  const standalone = document.querySelector("body.editing form[data-editor]");
+  if (standalone) mountEditor(standalone);
+
+  // A new note lands on ?edit=1. Drop the query before opening, so Back from
+  // the note returns to where it was created, not to the editor.
+  const editLink = document.querySelector("[data-edit]");
+  if (editLink && new URLSearchParams(location.search).get("edit") === "1") {
+    history.replaceState(null, "", location.pathname);
+    openEditor(editLink.href);
+  }
 })();

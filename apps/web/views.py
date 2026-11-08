@@ -490,6 +490,10 @@ def note_edit(request, file_id):
         except ValidationError as exc:
             messages.error(request, _message(exc))
             return _editor_page(request, entry, text, base, status=400)
+        # The note page edits in place. A redirect would push /edit onto
+        # history, and Back would return to the editor.
+        if request.headers.get("X-Requested-With") == FETCH_HEADER:
+            return HttpResponse(status=204)
         return redirect("note", file_id=file.id)
     text = get_store().get(file.storage_key).decode("utf-8", errors="replace")
     return _editor_page(request, entry, text, file.revision)
@@ -524,7 +528,9 @@ def create_note(request):
     except (ValidationError, PermissionDenied, File.DoesNotExist) as exc:
         messages.error(request, _message(exc) if not isinstance(exc, File.DoesNotExist) else "You can't add notes there.")
         return redirect(_new_url(folder))
-    return redirect("note-edit", file_id=state.file.id)
+    # Land on the note and let the page open the editor. A separate /edit
+    # visit is what Back kept returning to.
+    return redirect(f"{reverse('note', kwargs={'file_id': state.file.id})}?edit=1")
 
 
 @login_required
@@ -786,4 +792,7 @@ def _editor_page(request, entry, text, revision, *, status=200, **extra):
         "title": display_title(entry.path, note_title(entry.file, frontmatter)),
         **extra,
     }
-    return render(request, "web/note_edit.html", context, status=status)
+    # fetch gets the bar and the fields only, so the note page can swap them
+    # in without leaving /n/<id>/.
+    template = "web/_editor.html" if request.headers.get("X-Requested-With") == FETCH_HEADER else "web/note_edit.html"
+    return render(request, template, context, status=status)
