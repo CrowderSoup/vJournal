@@ -6,4 +6,5 @@ db.sqlite3
 /var/
 /staticfiles/
 .pytest_cache/
+assets/editor/node_modules/
 .kamal/secrets

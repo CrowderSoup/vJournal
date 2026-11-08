@@ -313,6 +313,23 @@
 // Edit on the note page swaps the editor in where you already are, so Back
 // still leaves the note. A direct visit to /edit (no JavaScript, or a new
 // tab) still posts, and a save replaces that history entry with the note.
+// editor.js, loaded with the form, draws the markdown as you type. The
+// textarea stays in the form and is what gets saved.
+let editorLoader = null;
+function loadEditor(src) {
+  if (window.vjournalEditor) return Promise.resolve(window.vjournalEditor);
+  if (!editorLoader) {
+    editorLoader = new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = src;
+      script.onload = () => (window.vjournalEditor ? resolve(window.vjournalEditor) : reject(new Error("editor")));
+      script.onerror = () => reject(new Error("editor"));
+      document.head.appendChild(script);
+    });
+  }
+  return editorLoader;
+}
+
 (() => {
   const main = document.getElementById("main");
   let controller = null;
@@ -354,6 +371,7 @@
     const draftText = draftNote?.querySelector("[data-draft-text]");
     const noteUrl = form.dataset.noteUrl;
     let submitting = false;
+    let live = null;
     const norm = (value) => (value || "").replace(/\r\n/g, "\n");
     // On a conflict, what's saved is their version. Everywhere else it's the
     // text the editor opened with.
@@ -390,10 +408,11 @@
     const flush = () => { clearTimeout(timer); remember(); };
     document.querySelector("[data-discard-draft]")?.addEventListener("click", () => {
       text.value = serverText;
+      live?.setValue(serverText);
       if (baseInput) baseInput.value = revision;
       store.clear();
       draftNote.hidden = true;
-      text.focus();
+      if (live) live.focusEnd(); else text.focus();
     }, { signal });
     document.querySelector("[data-keep-theirs]")?.addEventListener("click", (event) => {
       text.value = savedText();
@@ -425,6 +444,7 @@
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
       submitting = true;
+      live?.flush();
       flush();
       let resp;
       try {
@@ -470,27 +490,47 @@
       }
     }, { signal });
 
-    // Desktop: start typing where a journal entry goes, at the end. On a
-    // phone, don't throw the keyboard up until they tap.
-    if (!matchMedia("(pointer: coarse)").matches) {
-      text.focus({ preventScroll: true });
-      text.setSelectionRange(text.value.length, text.value.length);
-    }
-
     // Conflict: start over from their version, keeping yours one undo away.
     const useTheirs = document.querySelector("[data-use-theirs]");
     if (useTheirs) {
       useTheirs.hidden = false;
       useTheirs.addEventListener("click", () => {
         const theirs = document.querySelector("[data-theirs]").textContent;
-        text.focus();
-        text.select();
-        document.execCommand?.("insertText", false, theirs) || (text.value = theirs);
+        if (live) live.setValue(theirs);
+        else {
+          text.focus();
+          text.select();
+          document.execCommand?.("insertText", false, theirs) || (text.value = theirs);
+        }
         clearTimeout(timer);
         store.clear();
         if (draftNote) draftNote.hidden = true;
+        if (live) live.focusEnd();
       }, { signal });
     }
+
+    // Desktop: start typing where a journal entry goes, at the end. On a
+    // phone, don't throw the keyboard up until they tap. Wait for the live
+    // editor so the keyboard doesn't open on the textarea and then move.
+    const coarse = matchMedia("(pointer: coarse)").matches;
+    const focusWriting = () => {
+      if (signal.aborted || coarse) return;
+      if (live) live.focusEnd();
+      else {
+        text.focus({ preventScroll: true });
+        text.setSelectionRange(text.value.length, text.value.length);
+      }
+    };
+    if (form.dataset.editorScript) {
+      loadEditor(form.dataset.editorScript).then((api) => {
+        if (signal.aborted) return;
+        try { live = api.mount(text); }
+        catch (_) { live = null; }
+        if (signal.aborted) { live?.destroy(); live = null; return; }
+        focusWriting();
+      }).catch(() => focusWriting());
+    } else focusWriting();
+    signal.addEventListener("abort", () => { live?.destroy(); live = null; });
 
     if (!tabs || !preview) return;
     tabs.hidden = false;
@@ -500,7 +540,10 @@
       previewTab.setAttribute("aria-selected", String(which === "preview"));
       form.hidden = which !== "write";
       preview.hidden = which !== "preview";
-      if (which === "write") { text.focus({ preventScroll: true }); return; }
+      if (which === "write") {
+        if (live) live.focus(); else text.focus({ preventScroll: true });
+        return;
+      }
       const body = new FormData();
       body.append("text", text.value);
       body.append("csrfmiddlewaretoken", form.querySelector("[name=csrfmiddlewaretoken]").value);
