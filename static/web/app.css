@@ -420,7 +420,7 @@ textarea.editor.editor-source {
   clip: rect(0 0 0 0); white-space: nowrap; border: 0; box-shadow: none;
 }
 .editor-live {
-  min-height: calc(100dvh - 150px); overflow: hidden;
+  min-height: calc(100dvh - 150px); overflow: clip;
   border: 1px solid var(--line); border-radius: 26px; background: var(--card); box-shadow: var(--shadow-sm);
   /* Same size as a rendered note, and above the 16px iOS input zoom. */
   font-size: 1.1rem;

@@ -6,7 +6,7 @@ import { EditorSelection, EditorState } from "@codemirror/state";
 
 import { continueList, indentList, toggleBold, toggleItalic } from "../src/keys.js";
 import { journalMarkdown } from "../src/markdown.js";
-import { buildDecorations } from "../src/preview.js";
+import { buildDecorations, previewField } from "../src/preview.js";
 
 function state(doc, cursor = 0) {
   return EditorState.create({
@@ -179,6 +179,42 @@ test("properties collapse until the cursor is inside them", () => {
   const inside = paint(doc, 5);
   assert.equal(inside.out.some((item) => item.widget === "PropsWidget"), false);
   assert.ok(inside.out.some((item) => item.class === "cm-frontmatter"));
+});
+
+test("moving the cursor collapses properties without changing the note", () => {
+  const doc = "---\ntitle: Garden\n---\n\nBody\n";
+  const open = EditorState.create({
+    doc,
+    selection: EditorSelection.cursor(4),
+    extensions: [journalMarkdown(), previewField],
+  });
+  assert.equal(open.field(previewField).size > 0, true);
+  const closed = open.update({ selection: EditorSelection.cursor(doc.length) }).state;
+  const widgets = [];
+  closed.field(previewField).between(0, doc.length, (_from, _to, value) => {
+    if (value.widget) widgets.push(value.widget.constructor.name);
+  });
+  assert.ok(widgets.includes("PropsWidget"));
+  assert.equal(closed.doc.toString(), doc);
+});
+
+test("a collapsed block covers its whole lines, including the line break", () => {
+  const rule = paint("Before\n\n---\n\nAfter\n", 0);
+  const widget = rule.out.find((item) => item.widget === "RuleWidget");
+  const at = rule.doc.indexOf("---");
+  assert.ok(widget.from <= at);
+  assert.ok(widget.to > rule.doc.indexOf("\n", at));
+
+  const doc = "---\ntitle: Garden\n---\n\nBody\n";
+  const props = paint(doc, doc.length).out.find((item) => item.widget === "PropsWidget");
+  assert.equal(props.from, 0);
+  assert.equal(props.to, doc.indexOf("\n\n") + 1);
+
+  const fence = paint("Before\n\n```js\nconst x = 1\n```\n", 0);
+  const marks = fence.out.filter((item) => item.point && fence.doc.slice(item.from, item.to).includes("```"));
+  assert.ok(marks.length >= 2);
+  for (const mark of marks) assert.equal(fence.doc[mark.to - 1], "\n");
+  assertNoOverlap(fence);
 });
 
 function apply(command, doc, cursor) {

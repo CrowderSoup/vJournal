@@ -514,7 +514,11 @@ function loadEditor(src) {
     // editor so the keyboard doesn't open on the textarea and then move.
     const coarse = matchMedia("(pointer: coarse)").matches;
     const focusWriting = () => {
-      if (signal.aborted || coarse) return;
+      if (signal.aborted) return;
+      if (coarse) {
+        live?.placeEnd();
+        return;
+      }
       if (live) live.focusEnd();
       else {
         text.focus({ preventScroll: true });
