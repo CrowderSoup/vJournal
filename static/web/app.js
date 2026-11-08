@@ -1,9 +1,55 @@
 // vJournal's page behaviour. Every page works without it: links are links,
 // forms post, sheets are <details>. This makes it feel like an app.
 
+// --- one-line text that wraps --------------------------------------------------
+// A list item is one line in the file, but a long one is unreadable in a
+// one-line field on a phone. textarea[data-oneline] wraps and grows to fit,
+// and Enter saves instead of starting a new line. In the add box a pasted
+// list keeps its lines: the server adds one item per line.
+(() => {
+  const fits = window.CSS?.supports?.("field-sizing", "content");
+  window.vjournalFit = (box) => {
+    if (fits || !box) return;
+    box.style.height = "auto";
+    if (box.scrollHeight) box.style.height = `${box.scrollHeight + box.offsetHeight - box.clientHeight}px`;
+  };
+  const isBreak = (type) => type === "insertLineBreak" || type === "insertParagraph";
+  const oneline = (target) => target?.matches?.("textarea[data-oneline]") ? target : null;
+
+  document.addEventListener("beforeinput", (event) => {
+    const box = oneline(event.target);
+    if (!box || !isBreak(event.inputType)) return;
+    event.preventDefault();
+    if (!event.isComposing) box.form?.requestSubmit();
+  });
+  document.addEventListener("input", (event) => {
+    const box = oneline(event.target);
+    if (!box) return;
+    if (box.value.includes("\n")) {
+      const pasted = event.inputType === "insertFromPaste" || event.inputType === "insertFromDrop";
+      if (!(pasted && box.dataset.oneline === "add")) {
+        // A keyboard that slipped a line break past beforeinput meant Enter.
+        const caret = box.selectionStart;
+        box.value = box.value.replace(/\s*\n\s*/g, pasted ? " " : "");
+        box.setSelectionRange(Math.min(caret, box.value.length), Math.min(caret, box.value.length));
+        if (!pasted) box.form?.requestSubmit();
+      }
+    }
+    window.vjournalFit(box);
+  });
+  // Desktop browsers without beforeinput on textareas still send keydown.
+  document.addEventListener("keydown", (event) => {
+    const box = oneline(event.target);
+    if (!box || event.key !== "Enter" || event.isComposing || event.defaultPrevented) return;
+    event.preventDefault();
+    box.form?.requestSubmit();
+  });
+})();
+
 // --- the frame: drawer, sheets, back, keyboard, "/" ----------------------------
 (() => {
   const root = document.documentElement;
+  root.classList.add("js");
   const sidebar = document.getElementById("sidebar");
 
   const openDrawer = () => {
@@ -42,7 +88,11 @@
     // Only a field that asked for it. The note sheet's path box must not take
     // the cursor: typing there, then Enter, moves the note.
     const field = sheet.querySelector(".sheet-panel [data-autofocus]");
-    if (field && !matchMedia("(pointer: coarse)").matches) field.focus();
+    sheet.querySelectorAll("textarea[data-oneline]").forEach(window.vjournalFit);
+    if (field && !matchMedia("(pointer: coarse)").matches) {
+      field.focus();
+      if (field.matches("textarea")) field.setSelectionRange(field.value.length, field.value.length);
+    }
   }, true);
 
   document.addEventListener("keydown", (event) => {
@@ -142,12 +192,16 @@
   function syncSections(sections) {
     if (!addForm) return;
     let select = addForm.querySelector("select[name=section]");
-    if (!sections.length) { select?.remove(); return; }
+    if (!sections.length) { addForm.querySelector(".add-to")?.remove(); return; }
     if (!select) {
+      const label = document.createElement("label");
+      label.className = "add-to";
+      label.append(Object.assign(document.createElement("span"), { textContent: "Add to" }));
       select = document.createElement("select");
       select.name = "section";
       select.setAttribute("aria-label", "Section");
-      addForm.querySelector("button[type=submit]")?.before(select);
+      label.append(select);
+      addForm.querySelector(".add-line")?.before(label);
     }
     const current = select.value;
     select.replaceChildren(new Option("No section", ""), ...sections.map((s) => new Option(s, s)));
@@ -211,8 +265,9 @@
       apply(data);
       if (form === addForm) {
         // Keep the section: adding several dairy items shouldn't mean picking Dairy each time.
-        const text = form.querySelector("input[name=text]");
+        const text = form.querySelector("[name=text]");
         text.value = "";
+        window.vjournalFit(text);
         text.focus();
       }
     } catch (err) {
@@ -238,6 +293,20 @@
     apply(data);
     return resp.status;
   };
+
+  // "+" on a section: the add bar, pointed at that section.
+  items.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-add-to]");
+    if (!button || !addForm) return;
+    const select = addForm.querySelector("select[name=section]");
+    const label = select?.closest(".add-to");
+    if (select && [...select.options].some((o) => o.value === button.dataset.addTo)) {
+      select.value = button.dataset.addTo;
+      label?.classList.add("picked");
+      setTimeout(() => label?.classList.remove("picked"), 900);
+    }
+    addForm.querySelector("[name=text]")?.focus();
+  });
 
   function release() {
     if (held && !shouldHold()) window.vjournalRefresh();
@@ -295,7 +364,13 @@
 (() => {
   const bar = document.querySelector(".add-bar");
   const vv = window.visualViewport;
-  if (!bar || !vv) return;
+  if (!bar) return;
+  // The bar grows with a long item and with the section line. Keep the
+  // list's bottom padding in step so the last item can scroll clear of it.
+  if (window.ResizeObserver) {
+    new ResizeObserver(() => document.documentElement.style.setProperty("--add-h", `${bar.offsetHeight}px`)).observe(bar);
+  }
+  if (!vv) return;
   const fixed = () => getComputedStyle(bar).position === "fixed";
   const place = () => {
     if (!fixed()) { bar.style.transform = ""; return; }
