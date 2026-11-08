@@ -7,7 +7,8 @@ vJournal doesn't understand (callouts, Dataview, ...) survives as written.
 
 A note's links, tags, and frontmatter are re-extracted (apps.files.notefmt)
 in the same transaction that makes a revision current, so the index always
-matches NoteMeta.revision.
+matches NoteMeta.revision. So are its chunks for semantic search
+(apps.files.semantic), whose embeddings follow after the commit.
 
 Links resolve the way Obsidian resolves them, among the owner's live files:
 
@@ -37,7 +38,7 @@ from django.db import connection, transaction
 from django.db.models import TextField, Value
 from django.utils import timezone
 
-from . import notefmt
+from . import notefmt, semantic
 from .models import File, Folder, Link, NoteMeta, Revision, Tag, validate_name
 from .services import Conflict, sha256
 from .storage import MARKDOWN, get_store, revision_key
@@ -154,6 +155,7 @@ def index_note(file: File, data: bytes, resolver: LinkResolver | None = None) ->
         )
         if connection.vendor == "postgresql":
             NoteMeta.objects.filter(pk=file.pk).update(search=_search_vector(file, text, parsed))
+            semantic.index_chunks(file, text, parsed)
         Link.objects.filter(source=file).delete()
         source_path = file.path if resolver is not None else ""
         Link.objects.bulk_create(

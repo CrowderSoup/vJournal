@@ -188,13 +188,16 @@ def search(
 
     `query` is words, with English stemming; "exact phrase", -excluded, and
     or work. Titles count most, then tags and headings, folders, and the
-    body. Leave it empty to list notes, most recently changed first. `tags`
+    body. Meaning counts too: "burned out" finds a note about being
+    exhausted at work, so describe what you're after in plain words.
+    Quotes or -excluded mean exact words only. Leave it empty to list
+    notes, most recently changed first. `tags`
     keeps notes that have every one ("project" also matches
     #project/vjournal). `path` keeps notes in that folder or below it, e.g.
     "Projects". `limit` is 1 to 50.
 
     Each result has the note's path, title, tags, and a snippet with matches
-    in <mark></mark>."""
+    in <mark></mark> (or, for a match by meaning, the passage that matched)."""
     hits = note_search.search(user, query, tags=tags or (), path=path, limit=limit)
     return {"results": [hit.as_dict() for hit in hits]}
 

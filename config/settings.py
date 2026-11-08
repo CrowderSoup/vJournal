@@ -166,6 +166,16 @@ STORAGES = {
 # Where note and list files live (apps.files.storage). "local" writes under
 # FILE_STORE_DIR, for development and tests. "s3" is the private Spaces
 # bucket in production.
+# Semantic search (apps.files.embedding): a local embedding model, run in
+# this process, so notes never leave the server. Empty turns it off and
+# search is keyword only. The Docker image sets it and ships the model.
+EMBEDDING_MODEL = env("EMBEDDING_MODEL", default="")
+EMBEDDING_CACHE_DIR = env("EMBEDDING_CACHE_DIR", default="")
+EMBEDDING_THREADS = env.int("EMBEDDING_THREADS", default=1)
+# Cosine distance past which a passage isn't a match. For bge-small-en-v1.5,
+# related text measured 0.25 to 0.39, and nonsense queries no closer than 0.42.
+EMBEDDING_MAX_DISTANCE = env.float("EMBEDDING_MAX_DISTANCE", default=0.40)
+
 FILE_STORE = env("FILE_STORE", default="local")
 FILE_STORE_DIR = Path(env("FILE_STORE_DIR", default=str(BASE_DIR / "var" / "files")))
 FILE_STORE_S3 = {

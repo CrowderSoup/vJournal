@@ -12,11 +12,23 @@ attachments aren't searched, and deleted notes never show up.
   as in Obsidian: "project" finds #project/vjournal. Case doesn't matter.
 - path: only notes in this folder (or below it), as you see paths.
 
+Words and meaning both count. Full-text search finds notes with the
+words; semantic search (apps.files.semantic) finds passages that mean
+something close, in other words or none of the same ones ("burned out"
+finds a note about being exhausted at work). The two rankings are merged
+with reciprocal rank fusion, so a note high in either ranks high, and one
+in both ranks higher. A query with "quotes" or -excluded words asks for
+exact words, so it's words only: meaning would bring back what -excluded
+left out.
+
 Full-text matching needs Postgres (notes.index_note builds the tsvector
-there). On SQLite, used in development, the query matches file names only.
+there), and so does meaning (pgvector), which is on only when
+settings.EMBEDDING_MODEL names a model. On SQLite, used in development,
+the query matches file names only.
 
 Snippets come from the note's text in the file store, not from Postgres,
-which never holds file contents.
+which never holds file contents. A note found only by meaning has no words
+to mark; its snippet is the passage that matched.
 """
 
 from __future__ import annotations
@@ -28,12 +40,21 @@ from django.contrib.postgres.search import SearchQuery, SearchRank
 from django.db import connection
 from django.db.models import Exists, F, OuterRef, Q
 
-from . import notefmt, sharing
+from . import notefmt, semantic, sharing
 from .models import File, NoteMeta, Tag
 from .notes import SEARCH_CONFIG, note_title
 from .storage import get_store
 
 MAX_LIMIT = 50
+# How many notes each ranking contributes before they're merged.
+CANDIDATES = 50
+# Reciprocal rank fusion's constant: a note's score is the sum, over the
+# rankings it's in, of 1 / (RRF_K + its rank there). 60 is the usual value;
+# it keeps the top few of either ranking from swamping the other.
+RRF_K = 60
+# "quoted phrase" or -excluded, which want exact words (see above).
+_EXACT = re.compile(r'"|(?:^|\s)-\S')
+_HEADING_LINE = re.compile(r"^[ \t]*#{1,6}[ \t].*$", re.MULTILINE)
 # Markdown syntax that reads as noise in a one-line snippet.
 _PLAIN = [
     (re.compile(r"!\[\[[^\]\n]*\]\]|!\[[^\]\n]*\]\([^)\n]*\)"), ""),  # embeds, images
@@ -97,14 +118,22 @@ def search(user, query: str = "", *, tags=(), path: str | None = None, limit: in
             metas = metas.filter(Exists(tagged))
 
     full_text = bool(query) and connection.vendor == "postgresql"
+    worded: set = set()
+    closest: dict = {}
     if full_text:
         q = SearchQuery(query, search_type="websearch", config=SEARCH_CONFIG)
-        metas = metas.filter(search=q).annotate(rank=SearchRank(F("search"), q)).order_by("-rank", "-file__updated_at")
+        ranked = metas.filter(search=q).annotate(rank=SearchRank(F("search"), q)).order_by("-rank", "-file__updated_at")
+        keyword = list(ranked.values_list("file_id", flat=True)[:CANDIDATES])
+        worded = set(keyword)
+        if not _EXACT.search(query):
+            closest = semantic.closest(metas.values("file_id"), query, CANDIDATES)
+        order = _fuse(keyword, list(closest))[:limit]
+        found = metas.only("file_id", "frontmatter").in_bulk(order)
+        rows = [found[file_id] for file_id in order]
     else:
         for word in query.split():
             metas = metas.filter(file__name__icontains=word)
-        metas = metas.order_by("-file__updated_at")
-    rows = list(metas.only("file_id", "frontmatter")[:limit])
+        rows = list(metas.order_by("-file__updated_at").only("file_id", "frontmatter")[:limit])
 
     tag_names: dict = {}
     for file_id, name in Tag.objects.filter(file_id__in=[m.file_id for m in rows]).values_list("file_id", "name"):
@@ -114,7 +143,12 @@ def search(user, query: str = "", *, tags=(), path: str | None = None, limit: in
     hits = []
     for i, meta in enumerate(rows):
         entry = entries[meta.file_id]
-        snippet = _snippet(texts[i], query, full_text) if query else ""
+        if not query:
+            snippet = ""
+        elif meta.file_id in closest and meta.file_id not in worded:
+            snippet = _passage(texts[i], closest[meta.file_id], entry.file.revision) or _snippet(texts[i], query, False)
+        else:
+            snippet = _snippet(texts[i], query, full_text)
         hits.append(Hit(entry, note_title(entry.file, meta.frontmatter), tag_names.get(meta.file_id, []), snippet))
     return hits
 
@@ -129,7 +163,29 @@ def _snippet(data: bytes, query: str, full_text: bool) -> str:
                 [SEARCH_CONFIG, body, SEARCH_CONFIG, query, HEADLINE_OPTIONS],
             )
             body = cursor.fetchone()[0]
-    snippet = " ".join(body.split())
+    return _shorten(body)
+
+
+def _passage(data: bytes, chunk, revision: int) -> str:
+    """The passage a semantic match found, if it's from this revision,
+    without its heading."""
+    if chunk.revision != revision:
+        return ""
+    text = data.decode("utf-8", errors="replace").replace("\x00", "")
+    return _shorten(plain_text(_HEADING_LINE.sub("", text[chunk.start : chunk.end])))
+
+
+def _fuse(*rankings) -> list:
+    """Reciprocal rank fusion: the ids of every ranking, best first."""
+    scores: dict = {}
+    for ranking in rankings:
+        for rank, key in enumerate(ranking):
+            scores[key] = scores.get(key, 0) + 1 / (RRF_K + rank + 1)
+    return sorted(scores, key=lambda key: -scores[key])
+
+
+def _shorten(text: str) -> str:
+    snippet = " ".join(text.split())
     if len(snippet) <= SNIPPET_CHARS:
         return snippet
     # Cut without leaving half a <mark> tag, or one left open.

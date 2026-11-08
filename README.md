@@ -17,7 +17,8 @@ MCP first, UI second. The spec lives in the vault (`Projects/vJournal spec`).
   Things shared with you show up as `Shared/<owner>/<path>`.
 - `apps/files/models.py`: the index over the files (paths, owners,
   revisions, and for notes their links, tags, and frontmatter). Postgres
-  never holds file contents.
+  never holds file contents, though the search index (`tsvector` lexemes,
+  and embeddings, which can be partly turned back into text) comes close.
 - `apps/files/notefmt.py`: reads a note's frontmatter, `[[wikilinks]]`,
   `![[embeds]]`, and `#tags`. Pure functions; it never rewrites a note.
 - `apps/files/notes.py`: storing notes and attachments byte for byte,
@@ -31,9 +32,12 @@ MCP first, UI second. The spec lives in the vault (`Projects/vJournal spec`).
 - `apps/web/markdown.py`: rendering notes for the web UI (`/notes/`):
   CommonMark plus wikilinks, embeds, tags, and callouts. Raw HTML in a
   note is shown as text, never rendered.
-- `apps/files/search.py`: searching notes by words, tags, and folder,
-  over what the person can open. Full text is Postgres (`tsvector`); on
-  SQLite the words match file names only.
+- `apps/files/search.py`: searching notes by words, meaning, tags, and
+  folder, over what the person can open. Full text is Postgres
+  (`tsvector`); on SQLite the words match file names only.
+- `apps/files/embedding.py` and `apps/files/semantic.py`: semantic search.
+  Notes are cut into sections at their headings, each embedded by a local
+  model, and stored in pgvector as offsets plus a vector.
 
 ## Importing the vault
 
@@ -117,6 +121,31 @@ parser, reading them from the file store. It writes no revisions. Run it
 after a deploy that bumps `notefmt.PARSER_VERSION`; `--all` redoes every
 note.
 
+## Semantic search
+
+Search matches meaning as well as words: "burned out" finds a note about
+being exhausted at work. Both rankings are merged (reciprocal rank
+fusion), so the web UI and the MCP `search` tool need nothing new. A query
+with "quotes" or -excluded words stays words only.
+
+The model is `BAAI/bge-small-en-v1.5`, run in-process with fastembed (ONNX
+on the CPU, about 130 MB per worker), so notes never leave the server. The
+Docker image ships it and sets `EMBEDDING_MODEL`; without that setting
+(the default in development) search is keyword only. Other settings:
+`EMBEDDING_THREADS` (1), `EMBEDDING_MAX_DISTANCE` (0.40, the cosine distance
+past which a passage isn't a match), and `EMBEDDING_CACHE_DIR`.
+
+Writing a note re-chunks it in the same transaction, and a background
+thread embeds the new chunks after the commit. Unchanged sections keep
+their embeddings. `python manage.py embed_notes` fills in anything missed
+and runs after `reindex_notes` on every deploy; `--all` re-embeds
+everything, for a new model (one with a size other than 384 needs a
+migration too).
+
+It needs the pgvector extension. On the managed database, run
+`CREATE EXTENSION IF NOT EXISTS vector;` once as an admin (`doadmin`)
+before the first deploy with it, in case the `vjournal` user can't.
+
 ## Sign-in
 
 Pocket ID (`id.crowdersoup.com`) is the only way in: no passwords, no sign-up
@@ -187,7 +216,7 @@ uv run uvicorn config.asgi:application
 
 Merging to `main` deploys: once the tests pass, the `deploy` job in
 `.forgejo/workflows/test.yml` runs `kamal deploy` on the NUC runner, then
-`manage.py reindex_notes` in the new container. It needs these Actions
+`manage.py reindex_notes` and `manage.py embed_notes` in the new container. It needs these Actions
 secrets on the repo: `CROWDER_CLOUD_SSH_KEY` (the deploy user's private
 key) and everything in `.kamal/secrets.example`.
 

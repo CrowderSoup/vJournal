@@ -12,6 +12,7 @@ from django.contrib.postgres.search import SearchVectorField
 from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models import Q
+from pgvector.django import VectorField
 
 from .storage import revision_key
 
@@ -153,6 +154,35 @@ class NoteMeta(models.Model):
     # Lexemes and positions, not the text: Postgres still never holds file
     # contents. Weighted: title A, tags and headings B, folders C, body D.
     search = SearchVectorField(null=True, editable=False)
+
+
+# The size of apps.files.embedding's vectors (bge-small-en-v1.5). A model
+# with another size needs a migration for NoteChunk.embedding.
+EMBEDDING_DIMENSIONS = 384
+
+
+class NoteChunk(models.Model):
+    """A section of a note's current revision, for semantic search
+    (apps.files.semantic).
+
+    Offsets into the revision's text, not the text: Postgres still never
+    holds file contents. The embedding is null until it's been computed,
+    and `model` names the model that computed it.
+    """
+
+    file = models.ForeignKey(File, on_delete=models.CASCADE, related_name="chunks")
+    revision = models.PositiveIntegerField()
+    ordinal = models.PositiveSmallIntegerField()
+    start = models.PositiveIntegerField()
+    end = models.PositiveIntegerField()
+    # Of the text embedded (title, heading path, section), so a section that
+    # didn't change keeps its embedding across revisions.
+    sha256 = models.CharField(max_length=64)
+    model = models.CharField(max_length=100, blank=True)
+    embedding = VectorField(dimensions=EMBEDDING_DIMENSIONS, null=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["file", "ordinal"], name="notechunk_file_ordinal")]
 
 
 class Link(models.Model):

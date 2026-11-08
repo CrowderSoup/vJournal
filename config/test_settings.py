@@ -31,5 +31,8 @@ SOCIALACCOUNT_PROVIDERS = {
     }
 }
 
+# Off unless a test turns it on with a fake model (apps/files/tests/test_semantic.py).
+EMBEDDING_MODEL = ""
+
 PUBLIC_URL = "http://testserver"
 MCP_RESOURCE_URL = f"{PUBLIC_URL}/mcp"
