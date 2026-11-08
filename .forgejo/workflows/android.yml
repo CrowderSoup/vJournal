@@ -20,8 +20,8 @@ jobs:
       ANDROID_HOME: /opt/android-sdk
       CMDLINE_TOOLS: commandlinetools-linux-11076708_latest.zip
       CMDLINE_TOOLS_SHA256: 2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258
-      GRADLE_VERSION: 8.11.1
-      GRADLE_SHA256: f397b287023acdba1e9f6fc5ea72d22dd63669d59ed4a289a29b1a76eee151c6
+      GRADLE_VERSION: "8.13"
+      GRADLE_SHA256: 20f1b1176237254a6fc204d8434196fa11a4cfb387567519c61556e8710aed78
     steps:
       - uses: actions/checkout@v4
       - name: Install the JDK
@@ -38,7 +38,7 @@ jobs:
           # yes dies of SIGPIPE once sdkmanager stops reading; under pipefail
           # that fails the step, so ignore it.
           { yes || true; } | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" > /dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;35.0.0" > /dev/null
       - name: Install Gradle
         run: |
           curl -fsSLo /tmp/gradle.zip "https://services.gradle.org/distributions/gradle-$GRADLE_VERSION-bin.zip"

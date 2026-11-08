@@ -9,7 +9,7 @@ val keystore = System.getenv("VJOURNAL_KEYSTORE")
 
 android {
     namespace = "com.crowdersoup.vjournal"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.crowdersoup.vjournal"

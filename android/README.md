@@ -42,7 +42,7 @@ cat ~/.config/vjournal/android/password             # ANDROID_KEYSTORE_PASSWORD
 
 ## Building locally
 
-Gradle 8.11 with JDK 17, and the Android SDK (platform 35). Open `android/`
+Gradle 8.13 with JDK 17, and the Android SDK (platform 36). Open `android/`
 in Android Studio, or `gradle -p android assembleRelease` with
 `VJOURNAL_KEYSTORE` and `VJOURNAL_KEYSTORE_PASSWORD` set to sign. Google
 ships the build tools for x86 only, so on an arm64 Linux laptop let CI build
