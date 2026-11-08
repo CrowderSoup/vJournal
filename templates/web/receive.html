@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% load names %}
+{% block title %}Add to vJournal{% endblock %}
+{% block topbar %}
+  <div class="topbar">
+    <a class="round" href="{% url 'home' %}" data-back aria-label="Back"><svg class="i"><use href="#i-back"/></svg></a>
+    <span class="title">Add to vJournal</span>
+    <span class="round ghost" aria-hidden="true"></span>
+  </div>
+{% endblock %}
+{% block content %}
+  <form method="post" action="{% url 'receive' %}">
+    {% csrf_token %}
+    <div class="section" style="margin-top:4px">
+      <div class="card stack" style="padding:16px">
+        <label class="field"><span>What to add</span>
+          <textarea name="text" rows="5" required>{{ text }}</textarea>
+        </label>
+        <button class="btn" type="submit" name="where" value="today"><svg class="i"><use href="#i-calendar"/></svg>Add to today's note</button>
+      </div>
+    </div>
+
+    {% if lists %}
+      <div class="section">
+        <span class="label">Or add to a list</span>
+        <div class="card">{% for entry in lists %}
+          <button class="row-link" type="submit" name="where" value="list:{{ entry.file.id }}">
+            <span class="badge list"><svg class="i sm"><use href="#i-list"/></svg></span>
+            <span class="text"><span class="title">{{ entry.file.name|stripsuffix:".list" }}</span>{% if entry.role != "owner" %}<span class="meta">{{ entry.file.owner.username }}</span>{% endif %}</span>
+            <svg class="i sm end"><use href="#i-plus"/></svg>
+          </button>
+        {% endfor %}</div>
+        <p class="muted" style="margin:8px 4px 0">Each line becomes an item.</p>
+      </div>
+    {% endif %}
+
+    <div class="section">
+      <span class="label">Or make it a note</span>
+      <div class="card stack" style="padding:16px">
+        <label class="field"><span>Name</span>
+          <input type="text" name="name" value="{{ name }}" maxlength="200" autocomplete="off">
+        </label>
+        <button class="btn quiet" type="submit" name="where" value="note"><svg class="i"><use href="#i-edit"/></svg>Save as a new note</button>
+      </div>
+    </div>
+  </form>
+{% endblock %}

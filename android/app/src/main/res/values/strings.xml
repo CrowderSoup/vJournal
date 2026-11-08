@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">vJournal</string>
+    <string name="provider_authority" translatable="false">com.crowdersoup.vjournal.fileprovider</string>
+    <string name="asset_statements" translatable="false">[{\"relation\": [\"delegate_permission/common.handle_all_urls\"], \"target\": {\"namespace\": \"web\", \"site\": \"https://vjournal.crowdersoup.com\"}}]</string>
+    <!-- Keep in step with share_target in apps/web/pwa.py. -->
+    <string name="share_target" translatable="false">{\"action\": \"https://vjournal.crowdersoup.com/add\", \"method\": \"GET\", \"params\": {\"title\": \"title\", \"text\": \"text\", \"url\": \"url\"}}</string>
+</resources>
