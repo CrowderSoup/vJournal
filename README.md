@@ -134,8 +134,12 @@ Docker image ships it and sets `EMBEDDING_MODEL`; without that setting
 (the default in development) search is keyword only. Other settings:
 `EMBEDDING_THREADS` (1), `EMBEDDING_BATCH_SIZE` (8; memory grows fast with
 it, and fastembed's default of 256 got `embed_notes` killed for running out of
-memory), `EMBEDDING_MAX_DISTANCE` (0.40, the cosine distance past which a
-passage isn't a match), and `EMBEDDING_CACHE_DIR`.
+memory), `EMBEDDING_MIN_MARGIN` (0.15: a passage counts as a match only if it's at
+least that much closer to the query than the median passage is, since with
+this model nonsense queries are as close to everything as real ones are to
+their matches), and `EMBEDDING_CACHE_DIR`. Sections under about 300
+characters are merged with their neighbours, and a chunk with fewer than 5
+words is left out: near-empty chunks matched every query.
 
 Writing a note re-chunks it in the same transaction, and a background
 thread embeds the new chunks after the commit. Unchanged sections keep
