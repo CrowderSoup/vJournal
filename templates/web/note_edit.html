@@ -1,42 +1,5 @@
 {% extends "base.html" %}
 {% block title %}Editing {{ title }} · vJournal{% endblock %}
 {% block body_class %}editing{% endblock %}
-{% block topbar %}
-  <div class="topbar sticky">
-    <a class="round" href="{% url 'note' entry.file.id %}" aria-label="Cancel" data-cancel><svg class="i"><use href="#i-close"/></svg></a>
-    <span class="title"><span class="muted" style="font-weight:600">Editing</span> {{ title }}</span>
-    <button class="btn" type="submit" form="editor" data-save>Save</button>
-  </div>
-{% endblock %}
-{% block content %}
-  {% if conflict %}
-    <div class="notice" role="alert">
-      <p><strong>This note changed while you were editing.</strong> Someone, an agent, or your vault saved a newer version. Your text is still here. Saving now replaces their version, so compare first.</p>
-      {% if changes %}
-        <p class="label" style="margin:0">What changed since you opened it</p>
-        <div class="changes">{% for kind, line in changes %}<div class="{% if kind == '+' %}added{% else %}removed{% endif %}"><span aria-hidden="true">{{ kind }}</span> {{ line|default:" " }}</div>{% endfor %}</div>
-      {% endif %}
-      <details>
-        <summary>Their whole note</summary>
-        <pre class="theirs" data-theirs>{{ theirs }}</pre>
-      </details>
-      <div class="row" style="flex-wrap:wrap">
-        <button class="btn quiet" type="button" data-use-theirs hidden>Start over from theirs</button>
-        <a class="btn quiet" href="{% url 'note' entry.file.id %}" data-keep-theirs>Keep theirs, drop mine</a>
-      </div>
-    </div>
-  {% endif %}
-
-  <div class="tabs" role="tablist" data-tabs hidden>
-    <button type="button" role="tab" aria-selected="true" data-tab="write">Write</button>
-    <button type="button" role="tab" aria-selected="false" data-tab="preview" data-preview-url="{% url 'note-preview' entry.file.id %}">Preview</button>
-  </div>
-
-  <form id="editor" method="post" action="{% url 'note-edit' entry.file.id %}" data-editor="{{ entry.file.id }}" data-revision="{{ revision }}"{% if conflict %} data-conflict{% endif %}>
-    {% csrf_token %}
-    <input type="hidden" name="base_revision" value="{{ revision }}">
-    <textarea class="editor" name="text" aria-label="Note text" spellcheck="true" autocapitalize="sentences" data-text>{{ text }}</textarea>
-  </form>
-  <article class="paper preview" data-preview hidden aria-live="polite"><div class="note"></div></article>
-  <p class="muted editor-help" data-draft-note hidden><span data-draft-text>Brought back what you hadn't saved.</span> <button type="button" class="linkish" data-discard-draft>Discard it</button></p>
-{% endblock %}
+{% block topbar %}{% include "web/_editor_bar.html" %}{% endblock %}
+{% block content %}{% include "web/_editor_body.html" %}{% endblock %}
