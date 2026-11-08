@@ -12,7 +12,8 @@ jobs:
     runs-on: docker
     services:
       postgres:
-        image: postgres:18.4
+        # Postgres with pgvector, for semantic search.
+        image: pgvector/pgvector:0.8.2-pg18
         env:
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: vjournal
@@ -111,3 +112,8 @@ jobs:
       # nothing and takes a moment.
       - name: Re-index stale notes
         run: kamal app exec --reuse "python manage.py reindex_notes"
+      # Then embed the chunks that have no embedding yet, for semantic
+      # search. After the first deploy with it, that's only what a
+      # restart interrupted.
+      - name: Embed notes
+        run: kamal app exec --reuse "python manage.py embed_notes"

@@ -1,0 +1,285 @@
+import hashlib
+import math
+import re
+import threading
+
+import pytest
+from django.core.management import call_command
+from django.db import connection
+
+from apps.files import embedding, notefmt, notes, semantic, sharing
+from apps.files.models import EMBEDDING_DIMENSIONS, File, Folder, NoteChunk
+from apps.files.search import _fuse, search
+from apps.users.models import User
+
+postgres_only = pytest.mark.skipif(connection.vendor != "postgresql", reason="semantic search needs Postgres")
+
+# The fake model's idea of meaning: these words are the same word.
+SYNONYMS = {"jog": "run", "jogging": "run", "ran": "run", "running": "run", "exhausted": "tired", "burned": "tired"}
+
+
+class FakeModel:
+    """Bag of words hashed into a vector. Texts sharing words (or synonyms)
+    are close; texts sharing none are at distance 1."""
+
+    def __init__(self):
+        self.embedded: list[str] = []
+
+    def _vector(self, text):
+        v = [0.0] * EMBEDDING_DIMENSIONS
+        for word in re.findall(r"[a-z]+", text.lower()):
+            word = SYNONYMS.get(word, word)
+            v[int(hashlib.sha256(word.encode()).hexdigest(), 16) % EMBEDDING_DIMENSIONS] += 1
+        norm = math.sqrt(sum(x * x for x in v)) or 1
+        return [x / norm for x in v]
+
+    def passage_embed(self, texts):
+        self.embedded += texts
+        return [self._vector(t) for t in texts]
+
+    def query_embed(self, text):
+        return [self._vector(text)]
+
+
+@pytest.fixture
+def model(settings, monkeypatch):
+    settings.EMBEDDING_MODEL = "fake"
+    settings.EMBEDDING_MAX_DISTANCE = 0.95
+    fake = FakeModel()
+    monkeypatch.setattr(embedding, "_load", lambda name: fake)
+    monkeypatch.setattr(embedding, "_loaded", None)
+    # Writes would embed in a background thread after the commit; these
+    # tests embed when they choose to.
+    monkeypatch.setattr(semantic, "embed_soon", lambda file_id: None)
+    return fake
+
+
+@pytest.fixture
+def aaron(db):
+    return User.objects.create_user("aaron")
+
+
+@pytest.fixture
+def avery(db):
+    return User.objects.create_user("avery")
+
+
+def note(owner, path, text):
+    folder = None
+    *parents, name = path.split("/")
+    for part in parents:
+        folder, _ = Folder.objects.get_or_create(owner=owner, parent=folder, name=part)
+    return notes.create_file(owner, folder, name, text.encode(), author=owner, ops=[{"op": "create"}])
+
+
+def paths(hits):
+    return [h.entry.path for h in hits]
+
+
+@pytest.fixture
+def vault(aaron, model):
+    note(aaron, "Fitness/Log.md", "# Log\n## Tuesday\nWent jogging by the river. Knees fine.\n")
+    note(aaron, "Work/Reflections.md", "# Reflections\nExhausted every evening, dread the laptop.\n")
+    note(aaron, "Recipes/Lasagna.md", "---\ntags: [food]\n---\n# Lasagna\nRicotta, basil, noodles.\n")
+    semantic.embed_pending()
+    return aaron
+
+
+# --- chunks (pure) -------------------------------------------------------------------
+
+
+def test_headings_skip_code_and_frontmatter():
+    text = "---\ntitle: x\n---\n# One\n```\n# not a heading\n```\n## Two ##\n#tag\n"
+    _, body_start = notefmt.split_frontmatter(text)
+    found = notefmt.headings(text, body_start)
+    assert [(h.level, h.text) for h in found] == [(1, "One"), (2, "Two")]
+    assert text[found[0].start : found[0].end] == "# One"
+
+
+def test_chunks_cut_at_headings_with_the_heading_path_as_context():
+    text = "# Log\nIntro line.\n# Week\n## Monday\nGym.\n## Tuesday\nRan 5k.\n# Empty\n"
+    found = embedding.chunks(text, 0, "Log")
+    assert [c.text for c in found] == [
+        "Log\n\n# Log\nIntro line.",  # a heading that repeats the title isn't repeated
+        "Log › Week › Monday\n\n## Monday\nGym.",
+        "Log › Week › Tuesday\n\n## Tuesday\nRan 5k.",
+    ]  # "# Week" and "# Empty" have nothing under them of their own
+    assert text[found[2].start : found[2].end] == "## Tuesday\nRan 5k."
+
+
+def test_chunks_skip_frontmatter():
+    text = "---\ntags: [a]\n---\nBody.\n"
+    parsed = notefmt.parse(text)
+    (chunk,) = embedding.chunks(text, parsed.body_start, "Note")
+    assert text[chunk.start : chunk.end] == "Body."
+
+
+def test_long_sections_are_cut_at_blank_lines_and_capped(monkeypatch):
+    para = ("word " * 100).strip()  # 499 characters
+    text = "\n\n".join([para] * 7)
+    found = embedding.chunks(text, 0, "T")
+    assert all(c.end - c.start <= embedding.MAX_CHUNK_CHARS for c in found)
+    assert [text[c.start : c.end].count(para) for c in found] == [2, 2, 2, 1]
+    assert "".join(text[c.start : c.end] for c in found).replace("\n", "") == text.replace("\n", "")
+
+    monkeypatch.setattr(embedding, "MAX_CHUNKS", 2)
+    assert len(embedding.chunks(text, 0, "T")) == 2
+
+
+def test_one_huge_paragraph_is_cut_at_spaces():
+    text = "x" * 10 + " " + "y" * 2000
+    found = embedding.chunks(text, 0, "T")
+    assert [c.end - c.start for c in found] == [1500, 511]
+
+
+def test_rank_fusion_rewards_being_in_both():
+    assert _fuse(["a", "b", "c"], ["c", "d"]) == ["c", "a", "b", "d"]
+    assert _fuse(["a", "b"], []) == ["a", "b"]
+
+
+# --- index and embeddings (Postgres) -------------------------------------------------
+
+
+@postgres_only
+def test_writing_a_note_chunks_it_and_embedding_fills_them_in(aaron, model):
+    log = note(aaron, "Log.md", "# Log\n## Mon\nGym.\n## Tue\nRan.\n")
+    chunks = list(NoteChunk.objects.filter(file=log).order_by("ordinal"))
+    assert [(c.ordinal, c.revision, c.embedding) for c in chunks] == [(0, 1, None), (1, 1, None)]
+
+    assert semantic.embed_pending() == 2
+    assert NoteChunk.objects.filter(file=log, model="fake", embedding__isnull=False).count() == 2
+    assert semantic.embed_pending() == 0
+
+
+@postgres_only
+def test_unchanged_sections_keep_their_embeddings(aaron, model):
+    log = note(aaron, "Log.md", "# Log\n## Mon\nGym.\n## Tue\nRan.\n")
+    semantic.embed_pending()
+    model.embedded.clear()
+
+    notes.write_file(log.id, b"# Log\n## Mon\nGym.\n## Tue\nRan.\n## Wed\nSwam.\n", author=aaron, ops=[])
+    assert NoteChunk.objects.filter(file=log, embedding__isnull=True).count() == 1
+    assert semantic.embed_pending() == 1
+    assert model.embedded == ["Log › Wed\n\n## Wed\nSwam."]
+
+
+@postgres_only
+def test_a_write_embeds_its_note_after_commit(aaron, model, monkeypatch, django_capture_on_commit_callbacks):
+    queued = []
+    monkeypatch.setattr(semantic, "embed_soon", queued.append)
+    with django_capture_on_commit_callbacks(execute=True):
+        log = note(aaron, "Log.md", "Gym.\n")
+    assert queued == [log.id]
+
+
+@postgres_only
+@pytest.mark.django_db(transaction=True)
+def test_the_background_thread_embeds_and_exits(settings, monkeypatch):
+    settings.EMBEDDING_MODEL = "fake"
+    monkeypatch.setattr(embedding, "_load", lambda name: FakeModel())
+    monkeypatch.setattr(embedding, "_loaded", None)
+    aaron = User.objects.create_user("aaron")
+    log = note(aaron, "Log.md", "Gym.\n")  # commits, then embed_soon starts the thread
+
+    worker = semantic._worker
+    assert isinstance(worker, threading.Thread)
+    worker.join(timeout=10)
+    assert semantic._worker is None
+    assert NoteChunk.objects.get(file=log).model == "fake"
+
+
+@postgres_only
+def test_embed_notes_command(vault, capsys):
+    NoteChunk.objects.update(embedding=None, model="")
+    call_command("embed_notes")
+    assert "embedded 3 chunks of 3 with fake" in capsys.readouterr().out
+    call_command("embed_notes")
+    assert "embedded 0 chunks" in capsys.readouterr().out
+    call_command("embed_notes", "--all")
+    assert "embedded 3 chunks" in capsys.readouterr().out
+
+
+def test_embed_notes_does_nothing_when_off(db, capsys):
+    call_command("embed_notes")
+    assert "semantic search is off" in capsys.readouterr().out
+
+
+@postgres_only
+def test_reindex_builds_chunks_for_notes_from_before(vault):
+    NoteChunk.objects.all().delete()
+    call_command("reindex_notes", "--all")
+    assert NoteChunk.objects.count() == 3
+
+
+# --- search by meaning (Postgres) ---------------------------------------------------
+
+
+@postgres_only
+def test_meaning_finds_notes_without_the_words(vault):
+    (hit,) = search(vault, "burned out")
+    assert hit.entry.path == "Work/Reflections.md"
+    assert hit.snippet == "Exhausted every evening, dread the laptop."  # the passage, nothing to mark
+
+
+@postgres_only
+def test_words_and_meaning_merge(vault):
+    note(vault, "Running shoes.md", "# Running shoes\nNeed new ones.\n")
+    semantic.embed_pending()
+    hits = search(vault, "running")
+    # Both have "running" (stemmed); only the log means it by "jogging".
+    assert set(paths(hits)) == {"Running shoes.md", "Fitness/Log.md"}
+    log = next(h for h in hits if h.entry.path == "Fitness/Log.md")
+    assert log.snippet == "Went jogging by the river. Knees fine."
+
+
+@postgres_only
+def test_a_word_match_keeps_its_marked_snippet(vault):
+    (hit,) = search(vault, "river")
+    assert "<mark>river</mark>" in hit.snippet
+
+
+@postgres_only
+def test_quotes_and_exclusions_mean_words_only(vault):
+    assert search(vault, '"burned out"') == []
+    assert search(vault, "burned -laptop") == []
+
+
+@postgres_only
+def test_far_passages_dont_count(vault, settings):
+    settings.EMBEDDING_MAX_DISTANCE = 0.5
+    assert search(vault, "tired") == []  # one shared word in a long passage is too far
+    settings.EMBEDDING_MAX_DISTANCE = 0.95
+    assert paths(search(vault, "tired")) == ["Work/Reflections.md"]
+    assert search(vault, "kayak") == []
+
+
+@postgres_only
+def test_filters_apply_to_meaning_too(vault):
+    assert search(vault, "burned out", path="Fitness") == []
+    assert search(vault, "burned out", tags=["food"]) == []
+
+
+@postgres_only
+def test_meaning_sees_only_what_you_can_open(vault, avery):
+    assert search(avery, "burned out") == []
+    sharing.share(vault, Folder.objects.get(owner=vault, name="Work"), "avery", "read")
+    assert paths(search(avery, "burned out")) == ["Shared/aaron/Work/Reflections.md"]
+
+    notes.mark_deleted(File.objects.get(owner=vault, name="Reflections.md"))
+    assert search(vault, "burned out") == []
+
+
+@postgres_only
+def test_an_unavailable_model_means_words_only(vault, monkeypatch):
+    def broken(text):
+        raise embedding.Unavailable("no model")
+
+    monkeypatch.setattr(embedding, "embed_query", broken)
+    assert search(vault, "burned out") == []
+    assert paths(search(vault, "river")) == ["Fitness/Log.md"]
+
+
+@postgres_only
+def test_off_means_words_only(vault, settings):
+    settings.EMBEDDING_MODEL = ""
+    assert search(vault, "burned out") == []

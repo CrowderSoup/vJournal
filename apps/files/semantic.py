@@ -1,0 +1,156 @@
+"""Semantic search's index: notes cut into chunks (apps.files.embedding),
+each with its embedding, and finding the chunks closest to a query.
+
+A note's chunks are rebuilt with the rest of its index (notes.index_note),
+in the same transaction, without embeddings. Embedding runs after the
+commit in one background thread per process, so a write never waits for
+the model, or holds its row lock while the model runs. manage.py
+embed_notes fills in whatever that missed (a process that exited first, a
+model that failed to load). A chunk whose text didn't change keeps its
+embedding across revisions.
+
+Postgres only, like full-text search.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+
+from django.conf import settings
+from django.db import connections, transaction
+from django.db.models import Q
+from pgvector.django import CosineDistance
+
+from . import embedding, notefmt, notes
+from .models import File, NoteChunk
+from .storage import get_store
+
+log = logging.getLogger(__name__)
+
+
+def index_chunks(file: File, text: str, parsed: notefmt.ParsedNote) -> None:
+    """Replace the note's chunks with its current text's, reusing
+    embeddings whose text is unchanged. Call inside index_note's transaction."""
+    found = embedding.chunks(text, parsed.body_start, notes.note_title(file, parsed.frontmatter))
+    model = embedding.model_name()
+    kept = {}
+    if model:
+        kept = dict(
+            NoteChunk.objects.filter(file=file, model=model, embedding__isnull=False).values_list("sha256", "embedding")
+        )
+    NoteChunk.objects.filter(file=file).delete()
+    NoteChunk.objects.bulk_create(
+        NoteChunk(
+            file=file,
+            revision=file.revision,
+            ordinal=i,
+            start=chunk.start,
+            end=chunk.end,
+            sha256=chunk.sha256,
+            model=model if chunk.sha256 in kept else "",
+            embedding=kept.get(chunk.sha256),
+        )
+        for i, chunk in enumerate(found)
+    )
+    if model and any(chunk.sha256 not in kept for chunk in found):
+        file_id = file.id
+        transaction.on_commit(lambda: embed_soon(file_id))
+
+
+def _missing(model: str) -> Q:
+    return Q(embedding__isnull=True) | ~Q(model=model)
+
+
+def embed_pending(file_ids=None) -> int:
+    """Embed the chunks that have no embedding from the current model, of
+    these notes or of every note. Returns how many it embedded."""
+    model = embedding.model_name()
+    if not model:
+        return 0
+    pending = NoteChunk.objects.filter(_missing(model), file__deleted_at__isnull=True)
+    if file_ids is not None:
+        pending = pending.filter(file_id__in=file_ids)
+    return sum(_embed_file(file_id, model) for file_id in set(pending.values_list("file_id", flat=True)))
+
+
+def _embed_file(file_id, model: str) -> int:
+    file = File.objects.filter(pk=file_id).first()
+    if file is None:
+        return 0
+    rows = list(NoteChunk.objects.filter(_missing(model), file=file, revision=file.revision))
+    if not rows:
+        return 0
+    # The chunks' text is worked out again from the note: Postgres has only
+    # offsets. A row whose text isn't found is from a revision that's being
+    # replaced; the next index_note makes its own.
+    text = get_store().get(file.storage_key).decode("utf-8", errors="replace")
+    parsed = notefmt.parse(text)
+    by_sha = {
+        c.sha256: c for c in embedding.chunks(text, parsed.body_start, notes.note_title(file, parsed.frontmatter))
+    }
+    rows = [row for row in rows if row.sha256 in by_sha]
+    for row, vector in zip(rows, embedding.embed_documents([by_sha[row.sha256].text for row in rows])):
+        row.embedding = vector
+        row.model = model
+    # Rows deleted meanwhile (a newer revision came in) just don't update.
+    NoteChunk.objects.bulk_update(rows, ["embedding", "model"])
+    return len(rows)
+
+
+_pending: set = set()
+_worker: threading.Thread | None = None
+_lock = threading.Lock()
+
+
+def embed_soon(file_id) -> None:
+    """Embed the note's missing chunks in this process's background thread."""
+    global _worker
+    with _lock:
+        _pending.add(file_id)
+        if _worker is None:
+            _worker = threading.Thread(target=_work, name="embed-notes", daemon=True)
+            _worker.start()
+
+
+def _work() -> None:
+    global _worker
+    while True:
+        with _lock:
+            if not _pending:
+                _worker = None
+                return
+            file_ids = list(_pending)
+            _pending.clear()
+        try:
+            embed_pending(file_ids)
+        except Exception:
+            log.exception("embedding notes failed; manage.py embed_notes fills them in")
+        finally:
+            connections.close_all()  # this thread's connections only
+
+
+def closest(file_ids, query: str, limit: int) -> dict:
+    """file_id -> its chunk closest to the query, among these notes (a
+    queryset of ids), closest first. Chunks further than
+    settings.EMBEDDING_MAX_DISTANCE don't count: vector search always finds
+    *something*, and past that it's noise. Empty if the model is off or
+    unavailable."""
+    if not embedding.enabled():
+        return {}
+    try:
+        vector = embedding.embed_query(query)
+    except embedding.Unavailable:
+        log.warning("semantic search unavailable; keyword only", exc_info=True)
+        return {}
+    rows = (
+        NoteChunk.objects.filter(file_id__in=file_ids, model=embedding.model_name(), embedding__isnull=False)
+        .annotate(distance=CosineDistance("embedding", vector))
+        .filter(distance__lt=settings.EMBEDDING_MAX_DISTANCE)
+        .defer("embedding")
+        .order_by("distance")[: limit * 4]
+    )
+    best: dict = {}
+    for row in rows:
+        best.setdefault(row.file_id, row)
+    return dict(list(best.items())[:limit])

@@ -36,8 +36,8 @@ from dataclasses import dataclass, field
 # Bump when parse() would find something different in the same text, or
 # when what apps.files.notes.index_note stores changes. The next import (or
 # manage.py reindex_notes) then re-indexes every note, without writing
-# revisions. 2: the full-text search vector.
-PARSER_VERSION = 2
+# revisions. 2: the full-text search vector. 3: chunks for semantic search.
+PARSER_VERSION = 3
 
 _BOM = "﻿"
 _DELIMITER = re.compile(r"---[ \t]*")
@@ -49,6 +49,7 @@ _FENCE_PREFIX = r"(?:[ \t]*>)*[ \t]*"  # indentation, > quotes and callouts
 _FENCE_OPEN = re.compile(rf"^{_FENCE_PREFIX}(`{{3,}}|~{{3,}})(.*)$")
 _BACKTICKS = re.compile(r"`+")
 _BLANK_LINE = re.compile(r"\n[ \t>]*(?=\n)")
+_HEADING = re.compile(r"^(#{1,6})[ \t]+(.*?\S)[ \t#]*$", re.MULTILINE)
 
 
 @dataclass(frozen=True)
@@ -78,6 +79,14 @@ class ParsedNote:
     body_start: int = 0  # offset of the first character after the frontmatter
     links: list[WikiLink] = field(default_factory=list)
     tags: list[TagRef] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class Heading:
+    level: int  # 1 for #, 6 for ######
+    text: str
+    start: int  # offset of the line's first #
+    end: int  # offset of the end of the line
 
 
 def tag_key(name: str) -> str:
@@ -112,6 +121,15 @@ def parse(text: str) -> ParsedNote:
             tags.setdefault(tag_key(name), TagRef(name)).in_body = True
     note.tags = list(tags.values())
     return note
+
+
+def headings(text: str, start: int = 0) -> list[Heading]:
+    """The ATX headings (# to ######) at or after `start`, outside code."""
+    masked = _mask_code(text, start)
+    return [
+        Heading(len(m.group(1)), text[m.start(2) : m.end(2)], m.start(), m.end())
+        for m in _HEADING.finditer(masked, start)
+    ]
 
 
 def split_frontmatter(text: str) -> tuple[str | None, int]:
