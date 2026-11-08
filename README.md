@@ -132,13 +132,16 @@ The model is `BAAI/bge-small-en-v1.5`, run in-process with fastembed (ONNX
 on the CPU, about 130 MB per worker), so notes never leave the server. The
 Docker image ships it and sets `EMBEDDING_MODEL`; without that setting
 (the default in development) search is keyword only. Other settings:
-`EMBEDDING_THREADS` (1), `EMBEDDING_MAX_DISTANCE` (0.40, the cosine distance
-past which a passage isn't a match), and `EMBEDDING_CACHE_DIR`.
+`EMBEDDING_THREADS` (1), `EMBEDDING_BATCH_SIZE` (8; memory grows fast with
+it, and fastembed's default of 256 got `embed_notes` killed for running out of
+memory), `EMBEDDING_MAX_DISTANCE` (0.40, the cosine distance past which a
+passage isn't a match), and `EMBEDDING_CACHE_DIR`.
 
 Writing a note re-chunks it in the same transaction, and a background
 thread embeds the new chunks after the commit. Unchanged sections keep
 their embeddings. `python manage.py embed_notes` fills in anything missed
-and runs after `reindex_notes` on every deploy; `--all` re-embeds
+(printing progress; a note that fails is skipped and reported, and the
+command exits non-zero) and runs after `reindex_notes` on every deploy; `--all` re-embeds
 everything, for a new model (one with a size other than 384 needs a
 migration too).
 
