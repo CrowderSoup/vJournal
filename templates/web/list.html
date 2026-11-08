@@ -14,7 +14,7 @@
         {% if can_edit %}
           <form class="row" method="post" action="{% url 'list-op' state.file.id %}">
             {% csrf_token %}<input type="hidden" name="op" value="set_title">
-            <input type="text" name="title" value="{{ state.doc.title }}" required maxlength="200" aria-label="List name">
+            <input type="text" name="title" value="{{ state.doc.title }}" required maxlength="200" aria-label="List name" data-autofocus>
             <button class="btn" type="submit">Rename</button>
           </form>
         {% endif %}

@@ -57,7 +57,7 @@ def home(request):
     else:
         shortcuts = [
             {"label": "Lists", "icon": "list", "url": reverse("lists")},
-            {"label": "New list", "icon": "plus", "url": reverse("new")},
+            {"label": "New list", "icon": "plus", "url": reverse("new") + "#list"},
             {"label": "Shared with you", "icon": "people", "url": reverse("lists") + "#shared"},
             {"label": "Recently deleted", "icon": "restore", "url": reverse("deleted")},
         ]
@@ -104,10 +104,10 @@ def create_list(request):
         state = services.create_list(request.user, request.POST.get("title", ""), folder=folder)
     except (listfmt.ListFormatError, ValidationError, PermissionDenied) as exc:
         messages.error(request, _message(exc))
-        return redirect("new")
+        return redirect(_new_url(folder))
     except IntegrityError:
         messages.error(request, "There's already a list with that name there.")
-        return redirect("new")
+        return redirect(_new_url(folder))
     return redirect("list", file_id=state.file.id)
 
 
@@ -116,16 +116,18 @@ def create_list(request):
 def create_folder(request):
     parent = _folder_or_none(request.POST.get("parent"))
     try:
-        sharing.create_folder(request.user, request.POST.get("name", "").strip(), parent=parent)
+        created = sharing.create_folder(request.user, request.POST.get("name", "").strip(), parent=parent)
     except (ValidationError, PermissionDenied) as exc:
         messages.error(request, _message(exc))
-        return redirect("new")
+        return redirect(_new_url(parent))
     except IntegrityError:
         messages.error(request, "There's already a folder with that name there.")
-        return redirect("new")
-    else:
+        return redirect(_new_url(parent))
+    if created.parent_id is None:
         messages.success(request, "Folder created. Share it from Lists and folders.")
-    return redirect("lists")
+        return redirect("lists")
+    messages.success(request, "Folder created.")
+    return redirect(_folder_url(request.user, created))
 
 
 @login_required
@@ -234,7 +236,7 @@ def share_page(request, kind, target_id):
             "kind": kind,
             "path": display_path(request.user, target),
             "shares": sharing.shares_of(request.user, target),
-            "back": reverse("list", args=[target.id]) if kind == "list" else reverse("home"),
+            "back": reverse("list", args=[target.id]) if kind == "list" else _folder_url(request.user, target),
         },
     )
 
@@ -418,14 +420,24 @@ def note_detail(request, file_id):
         source["title"] = display_title(source["path"], source["title"])
         for link in source["links"]:
             link["context"] = " ".join(note_search.plain_text(link["context"]).split())
-    links_out = []
-    seen = set()
+    seen: set = set()
+    targets = []
     for link in file.links_out.all():
         if link.target_id and link.target_id not in seen and link.target_id != file.id:
             target = vault.entries.get(link.target_id)
             if target is not None and target.file.kind == File.Kind.NOTE:
                 seen.add(link.target_id)
-                links_out.append({"id": target.file.id, "title": display_title(target.path, target.file.name.removesuffix(".md"))})
+                targets.append(target)
+    frontmatters = (
+        dict(NoteMeta.objects.filter(file_id__in=seen).values_list("file_id", "frontmatter")) if seen else {}
+    )
+    links_out = [
+        {
+            "id": target.file.id,
+            "title": display_title(target.path, note_title(target.file, frontmatters.get(target.file.id) or {})),
+        }
+        for target in targets
+    ]
     return render(
         request,
         "web/note.html",
@@ -465,25 +477,22 @@ def note_edit(request, file_id):
         except services.Conflict as exc:
             file.refresh_from_db()
             theirs = get_store().get(file.storage_key).decode("utf-8", errors="replace")
-            return render(
+            return _editor_page(
                 request,
-                "web/note_edit.html",
-                {
-                    "entry": entry,
-                    "text": text,
-                    "revision": exc.current_revision,
-                    "theirs": theirs,
-                    "changes": _changes_since(file, base, theirs),
-                    "conflict": True,
-                },
+                entry,
+                text,
+                exc.current_revision,
                 status=409,
+                theirs=theirs,
+                changes=_changes_since(file, base, theirs),
+                conflict=True,
             )
         except ValidationError as exc:
             messages.error(request, _message(exc))
-            return render(request, "web/note_edit.html", {"entry": entry, "text": text, "revision": base}, status=400)
+            return _editor_page(request, entry, text, base, status=400)
         return redirect("note", file_id=file.id)
     text = get_store().get(file.storage_key).decode("utf-8", errors="replace")
-    return render(request, "web/note_edit.html", {"entry": entry, "text": text, "revision": file.revision})
+    return _editor_page(request, entry, text, file.revision)
 
 
 @login_required
@@ -514,7 +523,7 @@ def create_note(request):
             state = editing.create_note(request.user, path, "")
     except (ValidationError, PermissionDenied, File.DoesNotExist) as exc:
         messages.error(request, _message(exc) if not isinstance(exc, File.DoesNotExist) else "You can't add notes there.")
-        return redirect(reverse("new") + (f"?folder={folder.pk}" if folder else ""))
+        return redirect(_new_url(folder))
     return redirect("note-edit", file_id=state.file.id)
 
 
@@ -753,3 +762,28 @@ def _message(exc) -> str:
     if isinstance(exc, ValidationError):
         return "; ".join(exc.messages)
     return str(exc) or "You can't do that."
+
+
+def _new_url(folder) -> str:
+    """Back to New, still aimed at the folder the form was using."""
+    if folder is None:
+        return reverse("new")
+    return reverse("new") + "?" + urllib.parse.urlencode({"folder": str(folder.pk)})
+
+
+def _folder_url(user, folder) -> str:
+    return reverse("notes") + "?" + urllib.parse.urlencode({"path": display_path(user, folder)})
+
+
+def _editor_page(request, entry, text, revision, *, status=200, **extra):
+    """The note editor. `title` is the name the note page shows, not the file name."""
+    meta = NoteMeta.objects.filter(file=entry.file).first()
+    frontmatter = meta.frontmatter if meta else {}
+    context = {
+        "entry": entry,
+        "text": text,
+        "revision": revision,
+        "title": display_title(entry.path, note_title(entry.file, frontmatter)),
+        **extra,
+    }
+    return render(request, "web/note_edit.html", context, status=status)

@@ -41,7 +41,7 @@
         <a class="pill" href="{{ item.url }}"><svg class="i"><use href="#i-list"/></svg><span class="name">{{ item.name }}</span></a>
       {% endfor %}
       {% if shell.has_notes %}<a class="pill" href="{% url 'today' %}"><svg class="i"><use href="#i-calendar"/></svg><span class="name">Today's note</span></a>{% endif %}
-      <a class="pill" href="{% url 'new' %}"><svg class="i"><use href="#i-plus"/></svg><span class="name">New list</span></a>
+      <a class="pill" href="{% url 'new' %}#list"><svg class="i"><use href="#i-plus"/></svg><span class="name">New list</span></a>
     </div>
   </div>
 {% endblock %}

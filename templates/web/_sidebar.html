@@ -18,7 +18,7 @@
         {% if item.meta %}<span class="count">{{ item.meta }}</span>{% endif %}
       </a>
     {% endfor %}
-    <a class="nav-link" href="{% url 'new' %}"><svg class="i sm"><use href="#i-plus"/></svg><span class="name">New list</span></a>
+    <a class="nav-link" href="{% url 'new' %}#list"><svg class="i sm"><use href="#i-plus"/></svg><span class="name">New list</span></a>
   </div>
 
   {% if shell.folders %}

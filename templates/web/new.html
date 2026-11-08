@@ -13,7 +13,7 @@
     <form class="card stack" style="padding:16px" method="post" action="{% url 'create-note' %}">
       {% csrf_token %}
       <label class="field"><span>Name</span>
-        <input type="text" name="name" placeholder="Garden plan" required maxlength="200" autocomplete="off" autofocus enterkeyhint="go">
+        <input type="text" name="name" placeholder="Garden plan" required maxlength="200" autocomplete="off" enterkeyhint="go">
       </label>
       {% if folders %}
         <label class="field"><span>Folder</span>
@@ -61,6 +61,14 @@
       <label class="field"><span>Name</span>
         <input type="text" name="name" placeholder="Household" required maxlength="255" autocomplete="off">
       </label>
+      {% if folders %}
+        <label class="field"><span>Inside</span>
+          <select name="parent">
+            <option value="">Top level</option>
+            {% for folder, path in folders %}<option value="{{ folder.id }}"{% if chosen == folder.id|stringformat:"s" %} selected{% endif %}>{{ path }}</option>{% endfor %}
+          </select>
+        </label>
+      {% endif %}
       <button class="btn quiet" type="submit"><svg class="i"><use href="#i-folder"/></svg>Create folder</button>
       <p class="muted" style="margin:0">Share a folder and everything in it is shared, including notes and lists added later.</p>
     </form>

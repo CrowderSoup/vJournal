@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% load names %}
 {% block title %}Share {{ path }} · vJournal{% endblock %}
 {% block topbar %}
   <div class="topbar">
@@ -9,7 +10,7 @@
 {% endblock %}
 {% block content %}
   <div class="page-head">
-    <h1>{{ path|cut:".list" }}</h1>
+    <h1>{{ path|stripsuffix:".list" }}</h1>
     <p class="muted">{% if kind == "folder" %}A folder. Everything in it is shared, including lists added later.{% else %}A list.{% endif %}</p>
   </div>
 

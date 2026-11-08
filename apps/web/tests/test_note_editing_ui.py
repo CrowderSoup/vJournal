@@ -138,3 +138,11 @@ def test_only_owners_move_or_delete(client, aaron, avery, plan):
 def test_the_editor_hides_the_bottom_bar(me, plan):
     page = me.get(f"/n/{plan.id}/edit").content.decode()
     assert 'class="editing"' in page and 'form="editor"' in page
+
+
+def test_the_editor_uses_the_notes_title(me, aaron):
+    made = editing.create_note(aaron, "my.md.notes", "---\ntitle: The garden\n---\nSeeds.\n")
+    page = me.get(f"/n/{made.file.id}/edit").content.decode()
+    assert "Editing The garden" in page and "my.md.notes" not in page.split("<textarea", 1)[0]
+    me.post(f"/n/{made.file.id}/delete")
+    assert "my.md.notes" in me.get("/deleted").content.decode()

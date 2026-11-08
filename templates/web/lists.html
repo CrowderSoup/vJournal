@@ -1,10 +1,11 @@
 {% extends "base.html" %}
+{% load names %}
 {% block title %}Lists · vJournal{% endblock %}
 {% block topbar %}
   <div class="topbar">
     <a class="round" href="{% url 'home' %}" data-back aria-label="Back"><svg class="i"><use href="#i-back"/></svg></a>
     <span class="title">Lists and folders</span>
-    <a class="round" href="{% url 'new' %}" aria-label="New list"><svg class="i"><use href="#i-plus"/></svg></a>
+    <a class="round" href="{% url 'new' %}#list" aria-label="New list"><svg class="i"><use href="#i-plus"/></svg></a>
   </div>
 {% endblock %}
 {% block content %}
@@ -14,7 +15,7 @@
       <div class="card">{% for entry in own %}
         <a class="row-link" href="{% url 'list' entry.file.id %}">
           <span class="badge list"><svg class="i sm"><use href="#i-list"/></svg></span>
-          <span class="text"><span class="title">{{ entry.file.name|cut:".list" }}</span>{% if entry.file.folder %}<span class="meta">{{ entry.file.folder.path }}</span>{% endif %}</span>
+          <span class="text"><span class="title">{{ entry.file.name|stripsuffix:".list" }}</span>{% if entry.file.folder %}<span class="meta">{{ entry.file.folder.path }}</span>{% endif %}</span>
           <svg class="i sm end"><use href="#i-chevron"/></svg>
         </a>
       {% endfor %}</div>
@@ -29,7 +30,7 @@
       <div class="card">{% for entry in shared %}
         <a class="row-link" href="{% url 'list' entry.file.id %}">
           <span class="badge list"><svg class="i sm"><use href="#i-list"/></svg></span>
-          <span class="text"><span class="title">{{ entry.file.name|cut:".list" }}</span><span class="meta">{{ entry.file.owner.username }}{% if entry.file.folder %} · {{ entry.file.folder.path }}{% endif %}{% if entry.role == "read" %} · read-only{% endif %}</span></span>
+          <span class="text"><span class="title">{{ entry.file.name|stripsuffix:".list" }}</span><span class="meta">{{ entry.file.owner.username }}{% if entry.file.folder %} · {{ entry.file.folder.path }}{% endif %}{% if entry.role == "read" %} · read-only{% endif %}</span></span>
           <svg class="i sm end"><use href="#i-chevron"/></svg>
         </a>
       {% endfor %}</div>
