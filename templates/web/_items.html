@@ -1,7 +1,12 @@
 {% if groups %}
   {% for name, items in groups %}
     <div class="group">
-      {% if name %}<span class="label">{{ name }}</span>{% elif not forloop.first %}<span class="label">Other</span>{% endif %}
+      {% if name %}
+        <div class="group-head">
+          <span class="label">{{ name }}</span>
+          {% if can_edit %}<button class="add-here" type="button" data-add-to="{{ name }}" aria-label="Add to {{ name }}"><svg class="i"><use href="#i-plus"/></svg></button>{% endif %}
+        </div>
+      {% elif not forloop.first %}<span class="label">Other</span>{% endif %}
       <ul class="plain card">
         {% for item in items %}
           <li class="item{% if item.checked %} checked{% endif %}" data-id="{{ item.id }}">
@@ -16,9 +21,9 @@
                 <summary aria-label="Edit {{ item.text }}"><svg class="i"><use href="#i-more-h"/></svg></summary>
                 <div class="sheet-panel" role="dialog" aria-label="Edit {{ item.text }}">
                   <p class="sheet-title">Edit item</p>
-                  <form method="post" action="{% url 'list-op' state.file.id %}" data-op class="row">
+                  <form method="post" action="{% url 'list-op' state.file.id %}" data-op class="stack">
                     {% csrf_token %}<input type="hidden" name="op" value="rename"><input type="hidden" name="id" value="{{ item.id }}">
-                    <input type="text" name="text" value="{{ item.text }}" required maxlength="500" aria-label="Item text" data-autofocus>
+                    <textarea name="text" required maxlength="500" rows="2" enterkeyhint="done" aria-label="Item text" data-oneline data-autofocus>{{ item.text }}</textarea>
                     <button class="btn" type="submit">Save</button>
                   </form>
                   <form method="post" action="{% url 'list-op' state.file.id %}" data-op class="stack">

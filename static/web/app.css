@@ -220,16 +220,19 @@ input[type=text], input[type=search], select, textarea {
   width: 100%; min-height: 48px; padding: 0 14px; border-radius: 14px; border: 1px solid var(--line);
   background: var(--card); color: var(--ink); font-size: 1rem;
 }
-input[type=text]:focus, input[type=search]:focus, select:focus { outline: 0; border-color: var(--teal); box-shadow: 0 0 0 3px var(--mark); }
+input[type=text]:focus, input[type=search]:focus, select:focus, textarea[data-oneline]:focus { outline: 0; border-color: var(--teal); box-shadow: 0 0 0 3px var(--mark); }
 /* These sit inside a frame that already shows focus. A second ring here is the
    box-within-a-box on the search field and the add bar. */
 .searchbox input[type=search]:focus,
 .searchbox input[type=search]:focus-visible,
-.add-bar input[name=text]:focus,
-.add-bar input[name=text]:focus-visible { appearance: none; border: 0; outline: 0; box-shadow: none; background: transparent; }
+.add-bar textarea:focus,
+.add-bar textarea:focus-visible { appearance: none; border: 0; outline: 0; box-shadow: none; background: transparent; }
 form.stack { display: grid; gap: 12px; }
 form.row, .row { display: flex; gap: 10px; align-items: center; }
 form.row > input, form.row > select { flex: 1; min-width: 0; width: auto; }
+/* An item is one line in the file, but not on a phone's screen: it wraps
+   as you type and grows to fit. Enter still saves (app.js). */
+textarea[data-oneline] { display: block; resize: none; overflow-y: auto; field-sizing: content; padding: 12px 14px; line-height: 1.4; min-height: calc(2.8em + 24px); max-height: 40vh; }
 
 /* messages read like a toast under the top bar */
 .messages { display: grid; gap: 8px; margin: 4px 0 12px; }
@@ -311,6 +314,12 @@ body.scene { background: linear-gradient(180deg, var(--sky-top) 0%, var(--paper)
 #items { display: grid; gap: 16px; }
 .group { display: grid; gap: 8px; }
 .group > .label { padding: 0 6px; }
+.group-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-left: 6px; }
+/* Add straight into a section. It needs the add bar, so only with app.js. */
+.add-here { display: none; flex: none; width: 36px; height: 36px; margin: -8px 4px -8px 0; padding: 0; border: 0; border-radius: 50%; place-items: center; background: none; color: var(--ink-subtle); cursor: pointer; }
+.add-here .i { width: 18px; height: 18px; }
+html.js .add-here { display: grid; }
+.add-here:hover { background: var(--line-soft); color: var(--teal); }
 .item { display: flex; align-items: center; }
 .item form.toggle { flex: 1; min-width: 0; margin: 0; }
 .tick { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 14px; width: 100%; min-height: 58px; padding: 12px 6px 12px 16px; cursor: pointer; }
@@ -327,12 +336,17 @@ body.scene { background: linear-gradient(180deg, var(--sky-top) 0%, var(--paper)
   position: fixed; left: var(--gutter); right: var(--gutter); bottom: calc(var(--bar-h) + var(--bar-gap) + 14px); z-index: 25;
   max-width: var(--content); margin: 0 auto;
 }
-.add-bar form { display: flex; align-items: center; gap: 8px; min-height: 56px; padding: 6px 6px 6px 16px; border-radius: var(--radius); background: var(--card); border: 1px solid var(--line); box-shadow: var(--shadow-md); }
+.add-bar form { display: grid; gap: 2px; padding: 6px 6px 6px 16px; border-radius: var(--radius); background: var(--card); border: 1px solid var(--line); box-shadow: var(--shadow-md); }
 .add-bar form:focus-within { border-color: var(--teal); }
-.add-bar input[name=text] { appearance: none; flex: 1; min-width: 0; min-height: 44px; margin: 0; border: 0; padding: 0; outline: 0; background: transparent; box-shadow: none; font-size: 1.06rem; }
-.add-bar select { width: auto; max-width: 8.5rem; min-height: 44px; border-radius: 12px; background: var(--paper-2); font-size: 0.9rem; }
+/* The section gets its own line, so the text keeps the bar's whole width. */
+.add-to { display: flex; align-items: center; gap: 8px; min-width: 0; padding-top: 2px; font-size: 0.85rem; font-weight: 600; color: var(--ink-subtle); }
+.add-to select { width: auto; min-width: 0; max-width: 100%; min-height: 32px; padding: 0 10px; border-radius: 10px; background: var(--paper-2); color: var(--ink); font-size: 0.88rem; font-weight: 650; text-overflow: ellipsis; transition: box-shadow 0.3s, border-color 0.3s; }
+.add-to.picked select { border-color: var(--teal); box-shadow: 0 0 0 3px var(--mark); }
+.add-line { display: flex; align-items: flex-end; gap: 8px; }
+.add-bar textarea { appearance: none; display: block; flex: 1; min-width: 0; min-height: 44px; max-height: calc(5 * 1.4em + 20px); margin: 0; border: 0; padding: 10px 0; border-radius: 0; outline: 0; background: transparent; box-shadow: none; resize: none; overflow-y: auto; field-sizing: content; font-size: 1.06rem; line-height: 1.4; }
 .add-bar button { flex: none; width: 44px; height: 44px; padding: 0; border-radius: 12px; border: 0; display: grid; place-items: center; background: var(--teal); color: var(--on-teal); cursor: pointer; }
-.has-add-bar .main { padding-bottom: calc(var(--bar-h) + var(--bar-gap) + 110px); }
+/* --add-h follows the bar as it grows (app.js), so the last item clears it. */
+.has-add-bar .main { padding-bottom: calc(var(--bar-h) + var(--bar-gap) + var(--add-h, 58px) + 52px); }
 html.kb .add-bar { bottom: 8px; }
 .busy { opacity: 0.6; pointer-events: none; }
 

@@ -143,10 +143,10 @@ def list_op(request, file_id):
     """One edit from a form: toggle, add, rename, move, remove, clear_checked,
     set_title. Background requests get the re-rendered items back; plain
     form posts are redirected to the list."""
-    op = _op_from_form(request.POST)
+    ops = _ops_from_form(request.POST)
     background = request.headers.get("X-Requested-With") == FETCH_HEADER
     try:
-        state = services.edit_list(request.user, file_id, [op])
+        state = services.edit_list(request.user, file_id, ops)
     except File.DoesNotExist:
         raise Http404 from None
     except (listfmt.ListFormatError, listfmt.ItemNotFound, PermissionDenied) as exc:
@@ -793,19 +793,33 @@ def _grouped(doc) -> list[tuple[str | None, list]]:
     return [(name, items) for name, items in groups if items]
 
 
-def _op_from_form(data) -> dict:
+# A pasted list: "- milk", "* [ ] eggs", "1. bread". The marker isn't the item.
+_LIST_MARKER = re.compile(r"^\s*(?:[-*+•]|\d+[.)])\s+(?:\[[ xX]\]\s+)?")
+
+
+def _ops_from_form(data) -> list[dict]:
     kind = data.get("op", "")
     if kind == "toggle":
         # The form says what the item looked like when it was tapped, so a
         # double tap or a stale page can't flip it back.
-        return {"op": "uncheck" if data.get("checked") == "1" else "check", "id": data.get("id", "")}
+        return [{"op": "uncheck" if data.get("checked") == "1" else "check", "id": data.get("id", "")}]
     op = {"op": kind}
     for field in ("id", "text", "title"):
         if data.get(field) is not None:
             op[field] = data[field]
     if kind in ("add", "move"):
         op["section"] = (data.get("new_section") or "").strip() or data.get("section") or None
-    return op
+    text = op.get("text")
+    if kind == "rename" and text:
+        # The box wraps, so a line break can only be a slip. Items are one line.
+        op["text"] = " ".join(text.split())
+    if kind == "add" and text and ("\n" in text or "\r" in text):
+        # Several lines pasted into the add box are several items.
+        lines = [_LIST_MARKER.sub("", line).strip() for line in text.splitlines()]
+        lines = [line for line in lines if line]
+        if lines:
+            return [{**op, "text": line} for line in lines]
+    return [op]
 
 
 def _folder_or_none(value):

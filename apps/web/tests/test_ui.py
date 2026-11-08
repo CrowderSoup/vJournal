@@ -157,6 +157,37 @@ def test_add_rename_move_remove_and_clear(me, groceries):
     assert final.doc.title == "Store run" and [i.text for i in final.doc.items] == ["Bananas"]
 
 
+def test_a_pasted_list_adds_one_item_per_line(me, groceries):
+    text = "- Eggs\r\n* [ ] Butter\n\n1. A very long item about the good bread from the bakery, not the sliced kind\n"
+    me.post(op_url(groceries), {"op": "add", "text": text, "section": "Dairy"}, **FETCH)
+    state = services.get_list(groceries.file.owner, groceries.file.id)
+    added = [i for i in state.doc.items if i.section == "Dairy"]
+    assert [i.text for i in added] == [
+        "Eggs",
+        "Butter",
+        "A very long item about the good bread from the bakery, not the sliced kind",
+    ]
+
+
+def test_one_item_keeps_its_dash(me, groceries):
+    me.post(op_url(groceries), {"op": "add", "text": "- not a bullet"}, **FETCH)
+    assert item(services.get_list(groceries.file.owner, groceries.file.id), "- not a bullet")
+
+
+def test_a_line_break_in_a_rename_becomes_a_space(me, groceries):
+    milk = item(groceries, "Milk")
+    me.post(op_url(groceries), {"op": "rename", "id": milk.id, "text": "Oat milk,\n the barista one"}, **FETCH)
+    assert item(services.get_list(groceries.file.owner, groceries.file.id), "Oat milk, the barista one")
+
+
+def test_the_add_box_and_item_editor_wrap(me, groceries):
+    me.post(op_url(groceries), {"op": "add", "text": "Cheese", "new_section": "Dairy"}, **FETCH)
+    page = me.get(f"/l/{groceries.file.id}/").content.decode()
+    assert '<textarea name="text" placeholder="Add an item"' in page
+    assert 'class="add-to"' in page and 'data-add-to="Dairy"' in page
+    assert '<textarea name="text" required maxlength="500"' in page
+
+
 def test_bad_edits_come_back_as_messages(me, groceries):
     resp = me.post(op_url(groceries), {"op": "add", "text": "  "}, **FETCH)
     assert resp.status_code == 400 and "empty" in resp.json()["error"]
