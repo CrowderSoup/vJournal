@@ -1170,3 +1170,25 @@ async fn stock_engine_stops_on_device_ack_revocation_without_erasing_local_bytes
     ));
     assert_eq!(fs::read(d.path().join("N.md")).unwrap(), b"safe");
 }
+#[tokio::test]
+async fn unrepresentable_server_name_skips_only_that_file() {
+    let h = Harness::new().await;
+    h.server.seed("Fine.md", Kind::Note, b"fine\n");
+    h.server
+        .seed("Blog/New job, who dis?.md", Kind::Note, b"question\n");
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    let r = e.sync_once().await.unwrap();
+    assert_eq!(fs::read(d.path().join("Fine.md")).unwrap(), b"fine\n");
+    let question = d.path().join("Blog/New job, who dis?.md");
+    if cfg!(windows) {
+        assert_eq!(r.skipped, ["Blog/New job, who dis?.md"]);
+        assert!(!question.exists());
+    } else {
+        assert!(r.skipped.is_empty());
+        assert_eq!(fs::read(question).unwrap(), b"question\n");
+    }
+    // The skip doesn't wedge later syncs.
+    fs::write(d.path().join("Fine.md"), b"edited\n").unwrap();
+    assert_eq!(e.sync_once().await.unwrap().pushed, 1);
+}

@@ -249,6 +249,9 @@ fn print_status(index: &Index) -> Result<()> {
     Ok(())
 }
 fn print_report(r: vj_sync::SyncReport) {
+    for path in &r.skipped {
+        eprintln!("vj: skipped {path}: not a valid file name on this system; rename it to sync it");
+    }
     println!(
         "cursor={} pulled={} pushed={} conflicts={} snapshot={}",
         r.cursor, r.pulled, r.pushed, r.conflicts, r.snapshot

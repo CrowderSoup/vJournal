@@ -37,6 +37,9 @@ pub struct SyncReport {
     pub conflicts: usize,
     pub snapshot: bool,
     pub cursor: u64,
+    /// Server files whose names this system can't hold. They stay on the
+    /// server untouched and sync again once renamed.
+    pub skipped: Vec<String>,
 }
 impl Engine {
     pub fn open(root: impl AsRef<Path>, api: Client, device: &str) -> Result<Self> {
@@ -458,6 +461,14 @@ impl Engine {
                 self.vault.remove(&f.meta.path)?;
                 self.index.remove(&meta.id.to_string())?;
             }
+            return Ok(());
+        }
+        if path::normalize(&meta.path).is_err() && path::normalize_for(&meta.path, false).is_ok() {
+            // A fine name elsewhere that this system can't hold (e.g. `?` on
+            // Windows). Skip only this file: any local copy stays where it is,
+            // and the rest of the batch still syncs instead of retrying forever.
+            // A path unsafe everywhere (`..`, `.vj`) still stops the sync below.
+            report.skipped.push(meta.path.clone());
             return Ok(());
         }
         if old.as_ref().is_some_and(|f| {

@@ -1,15 +1,24 @@
-//! Portable, NFC-normalized paths. Collision keys are Unicode lowercase + NFC.
+//! Safe, NFC-normalized paths. Collision keys are Unicode lowercase + NFC.
+//!
+//! Every platform refuses traversal, empty segments, control characters,
+//! backslashes and `.vj`/`.git`. Windows also refuses what its file system
+//! can't hold (`:*?"<>|`, reserved device names, trailing dots and spaces);
+//! elsewhere those are ordinary file names, e.g. a note titled "Who dis?".
 use thiserror::Error;
 use unicode_normalization::UnicodeNormalization;
 #[derive(Debug, Error)]
 #[error("unsafe or non-portable vault path: {0}")]
 pub struct PathError(pub String);
 pub fn normalize(input: &str) -> Result<String, PathError> {
+    normalize_for(input, cfg!(windows))
+}
+/// `windows` applies the Windows file-name rules; tests check both sets anywhere.
+pub fn normalize_for(input: &str, windows: bool) -> Result<String, PathError> {
     let path: String = input.nfc().collect();
     if path.is_empty()
         || path
             .chars()
-            .any(|c| c.is_control() || "\\:*?\"<>|".contains(c))
+            .any(|c| c.is_control() || c == '\\' || (windows && ":*?\"<>|".contains(c)))
     {
         return Err(PathError(input.into()));
     }
@@ -22,10 +31,9 @@ pub fn normalize(input: &str) -> Result<String, PathError> {
         if part.is_empty()
             || part == "."
             || part == ".."
-            || part.ends_with(['.', ' '])
             || part.eq_ignore_ascii_case(".vj")
             || part.eq_ignore_ascii_case(".git")
-            || reserved
+            || (windows && (reserved || part.ends_with(['.', ' '])))
         {
             return Err(PathError(input.into()));
         }
@@ -50,21 +58,34 @@ mod tests {
         );
     }
     #[test]
-    fn traversal_and_windows() {
+    fn unsafe_everywhere() {
         for p in [
             "../x",
             "/x",
             "x//a",
             "x/./a",
             "C:\\x",
-            "x/NUL.txt",
-            "x/a.",
+            "a\\b",
             ".vj/state",
             "a\0b",
-            "CON",
             ".git/a",
         ] {
-            assert!(normalize(p).is_err(), "{p}");
+            assert!(normalize_for(p, false).is_err(), "{p}");
+            assert!(normalize_for(p, true).is_err(), "{p}");
+        }
+    }
+    #[test]
+    fn windows_only_names() {
+        for p in [
+            "Blog Posts/New job, who dis?.md",
+            "a:b.md",
+            "x/NUL.txt",
+            "x/a.",
+            "CON",
+            "x/trailing /y.md",
+        ] {
+            assert!(normalize_for(p, false).is_ok(), "{p}");
+            assert!(normalize_for(p, true).is_err(), "{p}");
         }
     }
     proptest::proptest! { #[test] fn idempotent(s in "[a-zA-Z0-9é_-]{1,30}(/[a-zA-Z0-9é_-]{1,20}){0,3}") {
