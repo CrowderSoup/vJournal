@@ -92,12 +92,29 @@ impl Client {
             r
         }
     }
+    async fn json_limited<T: DeserializeOwned>(mut response: Response) -> Result<T, ApiError> {
+        const LIMIT: usize = 36 * 1024 * 1024;
+        if response.content_length().is_some_and(|n| n > LIMIT as u64) {
+            return Err(ApiError::Protocol("response exceeds 36 MiB limit".into()));
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            if bytes.len().saturating_add(chunk.len()) > LIMIT {
+                return Err(ApiError::Protocol("response exceeds 36 MiB limit".into()));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        serde_json::from_slice(&bytes)
+            .map_err(|_| ApiError::Protocol("invalid JSON response".into()))
+    }
     async fn decode<T: DeserializeOwned>(response: Response) -> Result<T, ApiError> {
         match response.status() {
             StatusCode::UNAUTHORIZED => Err(ApiError::Unauthorized),
             StatusCode::GONE => Err(ApiError::Gone),
-            StatusCode::CONFLICT => Err(ApiError::Conflict(Box::new(response.json().await?))),
-            s if s.is_success() => Ok(response.json().await?),
+            StatusCode::CONFLICT => Err(ApiError::Conflict(Box::new(
+                Self::json_limited(response).await?,
+            ))),
+            s if s.is_success() => Self::json_limited(response).await,
             s => Err(ApiError::Status(s)),
         }
     }
@@ -204,7 +221,7 @@ impl Client {
             .send()
             .await?;
         if response.status() == StatusCode::BAD_REQUEST {
-            let body: serde_json::Value = response.json().await?;
+            let body: serde_json::Value = Self::json_limited(response).await?;
             return Err(match body.get("error").and_then(|e| e.as_str()) {
                 Some("authorization_pending") => ApiError::AuthorizationPending,
                 Some("slow_down") => ApiError::SlowDown,

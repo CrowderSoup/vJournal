@@ -5,7 +5,7 @@ use notify::{RecursiveMode, Watcher};
 use std::{
     collections::HashMap,
     fs::{self, File, OpenOptions},
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -47,9 +47,9 @@ impl Vault {
     }
     /// Reject symlinks at every existing component, including the final file.
     pub fn resolve(&self, relative: &str) -> Result<PathBuf> {
-        let normalized = path::normalize(relative)?;
+        path::normalize(relative)?;
         let mut p = self.root.clone();
-        for part in normalized.split('/') {
+        for part in relative.split('/') {
             p.push(part);
             if let Ok(m) = p.symlink_metadata() {
                 if m.file_type().is_symlink() {
@@ -61,11 +61,18 @@ impl Vault {
     }
     pub fn read(&self, path: &str) -> Result<Option<Vec<u8>>> {
         let p = self.resolve(path)?;
-        match fs::read(p) {
-            Ok(b) => Ok(Some(b)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.into()),
+        let file = match File::open(p) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let mut bytes = Vec::new();
+        file.take(vj_model::MAX_ATTACHMENT_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() > vj_model::MAX_ATTACHMENT_BYTES {
+            bail!("vault file exceeds 25 MiB limit; not read or uploaded");
         }
+        Ok(Some(bytes))
     }
     pub fn write(&mut self, path: &str, bytes: &[u8]) -> Result<()> {
         let p = self.resolve(path)?;
@@ -105,26 +112,8 @@ impl Vault {
     }
     /// Local preimages are durable safety backups, not a substitute for server revisions.
     fn preserve(&self, relative: &str, bytes: &[u8]) -> Result<()> {
+        let digest = self.stage(bytes)?;
         let recovery = self.state_dir().join("recovery");
-        if recovery
-            .symlink_metadata()
-            .is_ok_and(|m| m.file_type().is_symlink())
-        {
-            bail!("recovery directory is a symlink");
-        }
-        fs::create_dir_all(&recovery)?;
-        let digest = hash(bytes);
-        let target = recovery.join(&digest);
-        if !target.exists() {
-            let mut tmp = tempfile::NamedTempFile::new_in(&recovery)?;
-            tmp.write_all(bytes)?;
-            tmp.as_file().sync_all()?;
-            match tmp.persist_noclobber(&target) {
-                Ok(_) => {}
-                Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(e) => return Err(e.error.into()),
-            }
-        }
         let journal_path = recovery.join("journal.tsv");
         if journal_path
             .symlink_metadata()
@@ -144,7 +133,98 @@ impl Vault {
         writeln!(journal, "{digest}\t{relative}")?;
         journal.sync_all()?;
         #[cfg(unix)]
-        File::open(&recovery)?.sync_all()?;
+        File::open(recovery)?.sync_all()?;
+        Ok(())
+    }
+    /// Content-addressed bytes for an apply intent and local preimage recovery.
+    pub fn stage(&self, bytes: &[u8]) -> Result<String> {
+        let recovery = self.state_dir().join("recovery");
+        if recovery
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink())
+        {
+            bail!("recovery directory is a symlink");
+        }
+        fs::create_dir_all(&recovery)?;
+        let digest = hash(bytes);
+        let target = recovery.join(&digest);
+        if target
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink())
+        {
+            bail!("recovery blob is a symlink");
+        }
+        if !target.exists() {
+            let mut tmp = tempfile::NamedTempFile::new_in(&recovery)?;
+            tmp.write_all(bytes)?;
+            tmp.as_file().sync_all()?;
+            match tmp.persist_noclobber(&target) {
+                Ok(_) => {}
+                Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e.error.into()),
+            }
+            #[cfg(unix)]
+            File::open(&recovery)?.sync_all()?;
+        }
+        Ok(digest)
+    }
+    pub fn staged(&self, digest: &str) -> Result<Vec<u8>> {
+        if digest.len() != 64 || !digest.bytes().all(|c| c.is_ascii_hexdigit()) {
+            bail!("invalid recovery blob hash");
+        }
+        let p = self.state_dir().join("recovery").join(digest);
+        if p.symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink())
+        {
+            bail!("recovery blob is a symlink");
+        }
+        let bytes = fs::read(p)?;
+        if hash(&bytes) != digest {
+            bail!("recovery blob integrity failure");
+        }
+        Ok(bytes)
+    }
+    fn state_path(&self, name: &str) -> Result<PathBuf> {
+        if name.is_empty()
+            || name.contains("..")
+            || !name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+        {
+            bail!("invalid internal state name");
+        }
+        let p = self.state_dir().join(name);
+        if p.symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink())
+        {
+            bail!("internal state symlink");
+        }
+        Ok(p)
+    }
+    pub fn read_state(&self, name: &str) -> Result<Option<Vec<u8>>> {
+        match fs::read(self.state_path(name)?) {
+            Ok(b) => Ok(Some(b)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+    pub fn write_state(&self, name: &str, bytes: &[u8]) -> Result<()> {
+        let p = self.state_path(name)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(self.state_dir())?;
+        tmp.write_all(bytes)?;
+        tmp.as_file().sync_all()?;
+        tmp.persist(p).map_err(|e| e.error)?;
+        #[cfg(unix)]
+        File::open(self.state_dir())?.sync_all()?;
+        Ok(())
+    }
+    pub fn remove_state(&self, name: &str) -> Result<()> {
+        let p = self.state_path(name)?;
+        if p.exists() {
+            fs::remove_file(p)?;
+        }
+        #[cfg(unix)]
+        File::open(self.state_dir())?.sync_all()?;
         Ok(())
     }
     pub fn same_file(&self, a: &str, b: &str) -> Result<bool> {

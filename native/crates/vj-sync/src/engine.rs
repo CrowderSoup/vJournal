@@ -10,6 +10,17 @@ use vj_index::{FileState, Index, State};
 use vj_model::{hash, list::List, note, path, Document, FileMeta, Kind, Role, WriteRequest};
 use vj_vault::{EngineLock, Vault};
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ApplyIntent {
+    meta: FileMeta,
+    base_path: String,
+    base_hash: String,
+    local_hash: String,
+    state: State,
+    old_path: Option<String>,
+    old_hash: Option<String>,
+}
+const PENDING_APPLY: &str = "pending-apply.json";
 pub struct Engine {
     pub index: Index,
     pub vault: Vault,
@@ -48,13 +59,15 @@ impl Engine {
             })
             .take(32)
             .collect();
-        Ok(Self {
+        let mut engine = Self {
             index,
             vault,
             api,
             device,
             _lock: lock,
-        })
+        };
+        engine.recover_pending()?;
+        Ok(engine)
     }
     /// Full scan is the source of truth. Native watcher events are only hints (they can be lost).
     pub fn scan(&mut self) -> Result<()> {
@@ -248,7 +261,7 @@ impl Engine {
             if edited {
                 if let (Some(bytes), Some(f)) = (local, old) {
                     let body = WriteRequest {
-                        path: f.meta.path,
+                        path: f.meta.path.clone(),
                         kind: meta.kind,
                         content: bytes,
                         restore: true,
@@ -257,7 +270,7 @@ impl Engine {
                         .api
                         .put(&meta.id.to_string(), meta.revision, &body)
                         .await?;
-                    self.install(doc, None, State::Clean)?;
+                    self.install(doc, Some(&f.meta.path), State::Clean)?;
                     report.pushed += 1;
                 }
             } else if let Some(f) = old {
@@ -265,6 +278,11 @@ impl Engine {
                 self.index.remove(&meta.id.to_string())?;
             }
             return Ok(());
+        }
+        if old.as_ref().is_some_and(|f| {
+            f.meta.revision == meta.revision && f.meta.content_hash != meta.content_hash
+        }) {
+            bail!("server mutated content hash without a revision increment");
         }
         if old.as_ref().is_some_and(|f| {
             f.meta.revision == meta.revision && f.meta.role == meta.role && f.base_path == meta.path
@@ -343,9 +361,9 @@ impl Engine {
         }
         if old_path != Some(path)
             && self.vault.read(path)?.is_some()
-            && self.index.get(&id.to_string())?.is_none()
+            && !old_path.is_some_and(|old| self.vault.same_file(old, path).unwrap_or(false))
         {
-            bail!("untracked file at server path {path}; refusing overwrite");
+            bail!("unexpected existing file at target {path}; refusing overwrite");
         }
         Ok(())
     }
@@ -372,30 +390,76 @@ impl Engine {
                 bail!("local file changed during sync; retry without overwriting it");
             }
         }
-        self.vault.write(target, bytes)?;
-        // On case-insensitive filesystems a case-only rename already replaced the same file.
-        if let Some(old) = old_path {
+        let base_path = doc.meta.path.clone();
+        let mut meta = doc.meta;
+        meta.path = target.into();
+        let intent = ApplyIntent {
+            meta,
+            base_path,
+            base_hash: self.vault.stage(&doc.content)?,
+            local_hash: self.vault.stage(bytes)?,
+            state,
+            old_path: old_path.map(str::to_owned),
+            old_hash: old_path
+                .map(|p| self.vault.read(p))
+                .transpose()?
+                .flatten()
+                .as_deref()
+                .map(hash),
+        };
+        self.vault
+            .write_state(PENDING_APPLY, &serde_json::to_vec(&intent)?)?;
+        self.recover_pending()
+    }
+    /// Complete interrupted file/index installs before scanning can mistake a pull for a new UUID.
+    fn recover_pending(&mut self) -> Result<()> {
+        let Some(raw) = self.vault.read_state(PENDING_APPLY)? else {
+            return Ok(());
+        };
+        let intent: ApplyIntent = serde_json::from_slice(&raw)
+            .context("invalid pending apply intent; files preserved")?;
+        path::normalize(&intent.meta.path)?;
+        path::normalize(&intent.base_path)?;
+        if intent.meta.content_hash != intent.base_hash {
+            bail!("pending apply base hash mismatch");
+        }
+        let base = self.vault.staged(&intent.base_hash)?;
+        let working = self.vault.staged(&intent.local_hash)?;
+        let target = &intent.meta.path;
+        let target_hash = self.vault.read(target)?.as_deref().map(hash);
+        if target_hash.as_deref() != Some(&intent.local_hash) {
+            let untouched = target_hash.is_none()
+                || (intent.old_path.as_deref() == Some(target) && target_hash == intent.old_hash);
+            if !untouched {
+                bail!("pending apply target was edited after interruption; files and staged revisions preserved (docs/RECOVERY.md)");
+            }
+            self.vault.write(target, &working)?;
+        }
+        if let Some(old) = &intent.old_path {
             if old != target && !self.vault.same_file(old, target)? {
+                let old_hash = self.vault.read(old)?.as_deref().map(hash);
+                if old_hash.is_some() && old_hash != intent.old_hash {
+                    bail!("pending rename source changed; both files preserved (docs/RECOVERY.md)");
+                }
                 self.vault.remove(old)?;
             }
         }
         self.vault
-            .set_readonly(target, doc.meta.role == Role::Read)?;
-        let base_path = doc.meta.path.clone();
-        let mut meta = doc.meta;
-        meta.path = target.into();
+            .set_readonly(target, intent.meta.role == Role::Read)?;
         self.index.save_with_working(
             &FileState {
-                meta,
-                base_path,
-                base_content: doc.content,
-                local_hash: hash(bytes),
-                state,
+                meta: intent.meta,
+                base_path: intent.base_path,
+                base_content: base,
+                local_hash: intent.local_hash,
+                state: intent.state,
             },
-            bytes,
+            &working,
         )?;
+        self.vault.remove_state(PENDING_APPLY)?;
         Ok(())
     }
+
     fn save_conflict(
         &mut self,
         original: &FileMeta,
@@ -608,4 +672,136 @@ pub fn kind_for_path(path: &str) -> Option<Kind> {
 /// Capped exponential retry; authorization failures should be handled as terminal by the caller.
 pub fn backoff(attempt: u32) -> Duration {
     Duration::from_secs(1u64 << attempt.min(8))
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    fn api() -> Client {
+        Client::new("http://127.0.0.1:1", None).unwrap()
+    }
+    fn document(path: &str) -> Document {
+        let content = b"agreed base\n".to_vec();
+        Document {
+            meta: FileMeta {
+                id: Uuid::new_v4(),
+                path: path.into(),
+                kind: Kind::Note,
+                revision: 1,
+                content_hash: hash(&content),
+                modified_at: 1,
+                role: Role::Write,
+                deleted: false,
+            },
+            content,
+        }
+    }
+    fn write_intent(
+        e: &Engine,
+        doc: Document,
+        target: &str,
+        working: &[u8],
+        old: Option<&str>,
+    ) -> ApplyIntent {
+        let base_path = doc.meta.path.clone();
+        let mut meta = doc.meta;
+        meta.path = target.into();
+        let intent = ApplyIntent {
+            meta,
+            base_path,
+            base_hash: e.vault.stage(&doc.content).unwrap(),
+            local_hash: e.vault.stage(working).unwrap(),
+            state: State::Clean,
+            old_path: old.map(str::to_owned),
+            old_hash: old
+                .and_then(|p| e.vault.read(p).unwrap())
+                .as_deref()
+                .map(hash),
+        };
+        e.vault
+            .write_state(PENDING_APPLY, &serde_json::to_vec(&intent).unwrap())
+            .unwrap();
+        intent
+    }
+    #[test]
+    fn create_recovers_after_disk_write_before_index_commit() {
+        let d = tempfile::tempdir().unwrap();
+        let id;
+        {
+            let mut e = Engine::open(d.path(), api(), "test").unwrap();
+            let doc = document("New.md");
+            id = doc.meta.id;
+            write_intent(&e, doc, "New.md", b"agreed base\n", None);
+            e.vault.write("New.md", b"agreed base\n").unwrap();
+            assert!(e.index.all().unwrap().is_empty());
+        }
+        let mut e = Engine::open(d.path(), api(), "test").unwrap();
+        e.scan().unwrap();
+        assert_eq!(e.index.all().unwrap().len(), 1);
+        assert_eq!(e.index.all().unwrap()[0].meta.id, id);
+        assert!(e.vault.read_state(PENDING_APPLY).unwrap().is_none());
+    }
+    #[test]
+    fn rename_recovers_after_target_write_before_source_remove() {
+        let d = tempfile::tempdir().unwrap();
+        let id;
+        {
+            let mut e = Engine::open(d.path(), api(), "test").unwrap();
+            let doc = document("Old.md");
+            id = doc.meta.id;
+            e.install(doc.clone(), None, State::Clean).unwrap();
+            let mut moved = doc;
+            moved.meta.path = "folder/New.md".into();
+            moved.meta.revision = 2;
+            write_intent(&e, moved, "folder/New.md", b"agreed base\n", Some("Old.md"));
+            e.vault.write("folder/New.md", b"agreed base\n").unwrap();
+        }
+        let e = Engine::open(d.path(), api(), "test").unwrap();
+        assert!(e.vault.read("Old.md").unwrap().is_none());
+        assert_eq!(e.index.all().unwrap()[0].meta.id, id);
+        assert_eq!(e.index.all().unwrap()[0].meta.path, "folder/New.md");
+    }
+    #[test]
+    fn incomplete_install_resumes_before_disk_write() {
+        let d = tempfile::tempdir().unwrap();
+        {
+            let e = Engine::open(d.path(), api(), "test").unwrap();
+            write_intent(&e, document("New.md"), "New.md", b"agreed base\n", None);
+        }
+        let e = Engine::open(d.path(), api(), "test").unwrap();
+        assert_eq!(e.vault.read("New.md").unwrap().unwrap(), b"agreed base\n");
+        assert_eq!(e.index.all().unwrap().len(), 1);
+    }
+    #[test]
+    fn external_edit_after_interruption_is_not_overwritten() {
+        let d = tempfile::tempdir().unwrap();
+        {
+            let mut e = Engine::open(d.path(), api(), "test").unwrap();
+            let doc = document("N.md");
+            e.install(doc.clone(), None, State::Clean).unwrap();
+            write_intent(&e, doc, "N.md", b"merged work", Some("N.md"));
+            std::fs::write(d.path().join("N.md"), b"post-crash edit").unwrap();
+        }
+        assert!(Engine::open(d.path(), api(), "test").is_err());
+        assert_eq!(
+            std::fs::read(d.path().join("N.md")).unwrap(),
+            b"post-crash edit"
+        );
+        assert!(d.path().join(".vj/pending-apply.json").exists());
+    }
+    #[test]
+    fn corrupted_staged_blob_fails_closed() {
+        let d = tempfile::tempdir().unwrap();
+        {
+            let e = Engine::open(d.path(), api(), "test").unwrap();
+            let intent = write_intent(&e, document("N.md"), "N.md", b"agreed base\n", None);
+            std::fs::write(
+                e.vault.state_dir().join("recovery").join(intent.base_hash),
+                b"corrupt",
+            )
+            .unwrap();
+        }
+        assert!(Engine::open(d.path(), api(), "test").is_err());
+        assert!(!d.path().join("N.md").exists());
+    }
 }
