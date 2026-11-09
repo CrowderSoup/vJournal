@@ -52,7 +52,11 @@ pub fn merge(
     let (Ok(b), Ok(l), Ok(r)) = (note::parse(b), note::parse(l), note::parse(r)) else {
         return conflict(local, remote);
     };
-    match diffy::merge(b.body, l.body, r.body) {
+    // diffy conservatively conflicts on touching line replacements. A position-stable
+    // fallback is safe only when every changed line slot is disjoint or identical.
+    match diffy::merge(b.body, l.body, r.body)
+        .or_else(|_| merge_line_slots(b.body, l.body, r.body).ok_or(()))
+    {
         Ok(body) => {
             let fm = note::merge_frontmatter(&b.frontmatter, &l.frontmatter, &r.frontmatter);
             let text = if b.has_frontmatter || l.has_frontmatter || r.has_frontmatter {
@@ -68,6 +72,25 @@ pub fn merge(
         }
         Err(_) => conflict(local, remote),
     }
+}
+fn merge_line_slots(base: &str, local: &str, remote: &str) -> Option<String> {
+    let b: Vec<_> = base.split_inclusive('\n').collect();
+    let l: Vec<_> = local.split_inclusive('\n').collect();
+    let r: Vec<_> = remote.split_inclusive('\n').collect();
+    if b.len() != l.len() || b.len() != r.len() {
+        return None;
+    }
+    let mut out = String::new();
+    for ((b, l), r) in b.into_iter().zip(l).zip(r) {
+        out.push_str(if l == r || r == b {
+            l
+        } else if l == b {
+            r
+        } else {
+            return None;
+        });
+    }
+    Some(out)
 }
 fn field<T: Clone + Eq>(b: &T, l: &T, r: &T, prefer_local: bool, clash: &mut bool) -> T {
     if l == b || l == r {
@@ -402,5 +425,36 @@ mod tests {
             let m=merge(Kind::List,base.as_bytes(),l.as_bytes(),r.as_bytes(),0,1);let s=String::from_utf8(m.content).unwrap();
             proptest::prop_assert!(s.contains(&a));proptest::prop_assert!(s.contains(&b));proptest::prop_assert!(List::parse(&s).is_ok());
         }
+    }
+}
+
+#[cfg(test)]
+mod adjacent_regressions {
+    use super::*;
+    #[test]
+    fn adjacent_independent_replacements_merge_without_conflict() {
+        let m = merge(Kind::Note, b"A\nB\n", b"local A\nB\n", b"A\nweb B\n", 0, 1);
+        assert_eq!(m.content, b"local A\nweb B\n");
+        assert!(m.local_conflict.is_none());
+    }
+    #[test]
+    fn same_line_disagreement_still_keeps_full_local_conflict() {
+        let m = merge(
+            Kind::Note,
+            b"A\nB\n",
+            b"local A\nB\n",
+            b"remote A\nB\n",
+            0,
+            1,
+        );
+        assert_eq!(m.local_conflict, Some(b"local A\nB\n".to_vec()));
+    }
+    proptest::proptest! {
+     #[test]fn disjoint_slots_preserve_both_edits(a in "[a-z]{1,40}",b in "[a-z]{1,40}") {
+      let local=format!("local:{a}\nB\n");let remote=format!("A\nremote:{b}\n");
+      let m=merge(Kind::Note,b"A\nB\n",local.as_bytes(),remote.as_bytes(),0,1);
+      proptest::prop_assert_eq!(m.content,format!("local:{a}\nremote:{b}\n").into_bytes());
+      proptest::prop_assert!(m.local_conflict.is_none());
+     }
     }
 }
