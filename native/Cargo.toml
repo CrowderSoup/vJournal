@@ -1,0 +1,42 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+
+[workspace.dependencies]
+anyhow = "=1.0.95"
+thiserror = "=2.0.11"
+serde = { version = "=1.0.217", features = ["derive"] }
+serde_json = "=1.0.137"
+serde_yaml = "=0.9.34"
+sha2 = "=0.10.8"
+base64 = "=0.22.1"
+uuid = { version = "=1.12.1", features = ["v4", "serde"] }
+unicode-normalization = "=0.1.24"
+regex = "=1.11.1"
+diffy = "=0.4.2"
+rusqlite = { version = "=0.32.1", features = ["bundled"] }
+tokio = { version = "=1.43.0", features = ["full"] }
+reqwest = { version = "=0.11.27", default-features = false, features = ["rustls-tls", "json", "stream"] }
+url = "=2.4.1"
+futures-util = "=0.3.31"
+eventsource-stream = "=0.2.3"
+axum = "=0.7.9"
+async-stream = "=0.3.6"
+notify = "=7.0.0"
+walkdir = "=2.5.0"
+tempfile = "=3.15.0"
+fs2 = "=0.4.3"
+clap = { version = "=4.5.27", features = ["derive", "env"] }
+proptest = "=1.6.0"
+vj-model = { path = "crates/vj-model" }
+vj-index = { path = "crates/vj-index" }
+vj-vault = { path = "crates/vj-vault" }
+vj-api = { path = "crates/vj-api" }
+vj-sync = { path = "crates/vj-sync" }
+vj-mockserver = { path = "crates/vj-mockserver" }

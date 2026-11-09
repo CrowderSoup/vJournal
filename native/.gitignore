@@ -1,0 +1,5 @@
+/target/
+.vj/
+*.sqlite*
+.env
+.DS_Store
