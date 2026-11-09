@@ -2,7 +2,7 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{fs, io::Write, path::Path};
 use vj_model::{Device, Token};
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Config {
     pub server: String,
     pub device: Device,
@@ -72,6 +72,18 @@ pub fn token(state: &Path, config: &Config) -> Result<Token> {
     };
     serde_json::from_str(&value)
         .map_err(|_| anyhow::anyhow!("invalid saved credential; log in again"))
+}
+/// Refresh never downgrades the previously selected storage backend.
+pub fn update_token(state: &Path, config: &Config, token: &Token) -> Result<()> {
+    let serialized = serde_json::to_string(token)?;
+    match config.storage.as_str() {
+        "keyring" => entry(config)?
+            .set_password(&serialized)
+            .map_err(|_| anyhow::anyhow!("cannot persist refreshed credentials"))?,
+        "file" => private_write(&state.join("credentials.json"), serialized.as_bytes())?,
+        _ => bail!("unknown credential storage mode"),
+    }
+    Ok(())
 }
 fn private_write(path: &Path, bytes: &[u8]) -> Result<()> {
     no_symlink(path)?;

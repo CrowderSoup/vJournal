@@ -11,7 +11,7 @@ use axum::{
 };
 use serde::Deserialize;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     convert::Infallible,
     sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
@@ -27,6 +27,11 @@ struct Store {
     seq: u64,
     retained_after: u64,
     unauthorized: bool,
+    require_auth: bool,
+    deny_refresh: bool,
+    refresh_count: usize,
+    access: BTreeSet<String>,
+    refresh: BTreeMap<String, String>,
     devices: Vec<Device>,
     codes: BTreeMap<String, String>,
     next_write_gate: Option<Arc<WriteGate>>,
@@ -60,6 +65,18 @@ impl MockServer {
         self.store.lock().unwrap().next_write_gate = Some(gate.clone());
         gate
     }
+    pub fn require_auth(&self, yes: bool) {
+        self.store.lock().unwrap().require_auth = yes;
+    }
+    pub fn expire_access(&self) {
+        self.store.lock().unwrap().access.clear();
+    }
+    pub fn deny_refresh(&self, yes: bool) {
+        self.store.lock().unwrap().deny_refresh = yes;
+    }
+    pub fn refresh_count(&self) -> usize {
+        self.store.lock().unwrap().refresh_count
+    }
     pub fn router(&self) -> Router {
         Router::new()
             .route("/api/sync/changes", get(changes))
@@ -74,6 +91,10 @@ impl MockServer {
             .route("/api/devices/:id", delete(revoke_device))
             .route("/oauth/device/code", post(device_code))
             .route("/oauth/token", post(poll_token))
+            .layer(axum::middleware::from_fn_with_state(
+                self.clone(),
+                authorize_request,
+            ))
             .layer(DefaultBodyLimit::max(36 * 1024 * 1024))
             .with_state(self.clone())
     }
@@ -411,17 +432,61 @@ async fn poll_token(
     State(server): State<MockServer>,
     axum::Form(body): axum::Form<BTreeMap<String, String>>,
 ) -> Response {
-    let s = server.store.lock().unwrap();
-    match body.get("device_code").and_then(|c| s.codes.get(c)) {
-        Some(t) => Json(Token {
-            access_token: t.clone(),
-            refresh_token: None,
-            expires_in: 3600,
-        })
-        .into_response(),
-        None => error(StatusCode::BAD_REQUEST),
+    let mut s = server.store.lock().unwrap();
+    if body.get("grant_type").map(String::as_str) == Some("refresh_token") {
+        s.refresh_count += 1;
+        if s.deny_refresh {
+            return error(StatusCode::UNAUTHORIZED);
+        }
+        let Some(refresh) = body.get("refresh_token") else {
+            return error(StatusCode::BAD_REQUEST);
+        };
+        let Some(old) = s.refresh.remove(refresh) else {
+            return error(StatusCode::UNAUTHORIZED);
+        };
+        s.access.remove(&old);
+    } else {
+        let Some(code) = body.get("device_code") else {
+            return error(StatusCode::BAD_REQUEST);
+        };
+        if s.codes.remove(code).is_none() {
+            return error(StatusCode::BAD_REQUEST);
+        }
     }
+    let access_token = Uuid::new_v4().to_string();
+    let refresh_token = Uuid::new_v4().to_string();
+    s.access.insert(access_token.clone());
+    s.refresh
+        .insert(refresh_token.clone(), access_token.clone());
+    Json(Token {
+        access_token,
+        refresh_token: Some(refresh_token),
+        expires_in: 3600,
+    })
+    .into_response()
 }
+async fn authorize_request(
+    State(server): State<MockServer>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let authorized = {
+        let s = server.store.lock().unwrap();
+        !s.require_auth
+            || request.uri().path().starts_with("/oauth/")
+            || request
+                .headers()
+                .get("Authorization")
+                .and_then(|h| h.to_str().ok())
+                .and_then(|h| h.strip_prefix("Bearer "))
+                .is_some_and(|token| s.access.contains(token))
+    };
+    if !authorized {
+        return error(StatusCode::UNAUTHORIZED);
+    }
+    next.run(request).await
+}
+
 async fn stream(State(server): State<MockServer>, headers: HeaderMap) -> Response {
     let mut receiver = server.events.subscribe();
     let (current, allowed) = {

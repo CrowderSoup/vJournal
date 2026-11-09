@@ -560,3 +560,95 @@ async fn edits_during_put_remain_dirty_and_searchable_after_response() {
         b"secondword [[CurrentTarget]]"
     );
 }
+
+async fn refresh_client(h: &Harness, sink: vj_api::TokenSink) -> Client {
+    let c = h.client();
+    let code = c.device_code().await.unwrap();
+    let token = c.poll_token(&code.device_code).await.unwrap();
+    Client::new(&h.url, None).unwrap().with_session(token, sink)
+}
+#[tokio::test]
+async fn expired_access_refreshes_once_and_persists_before_write_retry() {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    let h = Harness::new().await;
+    let doc = h.server.seed("N.md", Kind::Note, b"base");
+    h.server.require_auth(true);
+    let saved = Arc::new(AtomicUsize::new(0));
+    let count = saved.clone();
+    let c = refresh_client(
+        &h,
+        Arc::new(move |_| {
+            count.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }),
+    )
+    .await;
+    h.server.expire_access();
+    c.put(
+        &doc.meta.id.to_string(),
+        1,
+        &WriteRequest {
+            path: "N.md".into(),
+            kind: Kind::Note,
+            content: b"new".to_vec(),
+            restore: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(h.server.document(doc.meta.id).meta.revision, 2);
+    assert_eq!(saved.load(Ordering::SeqCst), 1);
+    assert_eq!(h.server.refresh_count(), 1);
+}
+#[tokio::test]
+async fn concurrent_clones_share_refresh_for_http_and_sse() {
+    let h = Harness::new().await;
+    h.server.seed("N.md", Kind::Note, b"base");
+    h.server.require_auth(true);
+    let c = refresh_client(&h, std::sync::Arc::new(|_| Ok(()))).await;
+    let other = c.clone();
+    h.server.expire_access();
+    let (a, b) = tokio::join!(c.snapshot(), other.next_nudge(0));
+    a.unwrap();
+    assert_eq!(b.unwrap(), 1);
+    assert_eq!(h.server.refresh_count(), 1);
+}
+#[tokio::test]
+async fn refresh_denied_or_missing_is_terminal_without_recursion() {
+    let h = Harness::new().await;
+    h.server.require_auth(true);
+    let c = refresh_client(&h, std::sync::Arc::new(|_| Ok(()))).await;
+    h.server.expire_access();
+    h.server.deny_refresh(true);
+    assert!(matches!(c.snapshot().await, Err(ApiError::Unauthorized)));
+    assert_eq!(h.server.refresh_count(), 1);
+    assert!(matches!(
+        h.client().snapshot().await,
+        Err(ApiError::Unauthorized)
+    ));
+    assert_eq!(h.server.refresh_count(), 1);
+}
+#[tokio::test]
+async fn second_401_does_not_refresh_a_second_time() {
+    let h = Harness::new().await;
+    h.server.require_auth(true);
+    let c = refresh_client(&h, std::sync::Arc::new(|_| Ok(()))).await;
+    h.server.unauthorized(true);
+    assert!(matches!(c.snapshot().await, Err(ApiError::Unauthorized)));
+    assert_eq!(h.server.refresh_count(), 1);
+}
+#[tokio::test]
+async fn failed_refresh_persistence_does_not_retry_or_publish_new_session() {
+    let h = Harness::new().await;
+    h.server.require_auth(true);
+    let c = refresh_client(&h, std::sync::Arc::new(|_| Err("fixture failure".into()))).await;
+    h.server.expire_access();
+    assert!(matches!(
+        c.snapshot().await,
+        Err(ApiError::CredentialStorage)
+    ));
+    assert_eq!(h.server.refresh_count(), 1);
+}

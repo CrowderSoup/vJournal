@@ -52,8 +52,12 @@ HTTP bodies. If Django uses raw bytes + headers, change vj-api, not the core par
 
 `DeviceCode` = `{"device_code":"...","user_code":"...","verification_uri":"https://...",
 "interval":5,"expires_in":600}`. Token = `{"access_token":"...","refresh_token":null,
-"expires_in":3600}`. Refresh tokens can be stored but **refresh is not implemented**;
-401 stops the daemon and requests a new login. Browser/app PKCE is future work.
+"expires_in":3600}`. 401 triggers one refresh (`grant_type=refresh_token`, `refresh_token`, `client_id=vj-cli`)
+and one replay of the original buffered request, including writes and SSE handshakes. Clones
+share a serialized session so concurrent failures rotate only once. A rotated token is persisted
+to the selected credential backend before publication/retry; omitted refresh tokens retain the
+previous value. Refresh rejection, a second 401, or credential-storage failure is terminal.
+No proactive expiry refresh yet. Browser/app PKCE is future work.
 
 Unexpected statuses become a status-only error; response bodies and credentials are not
 logged. Transport errors are displayed generically. The mock intentionally does not enforce

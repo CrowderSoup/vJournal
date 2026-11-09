@@ -79,7 +79,7 @@ async fn run() -> Result<()> {
             );
             let deadline =
                 tokio::time::Instant::now() + Duration::from_secs(code.expires_in.min(1800));
-            let mut interval = code.interval.max(1);
+            let mut interval = code.interval.clamp(1, 300);
             let token = loop {
                 if tokio::time::Instant::now() >= deadline {
                     bail!("device login expired");
@@ -89,7 +89,7 @@ async fn run() -> Result<()> {
                     Ok(t) => break t,
                     Err(ApiError::AuthorizationPending) => continue,
                     Err(ApiError::SlowDown) => {
-                        interval = interval.saturating_add(5);
+                        interval = interval.saturating_add(5).min(300);
                         continue;
                     }
                     Err(e) => return Err(e.into()),
@@ -113,12 +113,19 @@ async fn run() -> Result<()> {
             );
         }
         Command::Sync { daemon, interval } => {
-            let token = if same_server {
-                Some(auth::token(&state, config.as_ref().unwrap())?.access_token)
-            } else {
-                None
-            };
-            let api = Client::new(&server, token)?;
+            let mut api = Client::new(&server, None)?;
+            if same_server {
+                let config = config.as_ref().unwrap().clone();
+                let token = auth::token(&state, &config)?;
+                let state = state.clone();
+                api = api.with_session(
+                    token,
+                    std::sync::Arc::new(move |token| {
+                        auth::update_token(&state, &config, token)
+                            .map_err(|_| "credential persistence failed".into())
+                    }),
+                );
+            }
             let name = config
                 .as_ref()
                 .map(|c| c.device.name.as_str())
@@ -145,10 +152,9 @@ async fn run() -> Result<()> {
                         attempts = 0;
                     }
                     Err(error) => {
-                        if error
-                            .downcast_ref::<ApiError>()
-                            .is_some_and(|e| matches!(e, ApiError::Unauthorized))
-                        {
+                        if error.downcast_ref::<ApiError>().is_some_and(|e| {
+                            matches!(e, ApiError::Unauthorized | ApiError::CredentialStorage)
+                        }) {
                             bail!("authorization lost/device revoked; run vj login again");
                         }
                         eprintln!("Sync paused: {error}. Retrying; local changes remain queued.");

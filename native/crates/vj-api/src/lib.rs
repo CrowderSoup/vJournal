@@ -3,7 +3,7 @@ use eventsource_stream::Eventsource;
 use futures_util::StreamExt;
 use reqwest::{Client as HttpClient, Method, RequestBuilder, Response, StatusCode};
 use serde::{de::DeserializeOwned, Serialize};
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 use thiserror::Error;
 use url::Url;
 use vj_model::{ChangeBatch, Device, DeviceCode, Document, Snapshot, Token, WriteRequest};
@@ -21,6 +21,8 @@ pub enum ApiError {
     Status(StatusCode),
     #[error("invalid server URL or protocol response: {0}")]
     Protocol(String),
+    #[error("refreshed credentials could not be persisted; re-authentication required")]
+    CredentialStorage,
     #[error("authorization pending")]
     AuthorizationPending,
     #[error("slow down device polling")]
@@ -31,12 +33,18 @@ impl From<reqwest::Error> for ApiError {
         Self::Transport(e)
     }
 }
+pub type TokenSink = Arc<dyn Fn(&Token) -> Result<(), String> + Send + Sync>;
+struct Session {
+    token: Option<Token>,
+    generation: u64,
+    sink: Option<TokenSink>,
+}
 #[derive(Clone)]
 pub struct Client {
     base: Url,
     http: HttpClient,
     stream_http: HttpClient,
-    token: Option<String>,
+    session: Arc<tokio::sync::Mutex<Session>>,
 }
 impl Client {
     pub fn new(server: &str, token: Option<String>) -> Result<Self, ApiError> {
@@ -71,7 +79,15 @@ impl Client {
             base,
             http,
             stream_http,
-            token,
+            session: Arc::new(tokio::sync::Mutex::new(Session {
+                token: token.map(|access_token| Token {
+                    access_token,
+                    refresh_token: None,
+                    expires_in: 0,
+                }),
+                generation: 0,
+                sink: None,
+            })),
         })
     }
     pub fn server(&self) -> String {
@@ -83,14 +99,82 @@ impl Client {
             .join(path)
             .map_err(|_| ApiError::Protocol("invalid endpoint".into()))?;
         let r = self.http.request(method, url);
-        Ok(self.authorize(r))
+        Ok(r)
     }
-    fn authorize(&self, r: RequestBuilder) -> RequestBuilder {
-        if let Some(t) = &self.token {
-            r.bearer_auth(t)
+    /// Shared across client clones; refresh is serialized and rotated tokens persist before retry.
+    pub fn with_session(mut self, token: Token, sink: TokenSink) -> Self {
+        self.session = Arc::new(tokio::sync::Mutex::new(Session {
+            token: Some(token),
+            generation: 0,
+            sink: Some(sink),
+        }));
+        self
+    }
+    async fn send(&self, request: RequestBuilder) -> Result<Response, ApiError> {
+        let retry = request
+            .try_clone()
+            .ok_or_else(|| ApiError::Protocol("request is not replayable".into()))?;
+        let (access, generation) = {
+            let s = self.session.lock().await;
+            (
+                s.token.as_ref().map(|t| t.access_token.clone()),
+                s.generation,
+            )
+        };
+        let response = if let Some(t) = access {
+            request.bearer_auth(t).send().await?
         } else {
-            r
+            request.send().await?
+        };
+        if response.status() != StatusCode::UNAUTHORIZED {
+            return Ok(response);
         }
+        let access = {
+            let mut s = self.session.lock().await;
+            if s.generation == generation {
+                let refresh = s
+                    .token
+                    .as_ref()
+                    .and_then(|t| t.refresh_token.clone())
+                    .ok_or(ApiError::Unauthorized)?;
+                let response = self
+                    .http
+                    .post(self.base.join("oauth/token").unwrap())
+                    .form(&[
+                        ("grant_type", "refresh_token"),
+                        ("refresh_token", refresh.as_str()),
+                        ("client_id", "vj-cli"),
+                    ])
+                    .send()
+                    .await?;
+                if !response.status().is_success() {
+                    return Err(ApiError::Unauthorized);
+                }
+                let mut token: Token = Self::json_limited(response).await?;
+                if token.access_token.is_empty() {
+                    return Err(ApiError::Protocol("empty refreshed access token".into()));
+                }
+                if token.refresh_token.is_none() {
+                    token.refresh_token = Some(refresh);
+                }
+                if let Some(sink) = &s.sink {
+                    let sink = sink.clone();
+                    let persisted = token.clone();
+                    tokio::task::spawn_blocking(move || sink(&persisted))
+                        .await
+                        .map_err(|_| ApiError::CredentialStorage)?
+                        .map_err(|_| ApiError::CredentialStorage)?;
+                }
+                s.token = Some(token);
+                s.generation += 1;
+            }
+            s.token
+                .as_ref()
+                .map(|t| t.access_token.clone())
+                .ok_or(ApiError::Unauthorized)?
+        };
+        // A second 401 is terminal. Never recursively refresh/replay a write.
+        Ok(retry.bearer_auth(access).send().await?)
     }
     async fn json_limited<T: DeserializeOwned>(mut response: Response) -> Result<T, ApiError> {
         const LIMIT: usize = 36 * 1024 * 1024;
@@ -120,33 +204,31 @@ impl Client {
     }
     pub async fn changes(&self, cursor: u64, limit: u32) -> Result<ChangeBatch, ApiError> {
         Self::decode(
-            self.request(Method::GET, "api/sync/changes")?
-                .query(&[("cursor", cursor), ("limit", limit as u64)])
-                .send()
-                .await?,
+            self.send(
+                self.request(Method::GET, "api/sync/changes")?
+                    .query(&[("cursor", cursor), ("limit", limit as u64)]),
+            )
+            .await?,
         )
         .await
     }
     pub async fn snapshot(&self) -> Result<Snapshot, ApiError> {
         Self::decode(
-            self.request(Method::GET, "api/sync/snapshot")?
-                .send()
+            self.send(self.request(Method::GET, "api/sync/snapshot")?)
                 .await?,
         )
         .await
     }
     pub async fn file(&self, id: &str) -> Result<Document, ApiError> {
         Self::decode(
-            self.request(Method::GET, &format!("api/files/{id}"))?
-                .send()
+            self.send(self.request(Method::GET, &format!("api/files/{id}"))?)
                 .await?,
         )
         .await
     }
     pub async fn revision(&self, id: &str, revision: u64) -> Result<Document, ApiError> {
         Self::decode(
-            self.request(Method::GET, &format!("api/files/{id}/revisions/{revision}"))?
-                .send()
+            self.send(self.request(Method::GET, &format!("api/files/{id}/revisions/{revision}"))?)
                 .await?,
         )
         .await
@@ -158,20 +240,22 @@ impl Client {
         body: &WriteRequest,
     ) -> Result<Document, ApiError> {
         Self::decode(
-            self.request(Method::PUT, &format!("api/files/{id}"))?
-                .header("If-Match", format!("\"{base}\""))
-                .json(body)
-                .send()
-                .await?,
+            self.send(
+                self.request(Method::PUT, &format!("api/files/{id}"))?
+                    .header("If-Match", format!("\"{base}\""))
+                    .json(body),
+            )
+            .await?,
         )
         .await
     }
     pub async fn delete(&self, id: &str, base: u64) -> Result<Document, ApiError> {
         Self::decode(
-            self.request(Method::DELETE, &format!("api/files/{id}"))?
-                .header("If-Match", format!("\"{base}\""))
-                .send()
-                .await?,
+            self.send(
+                self.request(Method::DELETE, &format!("api/files/{id}"))?
+                    .header("If-Match", format!("\"{base}\"")),
+            )
+            .await?,
         )
         .await
     }
@@ -181,20 +265,22 @@ impl Client {
             name: &'a str,
         }
         Self::decode(
-            self.request(Method::POST, "api/devices")?
-                .json(&Body { name })
-                .send()
-                .await?,
+            self.send(
+                self.request(Method::POST, "api/devices")?
+                    .json(&Body { name }),
+            )
+            .await?,
         )
         .await
     }
     pub async fn revoke_device(&self, id: &str) -> Result<(), ApiError> {
         let r = self
-            .request(Method::DELETE, &format!("api/devices/{id}"))?
-            .send()
+            .send(self.request(Method::DELETE, &format!("api/devices/{id}"))?)
             .await?;
         if r.status().is_success() {
             Ok(())
+        } else if r.status() == StatusCode::UNAUTHORIZED {
+            Err(ApiError::Unauthorized)
         } else {
             Err(ApiError::Status(r.status()))
         }
@@ -233,12 +319,11 @@ impl Client {
     /// One valid nudge, then disconnect. The daemon reconnects after a pull; polling is the safety net.
     pub async fn next_nudge(&self, cursor: u64) -> Result<u64, ApiError> {
         let r = self
-            .authorize(
+            .send(
                 self.stream_http
-                    .get(self.base.join("api/sync/stream").unwrap()),
+                    .get(self.base.join("api/sync/stream").unwrap())
+                    .header("Last-Event-ID", cursor),
             )
-            .header("Last-Event-ID", cursor)
-            .send()
             .await?;
         if !r.status().is_success() {
             return Err(if r.status() == StatusCode::UNAUTHORIZED {
