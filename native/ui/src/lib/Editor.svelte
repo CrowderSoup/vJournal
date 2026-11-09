@@ -65,6 +65,8 @@
               },
             },
           ]),
+          // Notes are prose: wrap rather than scroll sideways, on phones above all.
+          EditorView.lineWrapping,
           EditorView.contentAttributes.of({ 'aria-label': 'Markdown editor' }),
           EditorView.updateListener.of((update) => {
             if (update.docChanged && !applying)

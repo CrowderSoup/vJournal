@@ -34,6 +34,8 @@
   let deviceName = $state('phone');
   let login = $state<LoginStep | null>(null);
   let starting = $state('');
+  // Phones show one pane at a time: the note list, or the open note.
+  let browsing = $state(true);
   let entries = $state<Entry[]>([]);
   let status = $state<Status>({
     cursor: 0,
@@ -140,6 +142,7 @@
   async function open(entry: Entry, focus = false) {
     if (entry.kind === 'attachment') return;
     focusEditor = focus;
+    browsing = false;
     const own = session;
     const operation = ++opening;
     loading = true;
@@ -584,7 +587,7 @@
         >{/if}
     </main>
   {:else}
-    <div class="workspace">
+    <div class="workspace" class:browsing>
       <aside class="sidebar">
         <div class="vault-name">
           <span
@@ -643,7 +646,8 @@
       </aside>
       <main class="document">
         <div class="document-toolbar">
-          <span class="breadcrumb"
+          <button class="back" onclick={() => (browsing = true)}>← Notes</button
+          ><span class="breadcrumb"
             >{note?.path || 'Choose a note'}{#if dirty}<span
                 class="unsaved"
                 title="Unsaved editor buffer"
@@ -837,6 +841,10 @@
   }
   :global(body) {
     margin: 0;
+    /* Clear the phone's status and navigation bars. */
+    padding: env(safe-area-inset-top) env(safe-area-inset-right)
+      env(safe-area-inset-bottom) env(safe-area-inset-left);
+    box-sizing: border-box;
     background: #14251f;
     color: #e1e6dc;
     font-family:
@@ -1515,9 +1523,28 @@
       display: none;
     }
   }
+  .back {
+    display: none;
+  }
   @media (max-width: 700px) {
     .workspace {
-      grid-template-columns: 155px minmax(190px, 1fr);
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .workspace.browsing .document,
+    .workspace:not(.browsing) .sidebar {
+      display: none;
+    }
+    .switch kbd,
+    .document :global(.cm-editor .cm-gutters) {
+      display: none;
+    }
+    .back {
+      display: inline-block;
+      background: none;
+      border: 0;
+      color: #c4d3a4;
+      padding: 6px 10px 6px 0;
+      font-size: 13px;
     }
     .top {
       padding: 0 14px;
