@@ -10,8 +10,8 @@ The spec's week of zero-lost-edit daily use has **not** been satisfied by automa
 
 | Component | Implemented | Rust tests (Linux) |
 |---|---|---:|
-| vj-model | Typed wire models; YAML note frontmatter/per-key merge; wikilinks/tags; exact Python flat-list grammar and canonical fixtures; byte-identical raw roundtrip; NFC/case portable paths | 30 |
-| vj-index | SQLite migration v1, per-file base/path/revision/metadata version/state/cursor; working FTS5; backlinks/tags; conflict records; rollback/future-version checks | 6 |
+| vj-model | Typed wire models; YAML note frontmatter/per-key merge; wikilinks/tags; exact Python flat-list grammar and canonical fixtures; byte-identical raw roundtrip; NFC/case portable paths; bounded display titles | 32 |
+| vj-index | SQLite migration v2 (lossless v1 upgrade), per-file base/path/revision/metadata version/state/cursor; working FTS5; backlinks/tags; conflict records; rollback/future-version checks, metadata-only/title search and folder-policy foundation | 9 |
 | vj-vault | Symlink/traversal containment, NFC/NFD resolution, durable atomic writes/preimages/staged recovery, hash echoes, notify debounce, engine lock | 6 |
 | vj-api | rustls reqwest, native changes/snapshot/files/revisions/devices/SSE; two-part CAS; DOT device flow; serialized rotating refresh + one 401 replay; persist-before-use | 6 |
 | vj-sync | Note diff3 + safe adjacent-line fallback; per-key/list-ID field/section/order merge; full conflict copies; pull/push/410/snapshot; dirty/read-only/revocation handling; durable restart intents | 20 unit + 40 protocol |
@@ -19,7 +19,7 @@ The spec's week of zero-lost-edit daily use has **not** been satisfied by automa
 | vj-cli | login/keyring/explicit fallback, daemon + IPC note CAS/query/events, status/search/conflicts, watcher/SSE/backoff/Ctrl-C | 7 unit + 5 subprocess |
 | vj-mockserver | Executable/in-process axum, serialized watermark, source-faithful no-op revisions and metadata CAS, roles/moves/tombstones, fake rotating OAuth/devices/SSE, deterministic paused writes | Covered by protocol/CLI tests |
 
-**131 Rust tests pass**; Windows excludes three Unix-only tests. Fmt, clippy
+**136 Rust tests pass**; Windows excludes three Unix-only tests. Fmt, clippy
 all-targets `-D warnings`, locked workspace tests/build are clean. Rust/cargo 1.85.1;
 MSRV/pinned lockfile, bundled SQLite and rustls. CI builds/tests on Linux/macOS/Windows.
 See Actions for exact latest head status; source/refresh/CAS changes already passed all

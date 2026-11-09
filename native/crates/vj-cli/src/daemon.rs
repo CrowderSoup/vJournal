@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 use vj_api::ApiError;
-use vj_index::{Index, State};
+use vj_index::Index;
 use vj_ipc::{Call, Conflict, Entry, Event, Note, RpcError, SearchHit, Server, Status};
 use vj_model::{hash, path, Kind};
 use vj_sync::{
@@ -131,7 +131,7 @@ pub fn status(index: &Index) -> Result<Status> {
     Ok(Status {
         cursor: index.cursor()?,
         files: files.len(),
-        queued: files.iter().filter(|f| f.state != State::Clean).count(),
+        queued: files.iter().filter(|f| f.state.is_queued()).count(),
         conflicts: index.conflicts()?.len(),
     })
 }

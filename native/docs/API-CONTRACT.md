@@ -36,11 +36,12 @@ and the [patch application guide](../server-patches/README.md).
 - Revisions/cursors: nonnegative integers. `modified_at`: server-issued
   Unix **milliseconds** (not a client clock). `content_hash`: lowercase SHA-256 of exact raw bytes.
 - `kind`: `note`, `list`, `attachment`; `role`: `owner`, `edit`, `read`, `revoked`.
-- `FileMeta` (all fields required):
+- `FileMeta` (fields below required except optional `title`, a <=200-character display
+string for metadata-only search; filename/path fallback when omitted):
 
 ```json
 {"id":"00000000-0000-4000-8000-000000000001","path":"Notes/Hello.md",
- "kind":"note","revision":1,"version":1,"content_hash":"<64 lowercase hex chars>",
+ "title":"Hello","kind":"note","revision":1,"version":1,"content_hash":"<64 lowercase hex chars>",
  "modified_at":1794196800000,"role":"owner","deleted":false}
 ```
 

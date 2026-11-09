@@ -154,7 +154,10 @@ async fn run() -> Result<()> {
                 }
                 Command::Search { query } => {
                     for (id, title) in db.search(&query)? {
-                        println!("{id}\t{title}");
+                        println!(
+                            "{id}\t{title}\t{}",
+                            db.get(&id)?.map(|f| f.meta.path).unwrap_or_default()
+                        );
                     }
                 }
                 _ => unreachable!(),
@@ -169,10 +172,7 @@ fn print_status(index: &Index) -> Result<()> {
         "cursor={} files={} queued={} conflicts={}",
         index.cursor()?,
         files.len(),
-        files
-            .iter()
-            .filter(|f| f.state != vj_index::State::Clean)
-            .count(),
+        files.iter().filter(|f| f.state.is_queued()).count(),
         index.conflicts()?.len()
     );
     for file in files {

@@ -694,6 +694,7 @@ use crate::merge;
 fn new_state(path: &str, kind: Kind, bytes: &[u8]) -> FileState {
     FileState {
         meta: FileMeta {
+            title: None,
             version: 0,
             id: Uuid::new_v4(),
             path: path.into(),
@@ -744,6 +745,7 @@ mod recovery_tests {
         let content = b"agreed base\n".to_vec();
         Document {
             meta: FileMeta {
+                title: None,
                 version: 0,
                 id: Uuid::new_v4(),
                 path: path.into(),

@@ -9,14 +9,19 @@ pub enum State {
     Dirty,
     Conflicted,
     PendingDelete,
+    MetadataOnly,
 }
 impl State {
+    pub fn is_queued(self) -> bool {
+        !matches!(self, Self::Clean | Self::MetadataOnly)
+    }
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Clean => "clean",
             Self::Dirty => "dirty",
             Self::Conflicted => "conflicted",
             Self::PendingDelete => "pending_delete",
+            Self::MetadataOnly => "metadata_only",
         }
     }
     fn parse(s: &str) -> Result<Self> {
@@ -25,6 +30,7 @@ impl State {
             "dirty" => Self::Dirty,
             "conflicted" => Self::Conflicted,
             "pending_delete" => Self::PendingDelete,
+            "metadata_only" => Self::MetadataOnly,
             _ => bail!("unknown sync state {s}"),
         })
     }
@@ -60,22 +66,36 @@ impl Index {
             "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;",
         )?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if version > 1 {
+        if version > 2 {
             bail!("index schema {version} is newer than this client");
         }
         if version == 0 {
             let tx = conn.transaction()?;
             tx.execute_batch("CREATE TABLE files (id TEXT PRIMARY KEY, path TEXT NOT NULL, path_key TEXT NOT NULL UNIQUE,
                 meta TEXT NOT NULL, base_path TEXT NOT NULL, base_content BLOB NOT NULL, local_hash TEXT NOT NULL, state TEXT NOT NULL
-                CHECK(state IN ('clean','dirty','conflicted','pending_delete')));
+                CHECK(state IN ('clean','dirty','conflicted','pending_delete','metadata_only')));
                 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
                 INSERT INTO settings VALUES ('cursor','0');
                 CREATE VIRTUAL TABLE search USING fts5(id UNINDEXED,title,body);
                 CREATE TABLE links (source TEXT NOT NULL REFERENCES files(id) ON DELETE CASCADE,target TEXT NOT NULL,PRIMARY KEY(source,target));
                 CREATE TABLE tags (source TEXT NOT NULL REFERENCES files(id) ON DELETE CASCADE,tag TEXT NOT NULL,PRIMARY KEY(source,tag));
                 CREATE TABLE conflicts (path TEXT PRIMARY KEY, original_id TEXT NOT NULL);
-                PRAGMA user_version=1;")?;
+                PRAGMA user_version=2;")?;
             tx.commit()?;
+        }
+        if version == 1 {
+            // Rebuild only the CHECK-constrained table; preserve link/tag/FTS rows.
+            conn.execute_batch("PRAGMA foreign_keys=OFF;")?;
+            let tx = conn.transaction()?;
+            tx.execute_batch("CREATE TABLE files_v2 (id TEXT PRIMARY KEY,path TEXT NOT NULL,path_key TEXT NOT NULL UNIQUE,
+                meta TEXT NOT NULL,base_path TEXT NOT NULL,base_content BLOB NOT NULL,local_hash TEXT NOT NULL,state TEXT NOT NULL
+                CHECK(state IN ('clean','dirty','conflicted','pending_delete','metadata_only')));
+                INSERT INTO files_v2 SELECT * FROM files;
+                DROP TABLE files;
+                ALTER TABLE files_v2 RENAME TO files;
+                PRAGMA user_version=2;")?;
+            tx.commit()?;
+            conn.execute_batch("PRAGMA foreign_keys=ON;")?;
         }
         Ok(Self { conn })
     }
@@ -168,6 +188,7 @@ impl Index {
             .as_ref()
             .and_then(|n| n.frontmatter.get("title"))
             .and_then(|v| v.as_str())
+            .or(file.meta.title.as_deref())
             .unwrap_or(&file.meta.path);
         let body = if file.meta.kind == vj_model::Kind::Attachment {
             ""
@@ -194,6 +215,72 @@ impl Index {
         }
         tx.commit()?;
         Ok(())
+    }
+    /// No agreed bytes exist for metadata-only files; absence on disk is not deletion.
+    pub fn save_metadata(&mut self, meta: &FileMeta) -> Result<()> {
+        self.save_with_working(
+            &FileState {
+                meta: meta.clone(),
+                base_path: meta.path.clone(),
+                base_content: Vec::new(),
+                local_hash: String::new(),
+                state: State::MetadataOnly,
+            },
+            b"",
+        )
+    }
+    pub fn setting(&self, key: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row("SELECT value FROM settings WHERE key=?", [key], |r| {
+                r.get(0)
+            })
+            .optional()?)
+    }
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO settings VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+    /// None = every folder, Some([]) = metadata only (except private conflict copies).
+    pub fn folder_picks(&self) -> Result<Option<Vec<String>>> {
+        self.setting("folders")?
+            .map(|raw| serde_json::from_str(&raw))
+            .transpose()
+            .map(Option::flatten)
+            .map_err(Into::into)
+    }
+    pub fn set_folder_picks(&self, picks: Option<Vec<String>>) -> Result<()> {
+        let picks = picks
+            .map(|picks| -> Result<Vec<String>> {
+                if picks.len() > 256 {
+                    bail!("at most 256 folder picks");
+                }
+                let mut normalized = std::collections::BTreeMap::new();
+                for pick in picks {
+                    let pick = path::normalize(pick.trim_end_matches('/'))?;
+                    normalized
+                        .entry(path::collision_key(&pick)?)
+                        .or_insert(pick);
+                }
+                Ok(normalized.into_values().collect())
+            })
+            .transpose()?;
+        self.set_setting("folders", &serde_json::to_string(&picks)?)
+    }
+    pub fn selected(&self, raw: &str) -> Result<bool> {
+        let key = path::collision_key(raw)?;
+        if key.starts_with("conflicts/") {
+            return Ok(true);
+        }
+        Ok(match self.folder_picks()? {
+            None => true,
+            Some(picks) => picks.iter().any(|prefix| {
+                path::collision_key(prefix).is_ok_and(|prefix| key.starts_with(&(prefix + "/")))
+            }),
+        })
     }
     pub fn remove(&mut self, id: &str) -> Result<()> {
         let tx = self.conn.transaction()?;
@@ -252,6 +339,7 @@ mod tests {
         let content = b"---\ntitle: Hello\n---\nA searchable body [[World]] #tag".to_vec();
         FileState {
             meta: FileMeta {
+                title: None,
                 version: 0,
                 id: uuid::Uuid::new_v4(),
                 path: p.into(),
@@ -274,7 +362,7 @@ mod tests {
         let p = dir.path().join("db");
         {
             let db = Index::open(&p).unwrap();
-            assert_eq!(db.schema_version().unwrap(), 1);
+            assert_eq!(db.schema_version().unwrap(), 2);
             db.set_cursor(42).unwrap();
         }
         assert_eq!(Index::open(&p).unwrap().cursor().unwrap(), 42);
@@ -333,14 +421,98 @@ mod tests {
         let p = dir.path().join("db");
         {
             let db = Index::open(&p).unwrap();
-            db.conn.execute_batch("PRAGMA user_version=2").unwrap();
+            db.conn.execute_batch("PRAGMA user_version=999").unwrap();
         }
         assert!(Index::open(&p).is_err());
         let c = Connection::open(&p).unwrap();
         assert_eq!(
             c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            2
+            999
         );
+    }
+    #[test]
+    fn metadata_only_search_has_title_but_no_body_base_or_links() {
+        let mut db = Index::memory().unwrap();
+        let mut meta = file("Other/N.md").meta;
+        meta.title = Some("Metadata titleword".into());
+        db.save_metadata(&meta).unwrap();
+        let stored = db.get(&meta.id.to_string()).unwrap().unwrap();
+        assert_eq!(stored.state, State::MetadataOnly);
+        assert!(!stored.state.is_queued());
+        assert!(stored.base_content.is_empty());
+        assert!(stored.local_hash.is_empty());
+        assert_eq!(db.search("titleword").unwrap().len(), 1);
+        assert!(db.search("searchable").unwrap().is_empty());
+        assert!(db.backlinks("World").unwrap().is_empty());
+    }
+    #[test]
+    fn folder_policy_is_normalized_persisted_and_conflicts_stay_selected() {
+        let db = Index::memory().unwrap();
+        assert!(db.selected("Any/N.md").unwrap());
+        db.set_folder_picks(Some(vec![
+            "Notes/".into(),
+            "notes".into(),
+            "Cafe\u{301}".into(),
+        ]))
+        .unwrap();
+        assert_eq!(db.folder_picks().unwrap().unwrap().len(), 2);
+        assert!(db.selected("NOTES/N.md").unwrap());
+        assert!(db.selected("Café/N.md").unwrap());
+        assert!(!db.selected("Notes-other/N.md").unwrap());
+        db.set_folder_picks(Some(vec![])).unwrap();
+        assert!(!db.selected("N.md").unwrap());
+        assert!(db.selected("Conflicts/N.md").unwrap());
+        assert!(db.set_folder_picks(Some(vec!["../unsafe".into()])).is_err());
+        db.set_folder_picks(None).unwrap();
+        assert!(db.selected("N.md").unwrap());
+    }
+    #[test]
+    fn migration_v1_preserves_bytes_cursor_search_links_and_foreign_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.sqlite");
+        let f = file("N.md");
+        {
+            let mut db = Index::open(&path).unwrap();
+            db.save(&f).unwrap();
+            db.set_cursor(17).unwrap();
+            db.record_conflict("Conflicts/N.md", &f.meta.id.to_string())
+                .unwrap();
+            let sql: String = db
+                .conn
+                .query_row(
+                    "SELECT sql FROM sqlite_master WHERE name='files'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let legacy = sql
+                .replace("CREATE TABLE files", "CREATE TABLE legacy_files")
+                .replace(",'metadata_only'", "");
+            db.conn.execute_batch(&format!("PRAGMA foreign_keys=OFF;{legacy};INSERT INTO legacy_files SELECT * FROM files;DROP TABLE files;ALTER TABLE legacy_files RENAME TO files;PRAGMA user_version=1;")).unwrap();
+        }
+        let mut db = Index::open(&path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), 2);
+        assert_eq!(db.cursor().unwrap(), 17);
+        assert_eq!(
+            db.get(&f.meta.id.to_string())
+                .unwrap()
+                .unwrap()
+                .base_content,
+            f.base_content
+        );
+        assert_eq!(db.search("searchable").unwrap().len(), 1);
+        assert_eq!(db.backlinks("World").unwrap().len(), 1);
+        assert_eq!(db.conflicts().unwrap().len(), 1);
+        let fk_errors: usize = db
+            .conn
+            .prepare("PRAGMA foreign_key_check")
+            .unwrap()
+            .query_map([], |_| Ok(()))
+            .unwrap()
+            .count();
+        assert_eq!(fk_errors, 0);
+        db.remove(&f.meta.id.to_string()).unwrap();
+        assert!(db.backlinks("World").unwrap().is_empty());
     }
 }

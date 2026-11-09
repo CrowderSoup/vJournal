@@ -101,6 +101,7 @@ impl MockServer {
     pub fn seed(&self, path: &str, kind: Kind, content: &[u8]) -> Document {
         let mut s = self.store.lock().unwrap();
         let meta = FileMeta {
+            title: Some(content_title(path, kind, content)),
             version: 0,
             id: Uuid::new_v4(),
             path: path.into(),
@@ -123,6 +124,7 @@ impl MockServer {
         let mut doc = s.files[&id].clone();
         doc.content = content.to_vec();
         doc.meta.revision += 1;
+        doc.meta.title = Some(content_title(&doc.meta.path, doc.meta.kind, content));
         doc.meta.content_hash = hash(content);
         doc.meta.modified_at = now();
         self.commit(&mut s, doc.clone(), Operation::Update);
@@ -372,6 +374,7 @@ async fn put_file(
         _ => Operation::Update,
     };
     let meta = FileMeta {
+        title: Some(content_title(&body.path, body.kind, &body.content)),
         version: 0,
         id,
         path,

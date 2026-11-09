@@ -38,6 +38,9 @@ pub struct FileMeta {
     pub version: u64,
     pub id: Uuid,
     pub path: String,
+    /// Optional display title for metadata-only search (not the source of truth).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     pub kind: Kind,
     pub revision: u64,
     pub content_hash: String,
@@ -116,5 +119,71 @@ mod base64_bytes {
         STANDARD
             .decode(String::deserialize(d)?)
             .map_err(serde::de::Error::custom)
+    }
+}
+
+/// Display-only hint, bounded to 200 Unicode characters; never rewrites source bytes.
+pub fn content_title(path: &str, kind: Kind, bytes: &[u8]) -> String {
+    let title = std::str::from_utf8(bytes)
+        .ok()
+        .and_then(|raw| match kind {
+            Kind::List => list::List::parse_with_missing_ids(raw, true)
+                .ok()
+                .map(|list| list.title),
+            Kind::Note => note::parse(raw).ok().and_then(|note| {
+                note.frontmatter
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned)
+            }),
+            Kind::Attachment => None,
+        })
+        .filter(|title| !title.trim().is_empty())
+        .unwrap_or_else(|| {
+            let name = path.rsplit('/').next().unwrap_or(path);
+            if kind != Kind::Attachment {
+                std::path::Path::new(name)
+                    .file_stem()
+                    .and_then(|p| p.to_str())
+                    .unwrap_or(name)
+                    .to_owned()
+            } else {
+                name.to_owned()
+            }
+        });
+    title.trim().chars().take(200).collect()
+}
+#[cfg(test)]
+mod title_tests {
+    use super::*;
+    #[test]
+    fn display_titles_do_not_require_content_download_on_the_client() {
+        assert_eq!(
+            content_title("N.md", Kind::Note, b"---\ntitle: Actual title\n---\nbody"),
+            "Actual title"
+        );
+        assert_eq!(content_title("Folder/N.md", Kind::Note, b"no title"), "N");
+        assert_eq!(
+            content_title("photo.png", Kind::Attachment, b"\xff"),
+            "photo.png"
+        );
+        assert_eq!(
+            content_title(
+                "L.list",
+                Kind::List,
+                b"---\ntype: list\ntitle: Groceries\n---\n"
+            ),
+            "Groceries"
+        );
+    }
+    #[test]
+    fn display_title_boundaries_are_unicode_characters() {
+        let raw = format!("---\ntitle: {}\n---\n", "日".repeat(250));
+        assert_eq!(
+            content_title("N.md", Kind::Note, raw.as_bytes())
+                .chars()
+                .count(),
+            200
+        );
     }
 }
