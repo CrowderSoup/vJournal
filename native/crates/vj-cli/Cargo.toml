@@ -1,0 +1,27 @@
+[package]
+name = "vj-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+vj-model.workspace = true
+vj-index.workspace = true
+vj-vault.workspace = true
+vj-api.workspace = true
+vj-sync.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+
+[[bin]]
+name = "vj"
+path = "src/main.rs"
+
+[dev-dependencies]
+proptest.workspace = true
+tempfile.workspace = true
