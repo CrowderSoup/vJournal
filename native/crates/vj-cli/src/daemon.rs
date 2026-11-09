@@ -1,0 +1,366 @@
+//! One engine owns all app writes. RPC is serviced between durable sync batches.
+use anyhow::{bail, Result};
+use serde_json::Value;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
+use vj_api::ApiError;
+use vj_index::{Index, State};
+use vj_ipc::{Call, Conflict, Entry, Event, Note, RpcError, SearchHit, Server, Status};
+use vj_model::{hash, path, Kind};
+use vj_sync::{
+    engine::{backoff, kind_for_path},
+    Engine,
+};
+use vj_vault::Watch;
+
+pub async fn run(engine: &mut Engine, interval: u64) -> Result<()> {
+    let mut ipc = Server::bind(engine.vault.state_dir())?;
+    let mut watcher = match Watch::start(engine.vault.root()) {
+        Ok(w) => Some(w),
+        Err(_) => {
+            eprintln!("Native watcher unavailable; using periodic scans");
+            None
+        }
+    };
+    let mut attempts = 0;
+    let mut due = tokio::time::Instant::now();
+    loop {
+        if tokio::time::Instant::now() >= due {
+            let before = images(&engine.index)?;
+            let conflicts: BTreeSet<_> = engine
+                .index
+                .conflicts()?
+                .into_iter()
+                .map(|(p, _)| p)
+                .collect();
+            ipc.emit(Event::SyncStatus {
+                state: "syncing".into(),
+            });
+            let result =
+                tokio::select! {r=engine.sync_once()=>r,_=tokio::signal::ctrl_c()=>return Ok(())};
+            match result {
+                Ok(report) => {
+                    super::print_report(report);
+                    attempts = 0;
+                    due = tokio::time::Instant::now() + Duration::from_secs(interval);
+                    ipc.emit(Event::SyncStatus {
+                        state: "idle".into(),
+                    });
+                }
+                Err(error) => {
+                    ipc.emit(Event::SyncStatus {
+                        state: "paused".into(),
+                    });
+                    if error.downcast_ref::<ApiError>().is_some_and(|e| {
+                        matches!(e, ApiError::Unauthorized | ApiError::CredentialStorage)
+                    }) {
+                        bail!("authorization lost; run vj login again");
+                    }
+                    eprintln!("Sync paused: {error}. Retrying; local changes remain queued.");
+                    due = tokio::time::Instant::now() + backoff(attempts);
+                    attempts = attempts.saturating_add(1);
+                }
+            }
+            for path in changed_paths(before, images(&engine.index)?) {
+                ipc.emit(Event::FileChanged { path });
+            }
+            for (path, _) in engine.index.conflicts()? {
+                if !conflicts.contains(&path) {
+                    ipc.emit(Event::Conflict { path });
+                }
+            }
+        }
+        let api = engine.api.clone();
+        let cursor = engine.index.cursor()?;
+        tokio::select! {
+            _=tokio::signal::ctrl_c()=>return Ok(()),
+            _=tokio::time::sleep_until(due)=>{},
+            _=async {if let Some(w)=&mut watcher {w.changed().await;}else {std::future::pending::<()>().await;}}=>{due=tokio::time::Instant::now();},
+            nudge=api.next_nudge(cursor)=>{
+                if nudge.is_ok() {due=tokio::time::Instant::now();}
+                else { // Avoid hot reconnect loops while still servicing IPC during backoff.
+                    let wait=tokio::time::Instant::now()+Duration::from_secs(interval);
+                    if wait<due {due=wait;}
+                    tokio::select! {
+                        _=tokio::signal::ctrl_c()=>return Ok(()),
+                        _=tokio::time::sleep_until(due)=>{},
+                        request=ipc.next()=>if let Some(request)=request {if dispatch(engine,&ipc,request) {due=tokio::time::Instant::now();}},
+                    }
+                }
+            },
+            request=ipc.next()=>if let Some(request)=request {if dispatch(engine,&ipc,request) {due=tokio::time::Instant::now();}},
+        }
+    }
+}
+fn dispatch(engine: &mut Engine, ipc: &Server, request: vj_ipc::Incoming) -> bool {
+    if request.is_cancelled() {
+        return false;
+    }
+    match handle(engine, &request.call) {
+        Ok((result, wake)) => {
+            if let Call::WriteNote { path, .. } = &request.call {
+                ipc.emit(Event::FileChanged { path: path.clone() });
+            }
+            if wake {
+                ipc.emit(Event::SyncStatus {
+                    state: "queued".into(),
+                });
+            }
+            request.respond(Ok::<_, RpcError>(result));
+            wake
+        }
+        Err(error) => {
+            let error = error
+                .downcast_ref::<RpcError>()
+                .cloned()
+                .unwrap_or_else(|| {
+                    RpcError::new(
+                        -32603,
+                        "local operation failed; inspect daemon logs/recovery state",
+                    )
+                });
+            request.respond(Err::<Value, _>(error));
+            false
+        }
+    }
+}
+pub fn status(index: &Index) -> Result<Status> {
+    let files = index.all()?;
+    Ok(Status {
+        cursor: index.cursor()?,
+        files: files.len(),
+        queued: files.iter().filter(|f| f.state != State::Clean).count(),
+        conflicts: index.conflicts()?.len(),
+    })
+}
+fn handle(engine: &mut Engine, call: &Call) -> Result<(Value, bool)> {
+    let result = match call {
+        Call::Status | Call::SyncNow => serde_json::to_value(status(&engine.index)?)?,
+        Call::Files => serde_json::to_value(
+            engine
+                .index
+                .all()?
+                .into_iter()
+                .map(|f| Entry {
+                    id: f.meta.id,
+                    path: f.meta.path,
+                    kind: f.meta.kind,
+                    role: f.meta.role,
+                    revision: f.meta.revision,
+                    state: f.state.as_str().into(),
+                })
+                .collect::<Vec<_>>(),
+        )?,
+        Call::Conflicts => serde_json::to_value(
+            engine
+                .index
+                .conflicts()?
+                .into_iter()
+                .map(|(path, original_id)| Conflict { path, original_id })
+                .collect::<Vec<_>>(),
+        )?,
+        Call::Search { query } => serde_json::to_value(
+            engine
+                .index
+                .search(query)
+                .map_err(|_| RpcError::new(422, "invalid search query"))?
+                .into_iter()
+                .map(|(id, title)| SearchHit { id, title })
+                .collect::<Vec<_>>(),
+        )?,
+        Call::Backlinks { target } => serde_json::to_value(engine.index.backlinks(target)?)?,
+        Call::ReadNote { path } => serde_json::to_value(read_note(engine, path)?)?,
+        Call::WriteNote {
+            path,
+            content,
+            if_hash,
+        } => {
+            engine.scan()?;
+            let path = text_path(path)?;
+            if content.len() > vj_ipc::MAX_NOTE_BYTES {
+                return Err(
+                    RpcError::new(413, "note exceeds 2,000,000 byte app editing limit").into(),
+                );
+            }
+            if kind_for_path(&path) == Some(Kind::List) {
+                vj_model::list::List::parse_with_missing_ids(content, true)
+                    .map_err(|_| RpcError::new(422, "invalid list"))?;
+            } else {
+                vj_model::note::parse(content)
+                    .map_err(|_| RpcError::new(422, "invalid note frontmatter"))?;
+            }
+            if let Some(file) = engine.index.by_path(&path)? {
+                if !file.meta.role.can_write() {
+                    return Err(RpcError::new(403, "note is read-only").into());
+                }
+                if file.meta.path != path && !engine.vault.same_file(&file.meta.path, &path)? {
+                    return Err(RpcError::new(422, "portable path collision").into());
+                }
+            }
+            let current = engine.vault.read(&path)?;
+            let matches = match (&current, if_hash) {
+                (None, None) => true,
+                (Some(bytes), Some(expected)) => hash(bytes) == *expected,
+                _ => false,
+            };
+            if !matches {
+                return Err(RpcError::new(
+                    409,
+                    "note changed; re-read before writing (buffer retained)",
+                )
+                .into());
+            }
+            engine.vault.write(&path, content.as_bytes())?;
+            engine.scan()?;
+            serde_json::to_value(read_note(engine, &path)?)?
+        }
+        Call::Subscribe => {
+            return Err(RpcError::new(-32601, "subscribe is a transport operation").into())
+        }
+    };
+    Ok((
+        result,
+        matches!(call, Call::SyncNow | Call::WriteNote { .. }),
+    ))
+}
+fn text_path(raw: &str) -> Result<String> {
+    let path = path::normalize(raw).map_err(|_| RpcError::new(422, "invalid note path"))?;
+    if !matches!(kind_for_path(&path), Some(Kind::Note | Kind::List)) {
+        return Err(RpcError::new(422, "only markdown/list text can be edited").into());
+    }
+    Ok(path)
+}
+fn read_note(engine: &Engine, path: &str) -> Result<Note> {
+    let path = text_path(path)?;
+    let bytes = engine
+        .vault
+        .read(&path)?
+        .ok_or_else(|| RpcError::new(404, "note not found"))?;
+    if bytes.len() > vj_ipc::MAX_NOTE_BYTES {
+        return Err(RpcError::new(413, "note exceeds app editing limit").into());
+    }
+    let hash = hash(&bytes);
+    let content = String::from_utf8(bytes).map_err(|_| RpcError::new(422, "note is not UTF-8"))?;
+    let readonly = engine
+        .index
+        .by_path(&path)?
+        .is_some_and(|f| !f.meta.role.can_write());
+    Ok(Note {
+        path,
+        content,
+        hash,
+        readonly,
+    })
+}
+type Images = BTreeMap<String, (String, u64, String)>;
+fn images(index: &Index) -> Result<Images> {
+    Ok(index
+        .all()?
+        .into_iter()
+        .map(|f| {
+            (
+                f.meta.path,
+                (f.local_hash, f.meta.version, f.state.as_str().into()),
+            )
+        })
+        .collect())
+}
+fn changed_paths(before: Images, after: Images) -> Vec<String> {
+    before
+        .keys()
+        .chain(after.keys())
+        .filter(|p| before.get(*p) != after.get(*p))
+        .cloned()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn engine() -> (tempfile::TempDir, Engine) {
+        let dir = tempfile::tempdir().unwrap();
+        let e = Engine::open(
+            dir.path(),
+            vj_api::Client::new("http://127.0.0.1:8788", None).unwrap(),
+            "test",
+        )
+        .unwrap();
+        (dir, e)
+    }
+    fn write(e: &mut Engine, path: &str, body: &str, hash: Option<String>) -> Result<Note> {
+        let (value, _) = handle(
+            e,
+            &Call::WriteNote {
+                path: path.into(),
+                content: body.into(),
+                if_hash: hash,
+            },
+        )?;
+        Ok(serde_json::from_value(value)?)
+    }
+    #[test]
+    fn create_read_cas_and_working_index() {
+        let (_dir, mut e) = engine();
+        let note = write(&mut e, "N.md", "é\r\nlocalword [[Ref]]", None).unwrap();
+        assert_eq!(read_note(&e, "N.md").unwrap(), note);
+        assert_eq!(e.index.search("localword").unwrap().len(), 1);
+        assert_eq!(e.index.backlinks("Ref").unwrap().len(), 1);
+        let updated = write(&mut e, "N.md", "updated", Some(note.hash.clone())).unwrap();
+        let error = write(&mut e, "N.md", "stale", Some(note.hash)).unwrap_err();
+        assert_eq!(error.downcast_ref::<RpcError>().unwrap().code, 409);
+        assert_eq!(read_note(&e, "N.md").unwrap(), updated);
+        assert!(write(&mut e, "N.md", "blind overwrite", None).is_err());
+    }
+    #[test]
+    fn read_only_and_case_collision_fail_before_write() {
+        let (_dir, mut e) = engine();
+        let note = write(&mut e, "N.md", "base", None).unwrap();
+        assert!(write(&mut e, "n.md", "new", None).is_err());
+        assert_eq!(e.vault.scan().unwrap(), vec!["N.md"]);
+        let mut file = e.index.by_path("N.md").unwrap().unwrap();
+        file.meta.role = vj_model::Role::Read;
+        e.index.save(&file).unwrap();
+        let error = write(&mut e, "N.md", "forbidden", Some(note.hash)).unwrap_err();
+        assert_eq!(error.downcast_ref::<RpcError>().unwrap().code, 403);
+        assert_eq!(e.vault.read("N.md").unwrap().unwrap(), b"base");
+    }
+    #[test]
+    fn invalid_paths_lists_and_large_text_never_write() {
+        let (_dir, mut e) = engine();
+        for path in ["../escape.md", ".vj/private.md", "photo.png"] {
+            assert!(write(&mut e, path, "bad", None).is_err());
+        }
+        assert!(write(&mut e, "Bad.list", "not a valid list", None).is_err());
+        assert!(write(
+            &mut e,
+            "Large.md",
+            &"x".repeat(vj_ipc::MAX_NOTE_BYTES + 1),
+            None
+        )
+        .is_err());
+        assert!(e.vault.scan().unwrap().is_empty());
+    }
+    #[test]
+    fn read_rejects_invalid_utf8_without_loss() {
+        let (_dir, mut e) = engine();
+        e.vault.write("Raw.md", b"\xff").unwrap();
+        assert!(read_note(&e, "Raw.md").is_err());
+        assert_eq!(e.vault.read("Raw.md").unwrap().unwrap(), b"\xff");
+    }
+    #[test]
+    fn sync_now_is_queued_ack_and_events_include_moves() {
+        let (_dir, mut e) = engine();
+        let (_, wake) = handle(&mut e, &Call::SyncNow).unwrap();
+        assert!(wake);
+        assert_eq!(
+            changed_paths(
+                BTreeMap::from([("Old.md".into(), ("hash".into(), 1, "clean".into()))]),
+                BTreeMap::from([("New.md".into(), ("hash".into(), 2, "clean".into()))])
+            ),
+            vec!["New.md", "Old.md"]
+        );
+    }
+}

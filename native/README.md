@@ -76,6 +76,7 @@ Nothing in this repo installs a service automatically.
 | `vj-vault` | Safe relative paths, atomic durable writes, watcher/debounce, echo hashes, engine lock |
 | `vj-api` | Typed rustls HTTP, device OAuth, revisions, If-Match writes, SSE |
 | `vj-sync` | diff3 and item merge; scan/pull/push/recovery; conservative conflict preservation |
+| `vj-ipc` | Private typed local JSON-RPC, Unix sockets / Windows named pipes, event stream |
 | `vj-cli` | `login`, `sync [--daemon]`, `status`, `conflicts`, `search` |
 | `vj-mockserver` | Loopback executable + reusable in-process axum protocol test server |
 
@@ -123,3 +124,7 @@ VJ_CLI=/absolute/path/to/vj/target/debug/vj uv run pytest -q apps/files/tests/te
 ```
 
 No production data/accounts were used. Keep backups and pilot with disposable notes.
+
+The daemon now exposes [private typed app IPC](docs/IPC.md) for status/sync-now,
+files/conflicts/search/backlinks and hash-guarded note editing plus change events.
+Only the daemon owns the sync engine; no OAuth credential is sent to the UI.

@@ -163,7 +163,8 @@ real OAuth or production multi-user isolation. It must only listen on loopback.
 ## Not implemented / not claimed
 
 No native PATCH list-item client/route, app PKCE flow, device cursor ACK/pin protocol,
-selective sync/lazy fetch, local app-daemon IPC, Tauri/Kotlin UI or FCM. Django migrations
+selective sync/lazy fetch, Tauri/Kotlin UI or FCM. Local IPC is implemented separately
+([IPC.md](IPC.md)); it is not an HTTP/Django endpoint. Django migrations
 and endpoints **are implemented as opt-in patches**, not deployed. The mock's `seed/edit/set_role/...` helpers are library-only test controls,
 not HTTP endpoints. `pause_next_write()` is a deterministic library-only barrier for testing
 edits made while PUT is in flight. Its state and revision history disappear on restart.

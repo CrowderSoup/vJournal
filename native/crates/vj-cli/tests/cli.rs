@@ -149,3 +149,75 @@ fn help_and_invalid_interval() {
         .status
         .success());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn daemon_ipc_edits_search_events_conflicts_and_restart() {
+    let h = Harness::new().await;
+    let doc = h.server.seed("N.md", Kind::Note, b"base\n");
+    let spawn_daemon = || {
+        h.command()
+            .args(["sync", "--daemon", "--interval", "10"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let mut guard = ChildGuard(Some(spawn_daemon()));
+    let start = Instant::now();
+    while !h.vault.path().join("N.md").exists() || !h.vault.path().join(".vj/ipc.json").exists() {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let client = vj_ipc::Client::open(h.vault.path().join(".vj")).unwrap();
+    assert_eq!(client.status().await.unwrap().files, 1);
+    assert_eq!(client.files().await.unwrap()[0].id, doc.meta.id);
+    let note = client.read_note("N.md").await.unwrap();
+    let mut events = client.events().await.unwrap();
+    let gate = h.server.pause_next_write();
+    client
+        .write_note("N.md", "localword [[Ref]]\n", Some(note.hash.clone()))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), gate.started.notified())
+        .await
+        .unwrap();
+    h.server.edit(doc.meta.id, b"webword\n");
+    gate.resume.notify_one();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if matches!(
+                events.next().await.unwrap(),
+                Some(vj_ipc::Event::Conflict { .. })
+            ) {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(client.conflicts().await.unwrap().len(), 1);
+    assert_eq!(client.search("localword").await.unwrap().len(), 1);
+    assert!(!client.backlinks("Ref").await.unwrap().is_empty());
+    assert_eq!(client.read_note("N.md").await.unwrap().content, "webword\n");
+    let error = client
+        .write_note("N.md", "stale\n", Some(note.hash))
+        .await
+        .unwrap_err();
+    assert_eq!(error.downcast_ref::<vj_ipc::RpcError>().unwrap().code, 409);
+    client.sync_now().await.unwrap();
+    // Abrupt death releases both engine and IPC locks; new capability + stale socket cleanup.
+    let mut child = guard.0.take().unwrap();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    guard.0 = Some(spawn_daemon());
+    let start = Instant::now();
+    loop {
+        if let Ok(fresh) = vj_ipc::Client::open(h.vault.path().join(".vj")) {
+            if fresh.status().await.is_ok() {
+                break;
+            }
+        }
+        assert!(start.elapsed() < Duration::from_secs(10));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}

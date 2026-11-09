@@ -407,6 +407,10 @@ pub struct Incoming {
     reply: oneshot::Sender<std::result::Result<Value, RpcError>>,
 }
 impl Incoming {
+    /// A timed-out queue entry must not perform a later surprise write.
+    pub fn is_cancelled(&self) -> bool {
+        self.reply.is_closed()
+    }
     pub fn respond(self, result: std::result::Result<impl Serialize, RpcError>) {
         let result = result.and_then(|v| {
             serde_json::to_value(v)
@@ -797,6 +801,17 @@ mod tests {
             });
         }
         assert!(matches!(events.next().await.unwrap(),Some(Event::Lagged {missed}) if missed>0));
+    }
+    #[test]
+    fn timed_out_queue_entry_is_cancelled() {
+        let (reply, receiver) = oneshot::channel();
+        let incoming = Incoming {
+            call: Call::Status,
+            reply,
+        };
+        assert!(!incoming.is_cancelled());
+        drop(receiver);
+        assert!(incoming.is_cancelled());
     }
     #[test]
     fn endpoint_validation_rejects_arbitrary_addresses() {

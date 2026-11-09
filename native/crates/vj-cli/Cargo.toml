@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+vj-ipc.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 vj-model.workspace = true

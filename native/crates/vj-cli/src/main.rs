@@ -1,11 +1,12 @@
 mod auth;
+mod daemon;
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
 use std::{path::PathBuf, time::Duration};
 use vj_api::{ApiError, Client};
 use vj_index::Index;
-use vj_sync::{engine::backoff, Engine};
-use vj_vault::{Vault, Watch};
+use vj_sync::Engine;
+use vj_vault::Vault;
 #[derive(Parser)]
 #[command(
     version,
@@ -135,43 +136,7 @@ async fn run() -> Result<()> {
                 print_report(engine.sync_once().await?);
                 return Ok(());
             }
-            let mut watcher = match Watch::start(engine.vault.root()) {
-                Ok(w) => Some(w),
-                Err(_) => {
-                    eprintln!("Native watcher unavailable; using periodic scans");
-                    None
-                }
-            };
-            let mut attempts = 0u32;
-            loop {
-                // Permit graceful Ctrl-C even if a server request is waiting.
-                let result = tokio::select! {r=engine.sync_once()=>r,_=tokio::signal::ctrl_c()=>return Ok(())};
-                match result {
-                    Ok(report) => {
-                        print_report(report);
-                        attempts = 0;
-                    }
-                    Err(error) => {
-                        if error.downcast_ref::<ApiError>().is_some_and(|e| {
-                            matches!(e, ApiError::Unauthorized | ApiError::CredentialStorage)
-                        }) {
-                            bail!("authorization lost/device revoked; run vj login again");
-                        }
-                        eprintln!("Sync paused: {error}. Retrying; local changes remain queued.");
-                        tokio::select! {_=tokio::time::sleep(backoff(attempts))=>{},_=tokio::signal::ctrl_c()=>return Ok(())};
-                        attempts = attempts.saturating_add(1);
-                        continue;
-                    }
-                }
-                let api = engine.api.clone();
-                let cursor = engine.index.cursor()?;
-                tokio::select! {
-                    _=tokio::signal::ctrl_c()=>return Ok(()),
-                    _=tokio::time::sleep(Duration::from_secs(interval))=>{},
-                    _=async {if let Some(w)=&mut watcher {w.changed().await;}else{std::future::pending::<()>().await;}}=>{},
-                    nudge=api.next_nudge(cursor)=>{if nudge.is_err() {tokio::select! {_=tokio::time::sleep(Duration::from_secs(interval))=>{},_=tokio::signal::ctrl_c()=>return Ok(())};}},
-                }
-            }
+            daemon::run(&mut engine, interval).await?;
         }
         Command::Status { scan: true } => {
             let mut e = Engine::open(&args.vault, unauthenticated, "status")?;
