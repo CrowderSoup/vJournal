@@ -71,6 +71,11 @@ impl Vault {
         let p = self.resolve(path)?;
         let parent = p.parent().context("missing parent")?;
         fs::create_dir_all(parent)?;
+        if let Some(previous) = self.read(path)? {
+            if previous != bytes {
+                self.preserve(path, &previous)?;
+            }
+        }
         let mut tmp = tempfile::Builder::new()
             .prefix(".vj-tmp-")
             .tempfile_in(parent)?;
@@ -89,11 +94,65 @@ impl Vault {
     pub fn remove(&mut self, path: &str) -> Result<()> {
         let p = self.resolve(path)?;
         if p.exists() {
+            if let Some(bytes) = self.read(path)? {
+                self.preserve(path, &bytes)?;
+            }
             self.set_readonly(path, false)?;
             fs::remove_file(p)?;
         }
         self.echoes.remove(path);
         Ok(())
+    }
+    /// Local preimages are durable safety backups, not a substitute for server revisions.
+    fn preserve(&self, relative: &str, bytes: &[u8]) -> Result<()> {
+        let recovery = self.state_dir().join("recovery");
+        if recovery
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink())
+        {
+            bail!("recovery directory is a symlink");
+        }
+        fs::create_dir_all(&recovery)?;
+        let digest = hash(bytes);
+        let target = recovery.join(&digest);
+        if !target.exists() {
+            let mut tmp = tempfile::NamedTempFile::new_in(&recovery)?;
+            tmp.write_all(bytes)?;
+            tmp.as_file().sync_all()?;
+            match tmp.persist_noclobber(&target) {
+                Ok(_) => {}
+                Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e.error.into()),
+            }
+        }
+        let journal_path = recovery.join("journal.tsv");
+        if journal_path
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink())
+        {
+            bail!("recovery journal is a symlink");
+        }
+        let mut journal = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(journal_path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            journal.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+        writeln!(journal, "{digest}\t{relative}")?;
+        journal.sync_all()?;
+        #[cfg(unix)]
+        File::open(&recovery)?.sync_all()?;
+        Ok(())
+    }
+    pub fn same_file(&self, a: &str, b: &str) -> Result<bool> {
+        let (a, b) = (self.resolve(a)?, self.resolve(b)?);
+        if !a.exists() || !b.exists() {
+            return Ok(false);
+        }
+        Ok(same_file::is_same_file(a, b)?)
     }
     pub fn set_readonly(&self, path: &str, readonly: bool) -> Result<()> {
         let p = self.resolve(path)?;
@@ -178,9 +237,17 @@ pub struct Watch {
 impl Watch {
     pub fn start(root: &Path) -> Result<Self> {
         let (sender, receiver) = tokio::sync::mpsc::channel(1);
+        let watch_root = root.to_path_buf();
         let mut watcher =
             notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-                if event.is_ok_and(|e| !matches!(e.kind, notify::EventKind::Access(_))) {
+                if event.is_ok_and(|e| {
+                    !matches!(e.kind, notify::EventKind::Access(_))
+                        && e.paths.iter().any(|p| {
+                            p.strip_prefix(&watch_root).is_ok_and(|relative| {
+                                !relative.as_os_str().is_empty() && !ignored(relative)
+                            })
+                        })
+                }) {
                     let _ = sender.try_send(());
                 }
             })?;
@@ -216,6 +283,10 @@ mod tests {
         v.write("a/n.md", b"second").unwrap();
         assert_eq!(v.read("a/n.md").unwrap().unwrap(), b"second");
         assert!(v.is_echo("a/n.md", b"second"));
+        assert_eq!(
+            fs::read(v.state_dir().join("recovery").join(hash(b"first"))).unwrap(),
+            b"first"
+        );
         assert!(!v.is_echo("a/n.md", b"third"));
         assert_eq!(v.scan().unwrap(), ["a/n.md"]);
     }

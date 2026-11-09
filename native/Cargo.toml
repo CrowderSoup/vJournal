@@ -30,6 +30,7 @@ axum = "=0.7.9"
 async-stream = "=0.3.6"
 notify = "=7.0.0"
 walkdir = "=2.5.0"
+same-file = "=1.0.6"
 tempfile = "=3.15.0"
 fs2 = "=0.4.3"
 clap = { version = "=4.5.27", features = ["derive", "env"] }

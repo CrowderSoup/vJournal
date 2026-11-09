@@ -109,7 +109,7 @@ impl Engine {
             } else {
                 State::Clean
             };
-            self.index.save(&state)?;
+            self.index.save_with_working(&state, &bytes)?;
         }
         for mut f in existing {
             if !claimed.contains(&f.meta.id) && !present.contains(&f.meta.path) {
@@ -151,7 +151,13 @@ impl Engine {
             if batch.cursor < cursor || (batch.has_more && batch.cursor == cursor) {
                 bail!("invalid change-feed progress");
             }
+            let mut latest = BTreeMap::new();
             for change in batch.changes {
+                latest.insert(change.file.id, change);
+            }
+            let mut changes: Vec<_> = latest.into_values().collect();
+            changes.sort_by_key(|c| c.seq);
+            for change in changes {
                 self.apply_remote(change.file, &mut report).await?;
             }
             // Files and index are durable before cursor advancement; replay is idempotent.
@@ -265,7 +271,27 @@ impl Engine {
         }) {
             return Ok(());
         }
-        let remote = self.fetch(&meta).await?;
+        let remote = match self.fetch(&meta).await {
+            Ok(remote) => remote,
+            Err(error)
+                if error
+                    .downcast_ref::<ApiError>()
+                    .is_some_and(|e| matches!(e,ApiError::Status(s) if s.as_u16()==403)) =>
+            {
+                // A later ACL revocation may invalidate historical events still in this page.
+                if edited {
+                    if let Some(bytes) = &local {
+                        self.save_conflict(&meta, bytes, report)?;
+                    }
+                }
+                if let Some(f) = old {
+                    self.vault.remove(&f.meta.path)?;
+                    self.index.remove(&meta.id.to_string())?;
+                }
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
         if let Some(f) = old {
             let target = if f.meta.path != f.base_path && meta.path == f.base_path {
                 f.meta.path.clone()
@@ -337,10 +363,19 @@ impl Engine {
         state: State,
     ) -> Result<()> {
         self.ensure_target(target, doc.meta.id, old_path)?;
+        if let (Some(old), Some(indexed)) = (old_path, self.index.get(&doc.meta.id.to_string())?) {
+            if self
+                .vault
+                .read(old)?
+                .is_some_and(|b| hash(&b) != indexed.local_hash)
+            {
+                bail!("local file changed during sync; retry without overwriting it");
+            }
+        }
         self.vault.write(target, bytes)?;
         // On case-insensitive filesystems a case-only rename already replaced the same file.
         if let Some(old) = old_path {
-            if old != target && path::collision_key(old)? != path::collision_key(target)? {
+            if old != target && !self.vault.same_file(old, target)? {
                 self.vault.remove(old)?;
             }
         }
@@ -349,13 +384,16 @@ impl Engine {
         let base_path = doc.meta.path.clone();
         let mut meta = doc.meta;
         meta.path = target.into();
-        self.index.save(&FileState {
-            meta,
-            base_path,
-            base_content: doc.content,
-            local_hash: hash(bytes),
-            state,
-        })?;
+        self.index.save_with_working(
+            &FileState {
+                meta,
+                base_path,
+                base_content: doc.content,
+                local_hash: hash(bytes),
+                state,
+            },
+            bytes,
+        )?;
         Ok(())
     }
     fn save_conflict(
@@ -365,6 +403,9 @@ impl Engine {
         report: &mut SyncReport,
     ) -> Result<()> {
         let mut kind = original.kind;
+        if std::str::from_utf8(bytes).is_err() {
+            kind = Kind::Attachment;
+        }
         if kind == Kind::List
             && std::str::from_utf8(bytes)
                 .ok()
@@ -405,12 +446,24 @@ impl Engine {
                 .unwrap_or("bin"),
         };
         let digest = hash(bytes);
-        let path = format!(
+        let mut path = format!(
             "Conflicts/{stem} (conflict, {}, {}-{}).{extension}",
             self.device,
             original.modified_at,
             &digest[..12]
         );
+        if self
+            .vault
+            .read(&path)?
+            .is_some_and(|existing| existing != content)
+        {
+            path = format!(
+                "Conflicts/{stem} (conflict, {}, {}-{}).{extension}",
+                self.device,
+                original.modified_at,
+                Uuid::new_v4()
+            );
+        }
         if self.vault.read(&path)?.as_ref() != Some(&content) {
             self.vault.write(&path, &content)?;
         }
@@ -466,6 +519,12 @@ impl Engine {
             };
             match result {
                 Ok(doc) => {
+                    if doc.meta.id != file.meta.id
+                        || doc.meta.kind != file.meta.kind
+                        || doc.meta.revision <= file.meta.revision
+                    {
+                        bail!("invalid write response identity/version; local state retained");
+                    }
                     if doc.meta.deleted {
                         self.index.remove(&file.meta.id.to_string())?;
                     } else {
@@ -475,14 +534,16 @@ impl Engine {
                         // Preserve edits made during PUT instead of overwriting them with the response.
                         let current = self.vault.read(&file.meta.path)?;
                         if current.as_ref().is_some_and(|b| hash(b) != file.local_hash) {
-                            let target = file.meta.path.clone();
-                            self.install_working(
-                                doc,
-                                &target,
-                                current.as_deref().unwrap(),
-                                Some(&target),
-                                State::Dirty,
-                            )?;
+                            let base_path = doc.meta.path.clone();
+                            let mut meta = doc.meta;
+                            meta.path = file.meta.path.clone();
+                            self.index.save(&FileState {
+                                meta,
+                                base_path,
+                                base_content: doc.content,
+                                local_hash: hash(current.as_deref().unwrap()),
+                                state: State::Dirty,
+                            })?;
                         } else {
                             self.install(doc, Some(&file.meta.path), State::Clean)?;
                         }

@@ -42,6 +42,13 @@ pub struct Index {
 }
 impl Index {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        if path
+            .as_ref()
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink())
+        {
+            bail!("index must not be a symlink");
+        }
         Self::from_connection(Connection::open(path)?)
     }
     pub fn memory() -> Result<Self> {
@@ -127,8 +134,12 @@ impl Index {
             .find(|f| path::collision_key(&f.meta.path).ok().as_ref() == Some(&key)))
     }
     pub fn save(&mut self, file: &FileState) -> Result<()> {
+        self.save_with_working(file, &file.base_content)
+    }
+    /// Search/link data follows working bytes; agreed base bytes remain immutable until sync.
+    pub fn save_with_working(&mut self, file: &FileState, working: &[u8]) -> Result<()> {
         let key = path::collision_key(&file.meta.path)?;
-        let raw = String::from_utf8_lossy(&file.base_content);
+        let raw = String::from_utf8_lossy(working);
         let parsed = note::parse(&raw).ok();
         let title = parsed
             .as_ref()

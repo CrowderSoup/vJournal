@@ -1,81 +1,436 @@
 use std::fs;
 use tempfile::TempDir;
-use vj_api::{ApiError,Client};
-use vj_mockserver::{spawn,MockServer};
-use vj_model::{Kind,Role,WriteRequest};
+use vj_api::{ApiError, Client};
+use vj_mockserver::{spawn, MockServer};
+use vj_model::{Kind, Role, WriteRequest};
 use vj_sync::Engine;
-struct Harness {server:MockServer,url:String,task:tokio::task::JoinHandle<()>}
+struct Harness {
+    server: MockServer,
+    url: String,
+    task: tokio::task::JoinHandle<()>,
+}
 impl Harness {
-    async fn new()->Self {let server=MockServer::new();let (url,task)=spawn(server.clone()).await.unwrap();Self{server,url,task}}
-    fn engine(&self,d:&TempDir)->Engine {Engine::open(d.path(),self.client(),"test-device").unwrap()}
-    fn client(&self)->Client {Client::new(&self.url,None).unwrap()}
+    async fn new() -> Self {
+        let server = MockServer::new();
+        let (url, task) = spawn(server.clone()).await.unwrap();
+        Self { server, url, task }
+    }
+    fn engine(&self, d: &TempDir) -> Engine {
+        Engine::open(d.path(), self.client(), "test-device").unwrap()
+    }
+    fn client(&self) -> Client {
+        Client::new(&self.url, None).unwrap()
+    }
 }
-impl Drop for Harness {fn drop(&mut self) {self.task.abort();}}
-#[tokio::test]async fn initial_snapshot_pull_and_local_push() {
-    let h=Harness::new().await;let doc=h.server.seed("Note.md",Kind::Note,b"base\n");let d=TempDir::new().unwrap();let mut e=h.engine(&d);
-    let r=e.sync_once().await.unwrap();assert!(r.snapshot);assert_eq!(fs::read(d.path().join("Note.md")).unwrap(),b"base\n");
-    fs::write(d.path().join("Note.md"),b"local edit\n").unwrap();let r=e.sync_once().await.unwrap();assert_eq!(r.pushed,1);assert_eq!(h.server.document(doc.meta.id).content,b"local edit\n");
-    assert_eq!(e.sync_once().await.unwrap().pushed,0,"watcher echo should not create another revision");
+impl Drop for Harness {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
 }
-#[tokio::test]async fn two_devices_nonoverlapping_merge() {
-    let h=Harness::new().await;let doc=h.server.seed("Note.md",Kind::Note,b"one\ntwo\nthree\n");let a=TempDir::new().unwrap();let b=TempDir::new().unwrap();let mut ea=h.engine(&a);let mut eb=h.engine(&b);ea.sync_once().await.unwrap();eb.sync_once().await.unwrap();
-    fs::write(a.path().join("Note.md"),b"ONE\ntwo\nthree\n").unwrap();fs::write(b.path().join("Note.md"),b"one\ntwo\nTHREE\n").unwrap();ea.sync_once().await.unwrap();eb.sync_once().await.unwrap();ea.sync_once().await.unwrap();
-    assert_eq!(h.server.document(doc.meta.id).content,b"ONE\ntwo\nTHREE\n");assert_eq!(fs::read(a.path().join("Note.md")).unwrap(),fs::read(b.path().join("Note.md")).unwrap());
+#[tokio::test]
+async fn initial_snapshot_pull_and_local_push() {
+    let h = Harness::new().await;
+    let doc = h.server.seed("Note.md", Kind::Note, b"base\n");
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    let r = e.sync_once().await.unwrap();
+    assert!(r.snapshot);
+    assert_eq!(fs::read(d.path().join("Note.md")).unwrap(), b"base\n");
+    fs::write(d.path().join("Note.md"), b"local edit\n").unwrap();
+    let r = e.sync_once().await.unwrap();
+    assert_eq!(r.pushed, 1);
+    assert_eq!(h.server.document(doc.meta.id).content, b"local edit\n");
+    assert_eq!(
+        e.sync_once().await.unwrap().pushed,
+        0,
+        "watcher echo should not create another revision"
+    );
 }
-#[tokio::test]async fn conflicting_notes_preserve_local_and_remote() {
-    let h=Harness::new().await;let doc=h.server.seed("Note.md",Kind::Note,b"base\n");let d=TempDir::new().unwrap();let mut e=h.engine(&d);e.sync_once().await.unwrap();fs::write(d.path().join("Note.md"),b"LOCAL\n").unwrap();h.server.edit(doc.meta.id,b"REMOTE\n");
-    let r=e.sync_once().await.unwrap();assert_eq!(r.conflicts,1);assert_eq!(fs::read(d.path().join("Note.md")).unwrap(),b"REMOTE\n");let conflicts=e.index.conflicts().unwrap();assert_eq!(conflicts.len(),1);let text=fs::read_to_string(d.path().join(&conflicts[0].0)).unwrap();assert!(text.contains("LOCAL"));assert!(text.contains(&format!("conflict_of: {}",doc.meta.id)));
-    e.sync_once().await.unwrap();assert_eq!(e.index.conflicts().unwrap().len(),1,"replay must not duplicate conflict copies");
+#[tokio::test]
+async fn two_devices_nonoverlapping_merge() {
+    let h = Harness::new().await;
+    let doc = h.server.seed("Note.md", Kind::Note, b"one\ntwo\nthree\n");
+    let a = TempDir::new().unwrap();
+    let b = TempDir::new().unwrap();
+    let mut ea = h.engine(&a);
+    let mut eb = h.engine(&b);
+    ea.sync_once().await.unwrap();
+    eb.sync_once().await.unwrap();
+    fs::write(a.path().join("Note.md"), b"ONE\ntwo\nthree\n").unwrap();
+    fs::write(b.path().join("Note.md"), b"one\ntwo\nTHREE\n").unwrap();
+    ea.sync_once().await.unwrap();
+    eb.sync_once().await.unwrap();
+    ea.sync_once().await.unwrap();
+    assert_eq!(h.server.document(doc.meta.id).content, b"ONE\ntwo\nTHREE\n");
+    assert_eq!(
+        fs::read(a.path().join("Note.md")).unwrap(),
+        fs::read(b.path().join("Note.md")).unwrap()
+    );
 }
-#[tokio::test]async fn expired_cursor_snapshot_merges_offline_edits() {
-    let h=Harness::new().await;let doc=h.server.seed("Note.md",Kind::Note,b"one\ntwo\nthree\n");let d=TempDir::new().unwrap();let mut e=h.engine(&d);e.sync_once().await.unwrap();fs::write(d.path().join("Note.md"),b"ONE\ntwo\nthree\n").unwrap();h.server.edit(doc.meta.id,b"one\ntwo\nTHREE\n");h.server.expire_before(2);
-    let r=e.sync_once().await.unwrap();assert!(r.snapshot);assert_eq!(h.server.document(doc.meta.id).content,b"ONE\ntwo\nTHREE\n");
+#[tokio::test]
+async fn conflicting_notes_preserve_local_and_remote() {
+    let h = Harness::new().await;
+    let doc = h.server.seed("Note.md", Kind::Note, b"base\n");
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    e.sync_once().await.unwrap();
+    fs::write(d.path().join("Note.md"), b"LOCAL\n").unwrap();
+    h.server.edit(doc.meta.id, b"REMOTE\n");
+    let r = e.sync_once().await.unwrap();
+    assert_eq!(r.conflicts, 1);
+    assert_eq!(fs::read(d.path().join("Note.md")).unwrap(), b"REMOTE\n");
+    let conflicts = e.index.conflicts().unwrap();
+    assert_eq!(conflicts.len(), 1);
+    let text = fs::read_to_string(d.path().join(&conflicts[0].0)).unwrap();
+    assert!(text.contains("LOCAL"));
+    assert!(text.contains(&format!("conflict_of: {}", doc.meta.id)));
+    e.sync_once().await.unwrap();
+    assert_eq!(
+        e.index.conflicts().unwrap().len(),
+        1,
+        "replay must not duplicate conflict copies"
+    );
 }
-#[tokio::test]async fn local_edit_beats_remote_delete() {
-    let h=Harness::new().await;let doc=h.server.seed("Note.md",Kind::Note,b"base\n");let d=TempDir::new().unwrap();let mut e=h.engine(&d);e.sync_once().await.unwrap();fs::write(d.path().join("Note.md"),b"keep my edit\n").unwrap();h.server.remove(doc.meta.id);e.sync_once().await.unwrap();let remote=h.server.document(doc.meta.id);assert!(!remote.meta.deleted);assert_eq!(remote.content,b"keep my edit\n");
+#[tokio::test]
+async fn expired_cursor_snapshot_merges_offline_edits() {
+    let h = Harness::new().await;
+    let doc = h.server.seed("Note.md", Kind::Note, b"one\ntwo\nthree\n");
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    e.sync_once().await.unwrap();
+    fs::write(d.path().join("Note.md"), b"ONE\ntwo\nthree\n").unwrap();
+    h.server.edit(doc.meta.id, b"one\ntwo\nTHREE\n");
+    h.server.expire_before(2);
+    let r = e.sync_once().await.unwrap();
+    assert!(r.snapshot);
+    assert_eq!(h.server.document(doc.meta.id).content, b"ONE\ntwo\nTHREE\n");
 }
-#[tokio::test]async fn remote_edit_beats_local_delete() {
-    let h=Harness::new().await;let doc=h.server.seed("Note.md",Kind::Note,b"base\n");let d=TempDir::new().unwrap();let mut e=h.engine(&d);e.sync_once().await.unwrap();fs::remove_file(d.path().join("Note.md")).unwrap();h.server.edit(doc.meta.id,b"remote edit\n");e.sync_once().await.unwrap();assert_eq!(fs::read(d.path().join("Note.md")).unwrap(),b"remote edit\n");assert!(!h.server.document(doc.meta.id).meta.deleted);
+#[tokio::test]
+async fn local_edit_beats_remote_delete() {
+    let h = Harness::new().await;
+    let doc = h.server.seed("Note.md", Kind::Note, b"base\n");
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    e.sync_once().await.unwrap();
+    fs::write(d.path().join("Note.md"), b"keep my edit\n").unwrap();
+    h.server.remove(doc.meta.id);
+    e.sync_once().await.unwrap();
+    let remote = h.server.document(doc.meta.id);
+    assert!(!remote.meta.deleted);
+    assert_eq!(remote.content, b"keep my edit\n");
 }
-#[tokio::test]async fn clean_remote_delete_removes_local() {
-    let h=Harness::new().await;let doc=h.server.seed("Note.md",Kind::Note,b"base\n");let d=TempDir::new().unwrap();let mut e=h.engine(&d);e.sync_once().await.unwrap();h.server.remove(doc.meta.id);e.sync_once().await.unwrap();assert!(!d.path().join("Note.md").exists());assert!(e.index.all().unwrap().is_empty());
+#[tokio::test]
+async fn remote_edit_beats_local_delete() {
+    let h = Harness::new().await;
+    let doc = h.server.seed("Note.md", Kind::Note, b"base\n");
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    e.sync_once().await.unwrap();
+    fs::remove_file(d.path().join("Note.md")).unwrap();
+    h.server.edit(doc.meta.id, b"remote edit\n");
+    e.sync_once().await.unwrap();
+    assert_eq!(
+        fs::read(d.path().join("Note.md")).unwrap(),
+        b"remote edit\n"
+    );
+    assert!(!h.server.document(doc.meta.id).meta.deleted);
 }
-#[tokio::test]async fn local_delete_pushes_tombstone() {
-    let h=Harness::new().await;let doc=h.server.seed("Note.md",Kind::Note,b"base\n");let d=TempDir::new().unwrap();let mut e=h.engine(&d);e.sync_once().await.unwrap();fs::remove_file(d.path().join("Note.md")).unwrap();e.sync_once().await.unwrap();assert!(h.server.document(doc.meta.id).meta.deleted);
+#[tokio::test]
+async fn clean_remote_delete_removes_local() {
+    let h = Harness::new().await;
+    let doc = h.server.seed("Note.md", Kind::Note, b"base\n");
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    e.sync_once().await.unwrap();
+    h.server.remove(doc.meta.id);
+    e.sync_once().await.unwrap();
+    assert!(!d.path().join("Note.md").exists());
+    assert!(e.index.all().unwrap().is_empty());
 }
-#[tokio::test]async fn read_only_delete_recreate_is_preserved_and_reverted() {
-    let h=Harness::new().await;let doc=h.server.seed("Shared/owner/Note.md",Kind::Note,b"shared\n");h.server.set_role(doc.meta.id,Role::Read);let d=TempDir::new().unwrap();let mut e=h.engine(&d);e.sync_once().await.unwrap();let path=d.path().join("Shared/owner/Note.md");fs::remove_file(&path).unwrap();fs::write(&path,b"not allowed but keep this\n").unwrap();e.sync_once().await.unwrap();assert_eq!(fs::read(&path).unwrap(),b"shared\n");let conflicts=e.index.conflicts().unwrap();assert_eq!(conflicts.len(),1);assert!(conflicts[0].0.starts_with("Conflicts/"));assert!(fs::read_to_string(d.path().join(&conflicts[0].0)).unwrap().contains("not allowed but keep this"));
+#[tokio::test]
+async fn local_delete_pushes_tombstone() {
+    let h = Harness::new().await;
+    let doc = h.server.seed("Note.md", Kind::Note, b"base\n");
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    e.sync_once().await.unwrap();
+    fs::remove_file(d.path().join("Note.md")).unwrap();
+    e.sync_once().await.unwrap();
+    assert!(h.server.document(doc.meta.id).meta.deleted);
 }
-#[tokio::test]async fn revoked_share_preserves_dirty_copy() {
-    let h=Harness::new().await;let doc=h.server.seed("Shared/Note.md",Kind::Note,b"base\n");let d=TempDir::new().unwrap();let mut e=h.engine(&d);e.sync_once().await.unwrap();fs::write(d.path().join("Shared/Note.md"),b"LOCAL\n").unwrap();h.server.set_role(doc.meta.id,Role::Revoked);e.sync_once().await.unwrap();assert!(!d.path().join("Shared/Note.md").exists());assert_eq!(e.index.conflicts().unwrap().len(),1);
+#[tokio::test]
+async fn read_only_delete_recreate_is_preserved_and_reverted() {
+    let h = Harness::new().await;
+    let doc = h
+        .server
+        .seed("Shared/owner/Note.md", Kind::Note, b"shared\n");
+    h.server.set_role(doc.meta.id, Role::Read);
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    e.sync_once().await.unwrap();
+    let path = d.path().join("Shared/owner/Note.md");
+    e.vault.set_readonly("Shared/owner/Note.md", false).unwrap();
+    fs::remove_file(&path).unwrap();
+    fs::write(&path, b"not allowed but keep this\n").unwrap();
+    e.sync_once().await.unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"shared\n");
+    let conflicts = e.index.conflicts().unwrap();
+    assert_eq!(conflicts.len(), 1);
+    assert!(conflicts[0].0.starts_with("Conflicts/"));
+    assert!(fs::read_to_string(d.path().join(&conflicts[0].0))
+        .unwrap()
+        .contains("not allowed but keep this"));
 }
-#[tokio::test]async fn remote_move_uses_same_id() {
-    let h=Harness::new().await;let doc=h.server.seed("Note.md",Kind::Note,b"base\n");let d=TempDir::new().unwrap();let mut e=h.engine(&d);e.sync_once().await.unwrap();h.server.move_file(doc.meta.id,"folder/New.md");e.sync_once().await.unwrap();assert!(!d.path().join("Note.md").exists());assert_eq!(fs::read(d.path().join("folder/New.md")).unwrap(),b"base\n");assert_eq!(e.index.all().unwrap()[0].meta.id,doc.meta.id);
+#[tokio::test]
+async fn revoked_share_preserves_dirty_copy() {
+    let h = Harness::new().await;
+    let doc = h.server.seed("Shared/Note.md", Kind::Note, b"base\n");
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    e.sync_once().await.unwrap();
+    fs::write(d.path().join("Shared/Note.md"), b"LOCAL\n").unwrap();
+    h.server.set_role(doc.meta.id, Role::Revoked);
+    e.sync_once().await.unwrap();
+    assert!(!d.path().join("Shared/Note.md").exists());
+    assert_eq!(e.index.conflicts().unwrap().len(), 1);
 }
-#[tokio::test]async fn local_move_uses_same_id() {
-    let h=Harness::new().await;let doc=h.server.seed("Note.md",Kind::Note,b"base\n");let d=TempDir::new().unwrap();let mut e=h.engine(&d);e.sync_once().await.unwrap();fs::rename(d.path().join("Note.md"),d.path().join("Renamed.md")).unwrap();e.sync_once().await.unwrap();assert_eq!(h.server.document(doc.meta.id).meta.path,"Renamed.md");assert_eq!(h.server.documents().len(),1);
+#[tokio::test]
+async fn remote_move_uses_same_id() {
+    let h = Harness::new().await;
+    let doc = h.server.seed("Note.md", Kind::Note, b"base\n");
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    e.sync_once().await.unwrap();
+    h.server.move_file(doc.meta.id, "folder/New.md");
+    e.sync_once().await.unwrap();
+    assert!(!d.path().join("Note.md").exists());
+    assert_eq!(fs::read(d.path().join("folder/New.md")).unwrap(), b"base\n");
+    assert_eq!(e.index.all().unwrap()[0].meta.id, doc.meta.id);
 }
-#[tokio::test]async fn optimistic_conflict_and_revision_history() {
-    let h=Harness::new().await;let d=h.server.seed("N.md",Kind::Note,b"base");let current=h.server.edit(d.meta.id,b"remote");let c=h.client();let result=c.put(&d.meta.id.to_string(),1,&WriteRequest{path:"N.md".into(),kind:Kind::Note,content:b"local".to_vec(),restore:false}).await;assert!(matches!(result,Err(ApiError::Conflict(r)) if *r==current));assert_eq!(c.revision(&d.meta.id.to_string(),1).await.unwrap().content,b"base");
+#[tokio::test]
+async fn local_move_uses_same_id() {
+    let h = Harness::new().await;
+    let doc = h.server.seed("Note.md", Kind::Note, b"base\n");
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    e.sync_once().await.unwrap();
+    fs::rename(d.path().join("Note.md"), d.path().join("Renamed.md")).unwrap();
+    e.sync_once().await.unwrap();
+    assert_eq!(h.server.document(doc.meta.id).meta.path, "Renamed.md");
+    assert_eq!(h.server.documents().len(), 1);
 }
-#[tokio::test]async fn attachment_conflict_preserves_exact_binary() {
-    let h=Harness::new().await;let doc=h.server.seed("photo.png",Kind::Attachment,&[0,1,2]);let d=TempDir::new().unwrap();let mut e=h.engine(&d);e.sync_once().await.unwrap();fs::write(d.path().join("photo.png"),[0,255,2]).unwrap();h.server.edit(doc.meta.id,&[3,0,7]);e.sync_once().await.unwrap();let conflicts=e.index.conflicts().unwrap();assert_eq!(fs::read(d.path().join(&conflicts[0].0)).unwrap(),[0,255,2]);assert_eq!(fs::read(d.path().join("photo.png")).unwrap(),[3,0,7]);
+#[tokio::test]
+async fn optimistic_conflict_and_revision_history() {
+    let h = Harness::new().await;
+    let d = h.server.seed("N.md", Kind::Note, b"base");
+    let current = h.server.edit(d.meta.id, b"remote");
+    let c = h.client();
+    let result = c
+        .put(
+            &d.meta.id.to_string(),
+            1,
+            &WriteRequest {
+                path: "N.md".into(),
+                kind: Kind::Note,
+                content: b"local".to_vec(),
+                restore: false,
+            },
+        )
+        .await;
+    assert!(matches!(result,Err(ApiError::Conflict(r)) if *r==current));
+    assert_eq!(
+        c.revision(&d.meta.id.to_string(), 1).await.unwrap().content,
+        b"base"
+    );
 }
-#[tokio::test]async fn list_pull_is_byte_identical_and_server_assigns_missing_id() {
-    let h=Harness::new().await;let raw=b"---\r\ntitle: Shop\r\n---\r\n\r\n## Items\r\n- [ ] Milk ^abc123";let doc=h.server.seed("Shop.list",Kind::List,raw);let d=TempDir::new().unwrap();let mut e=h.engine(&d);e.sync_once().await.unwrap();assert_eq!(fs::read(d.path().join("Shop.list")).unwrap(),raw);fs::write(d.path().join("Shop.list"),b"---\ntitle: Shop\n---\n## Items\n- [ ] Milk ^abc123\n- [ ] Eggs\n").unwrap();e.sync_once().await.unwrap();let text=String::from_utf8(h.server.document(doc.meta.id).content).unwrap();let parsed=vj_model::list::List::parse(&text).unwrap();assert_eq!(parsed.items.len(),2);assert_eq!(parsed.items[1].id.len(),6);
+#[tokio::test]
+async fn attachment_conflict_preserves_exact_binary() {
+    let h = Harness::new().await;
+    let doc = h.server.seed("photo.png", Kind::Attachment, &[0, 1, 2]);
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    e.sync_once().await.unwrap();
+    fs::write(d.path().join("photo.png"), [0, 255, 2]).unwrap();
+    h.server.edit(doc.meta.id, &[3, 0, 7]);
+    e.sync_once().await.unwrap();
+    let conflicts = e.index.conflicts().unwrap();
+    assert_eq!(
+        fs::read(d.path().join(&conflicts[0].0)).unwrap(),
+        [0, 255, 2]
+    );
+    assert_eq!(fs::read(d.path().join("photo.png")).unwrap(), [3, 0, 7]);
 }
-#[tokio::test]async fn failed_pull_does_not_advance_cursor_or_discard_edits() {
-    let h=Harness::new().await;let doc=h.server.seed("Note.md",Kind::Note,b"base\n");let d=TempDir::new().unwrap();let mut e=h.engine(&d);e.sync_once().await.unwrap();let cursor=e.index.cursor().unwrap();fs::write(d.path().join("Note.md"),b"local\n").unwrap();h.server.edit(doc.meta.id,b"remote\n");h.server.unauthorized(true);assert!(e.sync_once().await.is_err());assert_eq!(e.index.cursor().unwrap(),cursor);assert_eq!(fs::read(d.path().join("Note.md")).unwrap(),b"local\n");
+#[tokio::test]
+async fn list_pull_is_byte_identical_and_server_assigns_missing_id() {
+    let h = Harness::new().await;
+    let raw = b"---\r\ntitle: Shop\r\n---\r\n\r\n## Items\r\n- [ ] Milk ^abc123";
+    let doc = h.server.seed("Shop.list", Kind::List, raw);
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    e.sync_once().await.unwrap();
+    assert_eq!(fs::read(d.path().join("Shop.list")).unwrap(), raw);
+    fs::write(
+        d.path().join("Shop.list"),
+        b"---\ntitle: Shop\n---\n## Items\n- [ ] Milk ^abc123\n- [ ] Eggs\n",
+    )
+    .unwrap();
+    e.sync_once().await.unwrap();
+    let text = String::from_utf8(h.server.document(doc.meta.id).content).unwrap();
+    let parsed = vj_model::list::List::parse(&text).unwrap();
+    assert_eq!(parsed.items.len(), 2);
+    assert_eq!(parsed.items[1].id.len(), 6);
 }
-#[tokio::test]async fn path_collision_fails_closed_without_overwrite() {
-    let h=Harness::new().await;h.server.seed("Note.md",Kind::Note,b"remote\n");let d=TempDir::new().unwrap();fs::write(d.path().join("note.md"),b"local\n").unwrap();let mut e=h.engine(&d);assert!(e.sync_once().await.is_err());assert_eq!(e.index.cursor().unwrap(),0);assert_eq!(fs::read(d.path().join("note.md")).unwrap(),b"local\n");
+#[tokio::test]
+async fn failed_pull_does_not_advance_cursor_or_discard_edits() {
+    let h = Harness::new().await;
+    let doc = h.server.seed("Note.md", Kind::Note, b"base\n");
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    e.sync_once().await.unwrap();
+    let cursor = e.index.cursor().unwrap();
+    fs::write(d.path().join("Note.md"), b"local\n").unwrap();
+    h.server.edit(doc.meta.id, b"remote\n");
+    h.server.unauthorized(true);
+    assert!(e.sync_once().await.is_err());
+    assert_eq!(e.index.cursor().unwrap(), cursor);
+    assert_eq!(fs::read(d.path().join("Note.md")).unwrap(), b"local\n");
 }
-#[tokio::test]async fn sse_nudge_and_paginated_committed_watermark() {
-    let h=Harness::new().await;for i in 0..3 {h.server.seed(&format!("{i}.md"),Kind::Note,b"x");}let client=h.client();let first=client.changes(0,2).await.unwrap();assert!(first.has_more);assert_eq!(first.cursor,2);let last=client.changes(first.cursor,2).await.unwrap();assert!(!last.has_more);assert_eq!(last.cursor,3);assert_eq!(tokio::time::timeout(std::time::Duration::from_secs(2),client.next_nudge(0)).await.unwrap().unwrap(),3);
+#[tokio::test]
+async fn path_collision_fails_closed_without_overwrite() {
+    let h = Harness::new().await;
+    h.server.seed("Note.md", Kind::Note, b"remote\n");
+    let d = TempDir::new().unwrap();
+    fs::write(d.path().join("note.md"), b"local\n").unwrap();
+    let mut e = h.engine(&d);
+    assert!(e.sync_once().await.is_err());
+    assert_eq!(e.index.cursor().unwrap(), 0);
+    assert_eq!(fs::read(d.path().join("note.md")).unwrap(), b"local\n");
 }
-#[tokio::test]async fn restart_preserves_dirty_base_and_cursor() {
-    let h=Harness::new().await;let doc=h.server.seed("N.md",Kind::Note,b"base\n");let d=TempDir::new().unwrap();{let mut e=h.engine(&d);e.sync_once().await.unwrap();fs::write(d.path().join("N.md"),b"offline\n").unwrap();e.scan().unwrap();}h.server.edit(doc.meta.id,b"remote\n");let mut e=h.engine(&d);e.sync_once().await.unwrap();let conflicts=e.index.conflicts().unwrap();assert_eq!(conflicts.len(),1);assert!(fs::read_to_string(d.path().join(&conflicts[0].0)).unwrap().contains("offline"));
+#[tokio::test]
+async fn sse_nudge_and_paginated_committed_watermark() {
+    let h = Harness::new().await;
+    for i in 0..3 {
+        h.server.seed(&format!("{i}.md"), Kind::Note, b"x");
+    }
+    let client = h.client();
+    let first = client.changes(0, 2).await.unwrap();
+    assert!(first.has_more);
+    assert_eq!(first.cursor, 2);
+    let last = client.changes(first.cursor, 2).await.unwrap();
+    assert!(!last.has_more);
+    assert_eq!(last.cursor, 3);
+    assert_eq!(
+        tokio::time::timeout(std::time::Duration::from_secs(2), client.next_nudge(0))
+            .await
+            .unwrap()
+            .unwrap(),
+        3
+    );
 }
-#[tokio::test]async fn devices_and_mock_device_code() {
-    let h=Harness::new().await;let c=h.client();let device=c.register_device("test").await.unwrap();assert_eq!(device.name,"test");c.revoke_device(&device.id.to_string()).await.unwrap();let code=c.device_code().await.unwrap();let token=c.poll_token(&code.device_code).await.unwrap();assert!(!token.access_token.is_empty());
+#[tokio::test]
+async fn restart_preserves_dirty_base_and_cursor() {
+    let h = Harness::new().await;
+    let doc = h.server.seed("N.md", Kind::Note, b"base\n");
+    let d = TempDir::new().unwrap();
+    {
+        let mut e = h.engine(&d);
+        e.sync_once().await.unwrap();
+        fs::write(d.path().join("N.md"), b"offline\n").unwrap();
+        e.scan().unwrap();
+    }
+    h.server.edit(doc.meta.id, b"remote\n");
+    let mut e = h.engine(&d);
+    e.sync_once().await.unwrap();
+    let conflicts = e.index.conflicts().unwrap();
+    assert_eq!(conflicts.len(), 1);
+    assert!(fs::read_to_string(d.path().join(&conflicts[0].0))
+        .unwrap()
+        .contains("offline"));
+}
+#[tokio::test]
+async fn devices_and_mock_device_code() {
+    let h = Harness::new().await;
+    let c = h.client();
+    let device = c.register_device("test").await.unwrap();
+    assert_eq!(device.name, "test");
+    c.revoke_device(&device.id.to_string()).await.unwrap();
+    let code = c.device_code().await.unwrap();
+    let token = c.poll_token(&code.device_code).await.unwrap();
+    assert!(!token.access_token.is_empty());
+}
+
+#[tokio::test]
+async fn case_only_remote_rename_does_not_leave_two_files() {
+    let h = Harness::new().await;
+    let doc = h.server.seed("Note.md", Kind::Note, b"base");
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    e.sync_once().await.unwrap();
+    h.server.move_file(doc.meta.id, "note.md");
+    e.sync_once().await.unwrap();
+    assert_eq!(e.vault.scan().unwrap().len(), 1);
+    assert_eq!(e.index.all().unwrap()[0].meta.path, "note.md");
+    e.sync_once().await.unwrap();
+    assert_eq!(h.server.documents().len(), 1);
+}
+#[tokio::test]
+async fn invalid_utf8_conflict_preserves_exact_bytes() {
+    let h = Harness::new().await;
+    let doc = h.server.seed("N.md", Kind::Note, b"base");
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    e.sync_once().await.unwrap();
+    let local = [0xff, 0x00, 0xfe];
+    fs::write(d.path().join("N.md"), local).unwrap();
+    h.server.edit(doc.meta.id, b"remote");
+    e.sync_once().await.unwrap();
+    let conflicts = e.index.conflicts().unwrap();
+    assert_eq!(fs::read(d.path().join(&conflicts[0].0)).unwrap(), local);
+}
+
+#[tokio::test]
+async fn dirty_working_text_is_searchable_offline_without_changing_merge_base() {
+    let h = Harness::new().await;
+    let doc = h.server.seed("N.md", Kind::Note, b"base");
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    e.sync_once().await.unwrap();
+    fs::write(d.path().join("N.md"), b"offlineword [[NewTarget]]").unwrap();
+    e.scan().unwrap();
+    assert_eq!(e.index.search("offlineword").unwrap().len(), 1);
+    assert_eq!(
+        e.index.backlinks("NewTarget").unwrap(),
+        [doc.meta.id.to_string()]
+    );
+    assert_eq!(e.index.all().unwrap()[0].base_content, b"base");
+}
+#[tokio::test]
+async fn permission_revocation_does_not_get_stuck_behind_historical_updates() {
+    let h = Harness::new().await;
+    let doc = h.server.seed("Shared/N.md", Kind::Note, b"base");
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    e.sync_once().await.unwrap();
+    fs::write(d.path().join("Shared/N.md"), b"LOCAL").unwrap();
+    h.server.edit(doc.meta.id, b"newer");
+    h.server.set_role(doc.meta.id, Role::Revoked);
+    e.sync_once().await.unwrap();
+    assert!(!d.path().join("Shared/N.md").exists());
+    assert_eq!(e.index.conflicts().unwrap().len(), 1);
+}
+#[tokio::test]
+async fn revision_403_at_a_page_boundary_is_treated_as_revocation() {
+    let h = Harness::new().await;
+    let doc = h.server.seed("Shared/N.md", Kind::Note, b"base");
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    e.sync_once().await.unwrap();
+    h.server.edit(doc.meta.id, b"newer");
+    for i in 0..100 {
+        h.server.seed(&format!("Other/{i}.md"), Kind::Note, b"x");
+    }
+    h.server.set_role(doc.meta.id, Role::Revoked);
+    e.sync_once().await.unwrap();
+    assert!(!d.path().join("Shared/N.md").exists());
+    assert_eq!(e.index.cursor().unwrap(), 103);
 }
