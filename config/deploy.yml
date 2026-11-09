@@ -57,6 +57,9 @@ env:
     FILE_STORE_S3_BUCKET: crowdersoup-vjournal
     FILE_STORE_S3_ENDPOINT: https://sfo3.digitaloceanspaces.com
     FILE_STORE_S3_REGION: sfo3
+    # The native sync API for the vj desktop/CLI client (/api/sync, /api/files,
+    # /api/devices). Off by default; the change journal records writes either way.
+    NATIVE_SYNC_ENABLED: "true"
   secret:
     - SECRET_KEY
     # postgres://vjournal:<url-encoded pw>@<cluster>:25060/vjournal?sslmode=require

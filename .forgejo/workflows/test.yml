@@ -117,3 +117,7 @@ jobs:
       # restart interrupted.
       - name: Embed notes
         run: kamal app exec --reuse "python manage.py embed_notes"
+      # The public device-grant client vj logs in with. Idempotent; it refuses
+      # to change an existing client of a different type rather than mutate it.
+      - name: Register the native sync client
+        run: kamal app exec --reuse "python manage.py register_native_client"
