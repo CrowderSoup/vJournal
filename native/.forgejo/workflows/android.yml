@@ -1,0 +1,87 @@
+name: android
+
+# Builds the Android app: the Tauri shell with the sync engine inside it
+# (src-tauri, ui, crates). On the NUC because Google ships the Android build
+# tools for x86 Linux only. It replaces the old web-wrapper app, so it uses the
+# same app ID and signing key, and version codes above that app's run numbers.
+# Download `vjournal-native-apk` from the run and open the .apk on the phone.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "crates/**"
+      - "src-tauri/**"
+      - "ui/**"
+      - "Cargo.lock"
+      - ".forgejo/workflows/android.yml"
+  workflow_dispatch:
+
+jobs:
+  apk:
+    runs-on: docker
+    container:
+      image: node:24-bookworm
+    timeout-minutes: 90
+    env:
+      ANDROID_HOME: /opt/android-sdk
+      CMDLINE_TOOLS: commandlinetools-linux-11076708_latest.zip
+      CMDLINE_TOOLS_SHA256: 2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258
+      NDK_VERSION: 27.2.12479018
+      BUILD_TOOLS: 35.0.0
+      RUST_TOOLCHAIN: 1.99.1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the JDK
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends openjdk-17-jdk-headless unzip
+          echo "JAVA_HOME=$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")" >> "$GITHUB_ENV"
+      - name: Install the Android SDK and NDK
+        run: |
+          curl -fsSLo /tmp/tools.zip "https://dl.google.com/android/repository/$CMDLINE_TOOLS"
+          echo "$CMDLINE_TOOLS_SHA256  /tmp/tools.zip" | sha256sum -c -
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+          unzip -q /tmp/tools.zip -d "$ANDROID_HOME/cmdline-tools"
+          mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+          { yes || true; } | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platform-tools" "platforms;android-36" "build-tools;$BUILD_TOOLS" "ndk;$NDK_VERSION" > /dev/null
+          echo "NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/build-tools/$BUILD_TOOLS" >> "$GITHUB_PATH"
+      - name: Install Rust
+        run: |
+          curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal \
+            --default-toolchain "$RUST_TOOLCHAIN" --target aarch64-linux-android
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - run: npm --prefix ui ci
+      - name: Generate the Android project
+        run: node ui/scripts/tauri.mjs android init --ci
+      - name: Build
+        run: |
+          # Above every web-wrapper build (its codes are vJournal run numbers).
+          code=$((100000 + ${{ github.run_number }}))
+          node ui/scripts/tauri.mjs android build --apk --target aarch64 --ci \
+            --config "{\"bundle\":{\"android\":{\"versionCode\":$code}}}"
+      - name: Sign
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          apk=$(find src-tauri/gen/android/app/build/outputs/apk -name '*release*.apk' | head -n1)
+          test -n "$apk" || { echo "no release APK built"; exit 1; }
+          if [ -z "$ANDROID_KEYSTORE_B64" ]; then
+            echo "No ANDROID_KEYSTORE_B64 secret: the APK is unsigned and won't install."
+            cp "$apk" "vjournal-native-${{ github.run_number }}-unsigned.apk"
+            exit 0
+          fi
+          echo "$ANDROID_KEYSTORE_B64" | base64 -d > /tmp/release.jks
+          zipalign -f -p 4 "$apk" /tmp/aligned.apk
+          apksigner sign --ks /tmp/release.jks --ks-key-alias vjournal \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEYSTORE_PASSWORD \
+            --out "vjournal-native-${{ github.run_number }}.apk" /tmp/aligned.apk
+          rm -f /tmp/release.jks
+          apksigner verify --print-certs "vjournal-native-${{ github.run_number }}.apk" | grep -i 'SHA-256'
+      - uses: actions/upload-artifact@v3
+        with:
+          name: vjournal-native-apk
+          path: vjournal-native-*.apk
