@@ -1,12 +1,7 @@
-mod auth;
-mod daemon;
-use anyhow::{bail, Result};
+use anyhow::Result;
 use clap::{Parser, Subcommand};
-use std::{
-    path::{Path, PathBuf},
-    time::Duration,
-};
-use vj_api::{ApiError, Client};
+use std::path::{Path, PathBuf};
+use vj_api::Client;
 use vj_index::Index;
 use vj_sync::Engine;
 use vj_vault::Vault;
@@ -73,7 +68,7 @@ async fn run() -> Result<()> {
     let args = Args::parse();
     let vault = Vault::open(&args.vault)?;
     let state = vault.state_dir();
-    let config = auth::read_config(&state)?;
+    let config = vj_daemon::auth::read_config(&state)?;
     let server = args
         .server
         .clone()
@@ -86,64 +81,38 @@ async fn run() -> Result<()> {
             name,
             allow_file_storage,
         } => {
-            let code = unauthenticated.device_code().await?;
-            println!(
-                "Open {} and enter {}",
-                code.verification_uri, code.user_code
-            );
-            let deadline =
-                tokio::time::Instant::now() + Duration::from_secs(code.expires_in.min(1800));
-            let mut interval = code.interval.clamp(1, 300);
-            let token = loop {
-                if tokio::time::Instant::now() >= deadline {
-                    bail!("device login expired");
-                }
-                tokio::time::sleep(Duration::from_secs(interval)).await;
-                match unauthenticated.poll_token(&code.device_code).await {
-                    Ok(t) => break t,
-                    Err(ApiError::AuthorizationPending) => continue,
-                    // A poll can race the server closing an idle pooled
-                    // connection; the grant is still pending, so poll again.
-                    Err(ApiError::Transport(_)) => continue,
-                    Err(ApiError::SlowDown) => {
-                        interval = interval.saturating_add(5).min(300);
-                        continue;
-                    }
-                    Err(e) => return Err(e.into()),
-                }
-            };
-            let authenticated = Client::new(&server, Some(token.access_token.clone()))?;
-            let device = authenticated.register_device(&name).await?;
-            let config = auth::save(
-                &state,
-                auth::Config {
-                    server: authenticated.server(),
-                    device,
-                    storage: String::new(),
-                },
-                &token,
-                allow_file_storage,
-            )?;
+            let config =
+                vj_daemon::login(&args.vault, &server, &name, allow_file_storage, |code| {
+                    println!(
+                        "Open {} and enter {}",
+                        code.verification_uri, code.user_code
+                    );
+                })
+                .await?;
             println!(
                 "Logged in; registered device {}. Credential storage: {}",
                 config.device.name, config.storage
             );
         }
         Command::Sync { daemon, interval } => {
-            let api = session_client(&server, &state, config.as_ref())?;
-            let name = config
-                .as_ref()
-                .map(|c| c.device.name.as_str())
-                .unwrap_or("device");
-            let mut engine = Engine::open(&args.vault, api, name)?;
-            if let Some(config) = config.as_ref().filter(|c| c.server == engine.api.server()) {
-                engine.set_device(config.device.id);
-            }
+            let mut engine = vj_daemon::open_engine(&args.vault, Some(server))?;
             if !daemon {
                 print_report(engine.sync_once().await?);
                 return Ok(());
             }
-            daemon::run(&mut engine, interval).await?;
+            let ctrl_c = async {
+                let _ = tokio::signal::ctrl_c().await;
+            };
+            vj_daemon::run(&mut engine, interval, ctrl_c, |notice| match notice {
+                vj_daemon::Notice::Synced(report) => print_report(report),
+                vj_daemon::Notice::Paused(error) => {
+                    eprintln!("Sync paused: {error}. Retrying; local changes remain queued.")
+                }
+                vj_daemon::Notice::WatcherUnavailable => {
+                    eprintln!("Native watcher unavailable; using periodic scans")
+                }
+            })
+            .await?;
         }
         Command::Folders { all, none, folders } => {
             let set = all || none || !folders.is_empty();
@@ -176,7 +145,7 @@ async fn run() -> Result<()> {
                     ipc.evict(&path).await?;
                 }
             } else {
-                let api = session_client(&server, &state, config.as_ref())?;
+                let api = vj_daemon::session_client(&server, &state, config.as_ref())?;
                 let mut e = Engine::open(&args.vault, api, "cache")?;
                 if let Some(config) = config.as_ref().filter(|c| c.server == e.api.server()) {
                     e.set_device(config.device.id);
@@ -258,24 +227,6 @@ fn print_report(r: vj_sync::SyncReport) {
     );
 }
 
-fn session_client(server: &str, state: &Path, config: Option<&auth::Config>) -> Result<Client> {
-    let api = Client::new(server, None)?;
-    let Some(config) = config
-        .filter(|config| config.server == api.server())
-        .cloned()
-    else {
-        return Ok(api);
-    };
-    let token = auth::token(state, &config)?;
-    let state = state.to_path_buf();
-    Ok(api.with_session(
-        token,
-        std::sync::Arc::new(move |token| {
-            auth::update_token(&state, &config, token)
-                .map_err(|_| "credential persistence failed".into())
-        }),
-    ))
-}
 async fn live_ipc(state: &Path) -> Option<vj_ipc::Client> {
     let client = vj_ipc::Client::open(state).ok()?;
     if client.status().await.is_ok() {

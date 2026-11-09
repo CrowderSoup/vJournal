@@ -1894,8 +1894,28 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
- "keyring",
  "proptest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "uuid",
+ "vj-api",
+ "vj-daemon",
+ "vj-index",
+ "vj-ipc",
+ "vj-mockserver",
+ "vj-model",
+ "vj-sync",
+ "vj-vault",
+]
+
+[[package]]
+name = "vj-daemon"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "keyring",
  "serde",
  "serde_json",
  "tempfile",
@@ -1904,7 +1924,6 @@ dependencies = [
  "vj-api",
  "vj-index",
  "vj-ipc",
- "vj-mockserver",
  "vj-model",
  "vj-sync",
  "vj-vault",

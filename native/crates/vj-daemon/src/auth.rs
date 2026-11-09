@@ -26,11 +26,29 @@ fn no_symlink(path: &Path) -> Result<()> {
     }
     Ok(())
 }
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn entry(config: &Config) -> Result<keyring::Entry> {
     Ok(keyring::Entry::new(
         "vjournal-vj",
         &format!("{}:{}", config.server, config.device.id),
     )?)
+}
+/// No OS keyring here (Android): only the explicit private-file mode works,
+/// which on Android lives in the app's sandboxed storage.
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+fn entry(_config: &Config) -> Result<NoKeyring> {
+    bail!("no OS keyring on this platform")
+}
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+struct NoKeyring;
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+impl NoKeyring {
+    fn set_password(&self, _: &str) -> Result<()> {
+        unreachable!()
+    }
+    fn get_password(&self) -> Result<String> {
+        unreachable!()
+    }
 }
 /// File storage is opt-in, never a silent downgrade. No secret values appear in errors.
 pub fn save(state: &Path, mut config: Config, token: &Token, allow_file: bool) -> Result<Config> {

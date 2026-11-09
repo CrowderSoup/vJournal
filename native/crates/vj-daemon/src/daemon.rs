@@ -15,12 +15,28 @@ use vj_sync::{
 };
 use vj_vault::Watch;
 
-pub async fn run(engine: &mut Engine, interval: u64) -> Result<()> {
+/// What the loop reports to whoever hosts it: the CLI prints these, an app
+/// can show them.
+#[derive(Debug)]
+pub enum Notice {
+    Synced(vj_sync::SyncReport),
+    Paused(String),
+    WatcherUnavailable,
+}
+/// Serve IPC and sync until `shutdown` resolves (Ctrl-C for the CLI, app exit
+/// for an embedding app).
+pub async fn run(
+    engine: &mut Engine,
+    interval: u64,
+    shutdown: impl std::future::Future<Output = ()>,
+    notify: impl Fn(Notice),
+) -> Result<()> {
+    let mut shutdown = std::pin::pin!(shutdown);
     let mut ipc = Server::bind(engine.vault.state_dir())?;
     let mut watcher = match Watch::start(engine.vault.root()) {
         Ok(w) => Some(w),
         Err(_) => {
-            eprintln!("Native watcher unavailable; using periodic scans");
+            notify(Notice::WatcherUnavailable);
             None
         }
     };
@@ -38,11 +54,10 @@ pub async fn run(engine: &mut Engine, interval: u64) -> Result<()> {
             ipc.emit(Event::SyncStatus {
                 state: "syncing".into(),
             });
-            let result =
-                tokio::select! {r=engine.sync_once()=>r,_=tokio::signal::ctrl_c()=>return Ok(())};
+            let result = tokio::select! {r=engine.sync_once()=>r,_=&mut shutdown=>return Ok(())};
             match result {
                 Ok(report) => {
-                    super::print_report(report);
+                    notify(Notice::Synced(report));
                     attempts = 0;
                     due = tokio::time::Instant::now() + Duration::from_secs(interval);
                     ipc.emit(Event::SyncStatus {
@@ -58,7 +73,7 @@ pub async fn run(engine: &mut Engine, interval: u64) -> Result<()> {
                     }) {
                         bail!("authorization lost; run vj login again");
                     }
-                    eprintln!("Sync paused: {error:#}. Retrying; local changes remain queued.");
+                    notify(Notice::Paused(format!("{error:#}")));
                     due = tokio::time::Instant::now() + backoff(attempts);
                     attempts = attempts.saturating_add(1);
                 }
@@ -75,7 +90,7 @@ pub async fn run(engine: &mut Engine, interval: u64) -> Result<()> {
         let api = engine.api.clone();
         let cursor = engine.index.cursor()?;
         tokio::select! {
-            _=tokio::signal::ctrl_c()=>return Ok(()),
+            _=&mut shutdown=>return Ok(()),
             _=tokio::time::sleep_until(due)=>{},
             _=async {if let Some(w)=&mut watcher {w.changed().await;}else {std::future::pending::<()>().await;}}=>{due=tokio::time::Instant::now();},
             nudge=api.next_nudge(cursor)=>{
@@ -84,7 +99,7 @@ pub async fn run(engine: &mut Engine, interval: u64) -> Result<()> {
                     let wait=tokio::time::Instant::now()+Duration::from_secs(interval);
                     if wait<due {due=wait;}
                     tokio::select! {
-                        _=tokio::signal::ctrl_c()=>return Ok(()),
+                        _=&mut shutdown=>return Ok(()),
                         _=tokio::time::sleep_until(due)=>{},
                         request=ipc.next()=>if let Some(request)=request {if dispatch(engine,&ipc,request).await {due=tokio::time::Instant::now();}},
                     }

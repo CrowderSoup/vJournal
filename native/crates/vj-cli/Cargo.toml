@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+vj-daemon.workspace = true
 vj-ipc.workspace = true
 anyhow.workspace = true
 clap.workspace = true
@@ -28,10 +29,3 @@ path = "src/main.rs"
 vj-mockserver.workspace = true
 proptest.workspace = true
 tempfile.workspace = true
-
-[target.'cfg(target_os = "linux")'.dependencies]
-keyring = { version = "=3.6.3", features = ["linux-native"] }
-[target.'cfg(target_os = "macos")'.dependencies]
-keyring = { version = "=3.6.3", features = ["apple-native"] }
-[target.'cfg(target_os = "windows")'.dependencies]
-keyring = { version = "=3.6.3", features = ["windows-native"] }
