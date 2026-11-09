@@ -111,6 +111,9 @@ impl Engine {
                     new_state(p, kind, &bytes)
                 }
             };
+            let previous_path = state.meta.path.clone();
+            let previous_hash = state.local_hash.clone();
+            let previous_state = state.state;
             claimed.insert(state.meta.id);
             // A case-insensitive FS may retain the old directory-entry spelling after
             // replacement. Keep the server's logical path instead of pushing a rename back.
@@ -126,7 +129,13 @@ impl Engine {
             } else {
                 State::Clean
             };
-            self.index.save_with_working(&state, &bytes)?;
+            if previous_path != state.meta.path
+                || previous_hash != state.local_hash
+                || previous_state != state.state
+                || state.meta.revision == 0
+            {
+                self.index.save_with_working(&state, &bytes)?;
+            }
         }
         for mut f in existing {
             if !claimed.contains(&f.meta.id) && !present.contains(&f.meta.path) {
@@ -554,7 +563,8 @@ impl Engine {
             self.vault.write(&path, &content)?;
         }
         if self.index.by_path(&path)?.is_none() {
-            self.index.save(&new_state(&path, kind, &content))?;
+            self.index
+                .save_with_working(&new_state(&path, kind, &content), &content)?;
         }
         self.index
             .record_conflict(&path, &original.id.to_string())?;
@@ -623,13 +633,16 @@ impl Engine {
                             let base_path = doc.meta.path.clone();
                             let mut meta = doc.meta;
                             meta.path = file.meta.path.clone();
-                            self.index.save(&FileState {
-                                meta,
-                                base_path,
-                                base_content: doc.content,
-                                local_hash: hash(current.as_deref().unwrap()),
-                                state: State::Dirty,
-                            })?;
+                            self.index.save_with_working(
+                                &FileState {
+                                    meta,
+                                    base_path,
+                                    base_content: doc.content,
+                                    local_hash: hash(current.as_deref().unwrap()),
+                                    state: State::Dirty,
+                                },
+                                current.as_deref().unwrap(),
+                            )?;
                         } else {
                             self.install(doc, Some(&file.meta.path), State::Clean)?;
                         }

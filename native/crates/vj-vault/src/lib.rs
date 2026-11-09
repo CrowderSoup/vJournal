@@ -178,6 +178,9 @@ impl Vault {
         {
             bail!("recovery blob is a symlink");
         }
+        if target.exists() && hash(&fs::read(&target)?) != digest {
+            bail!("existing recovery blob integrity failure; working file preserved");
+        }
         if !target.exists() {
             let mut tmp = tempfile::NamedTempFile::new_in(&recovery)?;
             tmp.write_all(bytes)?;
@@ -424,5 +427,15 @@ mod tests {
         assert!(ignored(Path::new("a/.git/b")));
         assert!(ignored(Path::new("a/x.swp")));
         assert!(!ignored(Path::new("a/Note.md")));
+    }
+    #[test]
+    fn corrupted_preimage_blob_cannot_authorize_overwrite() {
+        let d = tempfile::tempdir().unwrap();
+        let mut v = Vault::open(d.path()).unwrap();
+        v.write("N.md", b"original").unwrap();
+        let digest = v.stage(b"original").unwrap();
+        fs::write(v.state_dir().join("recovery").join(digest), b"corrupt").unwrap();
+        assert!(v.write("N.md", b"replacement").is_err());
+        assert_eq!(v.read("N.md").unwrap().unwrap(), b"original");
     }
 }

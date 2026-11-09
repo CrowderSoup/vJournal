@@ -14,6 +14,7 @@ semantics are assumptions. No server internals have been reverse-engineered.
 - API requests use `Authorization: Bearer <access_token>` when logged in, JSON UTF-8,
   and `User-Agent: vj/0.1.0`. OAuth calls use URL-encoded forms and no bearer token.
 - Ordinary requests: 10-second connect / 30-second total deadline. SSE has no total deadline.
+- JSON responses are capped at 36 MiB (including streamed bodies); local file reads at 25 MiB.
 - IDs: UUID strings. Revisions/cursors: nonnegative integers. `modified_at`: server-issued
   Unix **milliseconds** (not a client clock). `content_hash`: lowercase SHA-256 of exact raw bytes.
 - `kind`: `note`, `list`, `attachment`; `role`: `read`, `write`, `revoked`.
@@ -75,11 +76,14 @@ real bearer auth; its test control can force 401. It must only listen on loopbac
    `removed` list; change the typed contract accordingly.
 5. After 410, merge from the persisted local base against snapshot revisions; never clear
    the vault/index first. The cursor advances only after all files in a batch/snapshot are applied.
-   Already-applied entries can be replayed. File writes and index updates are separate durable
-   operations; see STATUS.md for crash-window limitations around external renames.
+   Already-applied entries can be replayed. Durable apply intents stage exact base/working bytes
+   before file/index updates; startup completes interrupted installs before assigning new UUIDs.
+   See RECOVERY.md for the remaining non-cooperating-editor race windows.
 6. Preserve tombstone metadata and client-pinned merge bases beyond feed retention. A missing
    old revision returns an error; it must not silently turn into an empty merge ancestor.
-7. Permissions are evaluated at request time, including revision reads. Revocation entries need
+7. Permissions are evaluated at request time, including revision reads. A revision GET returning
+   403 is treated as loss of access: preserve dirty local work privately, remove the shared copy,
+   continue toward the revocation event (even if it is on a later page). Revocation entries need
    only enough already-known identity metadata to remove the local copy without fetching content.
 8. This prototype treats metadata-only moves/shares as revision increments. Verify whether
    Django currently does that; otherwise introduce a separate metadata version.
@@ -105,14 +109,18 @@ real bearer auth; its test control can force 401. It must only listen on loopbac
   have no new server timestamp, so the engine passes 0 (remote wins) and preserves the losing
   raw local revision in a conflict copy. Do not pretend a device mtime is a server timestamp.
   Per-item/field server timestamps or accepted operation stamps are still a design decision.
-- Paths are relative, NFC-normalized and portable; reject traversal, absolute paths, symlinks,
+- Paths are relative, logically NFC-normalized and portable; reject traversal, absolute paths, symlinks,
   Windows reserved names/characters, trailing dots/spaces, internal `.vj`/`.git`. Collision key
   is NFC + Unicode lowercase (not full Unicode case folding). Enforce the same policy server-side;
   additional filesystem-specific equivalences need platform testing. Client stops on collision.
+  NFC logical names resolve to existing NFD filesystem spellings without manufacturing a deletion.
+  Case-insensitive filesystems may retain physical directory-entry casing; the client retains the
+  server's logical casing instead of pushing that spelling back as a rename.
 - New local files upload only `.md`, `.list`, common image suffixes and `.pdf`; no audio/video.
   File size cap is 25 MiB (26,214,400 bytes), currently applied to all uploads. Server/proxy JSON
   body limit must allow base64 overhead (~35 MiB plus envelope). MIME sniffing is not implemented.
-- Attachment conflicts preserve exact bytes. Text/list conflicts get `conflict_of` frontmatter;
+- Attachment conflicts preserve exact bytes. Text/list conflicts get `conflict_of` frontmatter
+  without reserializing an existing frontmatter block (comments/CRLF/quoting survive);
   binary copies use the local conflict index, not invalid frontmatter prepended to an image.
 - Conflicts live in the caller's own `Conflicts/`, never inside a shared folder. Names contain
   a sanitized device, server timestamp in epoch milliseconds and a local-content digest for
@@ -123,4 +131,5 @@ real bearer auth; its test control can force 401. It must only listen on loopbac
 No PATCH list-item client/route, OAuth PKCE, refresh, device cursor ACK/pin protocol,
 selective sync/lazy attachment fetch, local app-daemon IPC, Tauri/Kotlin UI, FCM or real
 Django migrations. The mock's `seed/edit/set_role/...` helpers are library-only test controls,
-not HTTP endpoints. Its state and revision history disappear on restart.
+not HTTP endpoints. `pause_next_write()` is a deterministic library-only barrier for testing
+edits made while PUT is in flight. Its state and revision history disappear on restart.

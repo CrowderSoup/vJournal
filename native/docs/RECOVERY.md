@@ -63,3 +63,8 @@ stress-testing live editing. Simultaneous rename+edit with no unique old hash ma
 be seen as delete/create instead of a stable-ID rename. The watcher is a hint, not the
 source of identity. A future watcher rename journal or filesystem identity mapping can
 improve that without trusting paths as IDs.
+
+On a case-insensitive filesystem, physical directory-entry casing can differ from the server's
+logical path; the index preserves server casing to avoid rename ping-pong. External case-only
+renames on such a filesystem cannot be reliably distinguished from that retained spelling yet.
+Server-initiated moves and unique-hash local moves preserve the UUID.

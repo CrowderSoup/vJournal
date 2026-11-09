@@ -29,6 +29,13 @@ struct Store {
     unauthorized: bool,
     devices: Vec<Device>,
     codes: BTreeMap<String, String>,
+    next_write_gate: Option<Arc<WriteGate>>,
+}
+/// Deterministic library-only fault control for edits made while a PUT is in flight.
+#[derive(Default)]
+pub struct WriteGate {
+    pub started: tokio::sync::Notify,
+    pub resume: tokio::sync::Notify,
 }
 #[derive(Clone)]
 pub struct MockServer {
@@ -47,6 +54,11 @@ impl MockServer {
             store: Arc::new(Mutex::new(Store::default())),
             events,
         }
+    }
+    pub fn pause_next_write(&self) -> Arc<WriteGate> {
+        let gate = Arc::new(WriteGate::default());
+        self.store.lock().unwrap().next_write_gate = Some(gate.clone());
+        gate
     }
     pub fn router(&self) -> Router {
         Router::new()
@@ -278,6 +290,11 @@ async fn put_file(
             };
             body.content = rendered.into_bytes();
         }
+    }
+    let gate = { server.store.lock().unwrap().next_write_gate.take() };
+    if let Some(gate) = gate {
+        gate.started.notify_one();
+        gate.resume.notified().await;
     }
     let mut s = server.store.lock().unwrap();
     if !permitted(&s) {

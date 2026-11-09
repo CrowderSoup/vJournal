@@ -78,7 +78,9 @@ Nothing in this repo installs a service automatically.
 Sync identities are UUIDs, not filenames. Offline bases survive restart. Dirty notes merge
 with exact remote revisions; overlapping changes preserve a full local conflict copy.
 Read-only edits are preserved privately and reverted; attachment conflicts keep both bytes.
-Case/Unicode collisions fail closed, never silently pick a winner. Changes are cursor-committed
+Case/Unicode collisions fail closed, never silently pick a winner. Durable apply intents recover
+interrupted file/index installs; local preimages are retained under private `.vj/recovery`.
+Changes are cursor-committed
 only after their whole batch applies. Snapshot recovery keeps local edits after retention expiry.
 
 ## Development
@@ -93,5 +95,6 @@ CI runs the same commands plus a build on Linux, macOS and Windows at Rust 1.85.
 Dependencies and Cargo.lock are pinned for the MSRV. SQLite is bundled; HTTP uses rustls.
 Read [STATUS](docs/STATUS.md) for tested/stubbed/known issues, [API-CONTRACT](docs/API-CONTRACT.md)
 for assumptions, and [SERVER-CHANGES](docs/SERVER-CHANGES.md) for the Django integration plan.
-The full source spec and review notes are preserved in `docs/`. No Tauri/Android UI yet:
+See [RECOVERY](docs/RECOVERY.md) before manually changing sync state. Recovery storage has no
+GC yet; it grows with retained revisions. The full source spec and review notes are preserved in `docs/`. No Tauri/Android UI yet:
 Phase 0 correctness takes priority over a decorative scaffold.

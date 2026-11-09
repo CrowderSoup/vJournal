@@ -121,17 +121,40 @@ impl Index {
         .collect()
     }
     pub fn get(&self, id: &str) -> Result<Option<FileState>> {
-        Ok(self
-            .all()?
-            .into_iter()
-            .find(|f| f.meta.id.to_string() == id))
+        self.find(
+            "SELECT meta,base_content,local_hash,state,base_path FROM files WHERE id=?",
+            id,
+        )
     }
     pub fn by_path(&self, p: &str) -> Result<Option<FileState>> {
-        let key = path::collision_key(p)?;
-        Ok(self
-            .all()?
-            .into_iter()
-            .find(|f| path::collision_key(&f.meta.path).ok().as_ref() == Some(&key)))
+        self.find(
+            "SELECT meta,base_content,local_hash,state,base_path FROM files WHERE path_key=?",
+            &path::collision_key(p)?,
+        )
+    }
+    fn find(&self, sql: &str, key: &str) -> Result<Option<FileState>> {
+        let row = self
+            .conn
+            .query_row(sql, [key], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Vec<u8>>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            })
+            .optional()?;
+        row.map(|(m, b, h, s, p)| {
+            Ok(FileState {
+                meta: serde_json::from_str(&m)?,
+                base_content: b,
+                local_hash: h,
+                state: State::parse(&s)?,
+                base_path: p,
+            })
+        })
+        .transpose()
     }
     pub fn save(&mut self, file: &FileState) -> Result<()> {
         self.save_with_working(file, &file.base_content)
@@ -270,5 +293,53 @@ mod tests {
         let mut db = Index::memory().unwrap();
         db.save(&file("A.md")).unwrap();
         assert!(db.save(&file("a.md")).is_err());
+    }
+    #[test]
+    fn point_lookup_uses_portable_key_and_preserves_base_bytes() {
+        let mut db = Index::memory().unwrap();
+        let mut f = file("Café.md");
+        f.base_content = vec![0, 255, 13, 10];
+        db.save(&f).unwrap();
+        assert_eq!(
+            db.get(&f.meta.id.to_string())
+                .unwrap()
+                .unwrap()
+                .base_content,
+            f.base_content
+        );
+        assert_eq!(
+            db.by_path("CAFE\u{301}.MD").unwrap().unwrap().meta.id,
+            f.meta.id
+        );
+        assert!(db.get("missing").unwrap().is_none());
+    }
+    #[test]
+    fn failed_collision_rolls_back_search_and_links() {
+        let mut db = Index::memory().unwrap();
+        let f = file("A.md");
+        db.save(&f).unwrap();
+        let mut other = file("a.md");
+        other.base_content = b"differentword [[Elsewhere]]".to_vec();
+        assert!(db.save(&other).is_err());
+        assert_eq!(db.search("searchable").unwrap().len(), 1);
+        assert!(db.search("differentword").unwrap().is_empty());
+        assert_eq!(db.backlinks("World").unwrap(), [f.meta.id.to_string()]);
+        assert!(db.backlinks("Elsewhere").unwrap().is_empty());
+    }
+    #[test]
+    fn refuses_newer_schema_without_resetting_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("db");
+        {
+            let db = Index::open(&p).unwrap();
+            db.conn.execute_batch("PRAGMA user_version=2").unwrap();
+        }
+        assert!(Index::open(&p).is_err());
+        let c = Connection::open(&p).unwrap();
+        assert_eq!(
+            c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            2
+        );
     }
 }

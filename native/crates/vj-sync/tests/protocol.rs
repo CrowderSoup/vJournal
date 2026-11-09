@@ -521,3 +521,42 @@ async fn directory_case_only_remote_move_remains_stable_after_rescan() {
     assert_eq!(e.sync_once().await.unwrap().pushed, 0);
     assert_eq!(h.server.document(doc.meta.id).meta.path, "folder/N.md");
 }
+
+#[tokio::test]
+async fn edits_during_put_remain_dirty_and_searchable_after_response() {
+    let h = Harness::new().await;
+    let doc = h.server.seed("N.md", Kind::Note, b"base");
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    e.sync_once().await.unwrap();
+    let path = d.path().join("N.md");
+    fs::write(&path, b"firstword").unwrap();
+    let gate = h.server.pause_next_write();
+    let editor = tokio::spawn(async move {
+        tokio::time::timeout(std::time::Duration::from_secs(5), gate.started.notified())
+            .await
+            .unwrap();
+        fs::write(path, b"secondword [[CurrentTarget]]").unwrap();
+        gate.resume.notify_one();
+    });
+    e.sync_once().await.unwrap();
+    editor.await.unwrap();
+    assert_eq!(h.server.document(doc.meta.id).content, b"firstword");
+    assert_eq!(
+        fs::read(d.path().join("N.md")).unwrap(),
+        b"secondword [[CurrentTarget]]"
+    );
+    assert_eq!(e.index.all().unwrap()[0].base_content, b"firstword");
+    assert_eq!(e.index.all().unwrap()[0].state, vj_index::State::Dirty);
+    e.scan().unwrap();
+    assert_eq!(e.index.search("secondword").unwrap().len(), 1);
+    assert_eq!(
+        e.index.backlinks("CurrentTarget").unwrap(),
+        [doc.meta.id.to_string()]
+    );
+    e.sync_once().await.unwrap();
+    assert_eq!(
+        h.server.document(doc.meta.id).content,
+        b"secondword [[CurrentTarget]]"
+    );
+}

@@ -3,3 +3,6 @@
 *.sqlite*
 .env
 .DS_Store
+
+/demo-vault/
+/vJournal/
