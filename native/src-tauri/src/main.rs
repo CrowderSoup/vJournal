@@ -91,10 +91,12 @@ async fn subscribe(
     Ok(id)
 }
 #[tauri::command]
-async fn unsubscribe(id: String, state: State<'_, Subscriptions>) {
+async fn unsubscribe(id: String, state: State<'_, Subscriptions>) -> Result<(), Failure> {
+    // Tauri requires async commands that borrow State to return a Result.
     if let Some(task) = state.tasks.lock().await.remove(&id) {
         task.abort();
     }
+    Ok(())
 }
 fn main() {
     tauri::Builder::default()
