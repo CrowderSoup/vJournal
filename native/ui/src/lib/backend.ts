@@ -38,3 +38,37 @@ export async function subscribe(
     void invoke('unsubscribe', { id }).catch(() => {});
   };
 }
+/** The sync engine built into the app (phones; optional on computers). */
+export type EmbeddedInfo = {
+  vault: string;
+  signed_in: boolean;
+  server: string | null;
+  running: boolean;
+  problem: string | null;
+  mobile: boolean;
+};
+export type LoginStep =
+  | { step: 'code'; user_code: string; verification_uri: string }
+  | { step: 'done' }
+  | { step: 'failed'; message: string };
+export async function embeddedInfo(): Promise<EmbeddedInfo | null> {
+  if (!native()) return null;
+  try {
+    return await invoke<EmbeddedInfo>('embedded_info');
+  } catch {
+    return null;
+  }
+}
+export async function embeddedLogin(
+  server: string,
+  name: string,
+  onStep: (step: LoginStep) => void,
+): Promise<void> {
+  const channel = new Channel<LoginStep>();
+  channel.onmessage = onStep;
+  try {
+    await invoke('embedded_login', { server, name, channel });
+  } catch (error) {
+    throw failure(error);
+  }
+}

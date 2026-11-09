@@ -5,7 +5,15 @@
   import Tree from '#lib/Tree.svelte';
   import { buildTree } from '#lib/tree.ts';
   import { ftsQuery } from '#lib/list.ts';
-  import { native, request, subscribe } from '#lib/backend.ts';
+  import {
+    embeddedInfo,
+    embeddedLogin,
+    native,
+    request,
+    subscribe,
+    type EmbeddedInfo,
+    type LoginStep,
+  } from '#lib/backend.ts';
   import type {
     Entry,
     Note,
@@ -19,6 +27,13 @@
   let connected = $state(false);
   let connecting = $state(false);
   let demo = $state(true);
+  // The engine inside the app: phones always, computers when chosen.
+  let embedded = $state<EmbeddedInfo | null>(null);
+  let signingIn = $state(false);
+  let server = $state('https://vjournal.crowdersoup.com');
+  let deviceName = $state('phone');
+  let login = $state<LoginStep | null>(null);
+  let starting = $state('');
   let entries = $state<Entry[]>([]);
   let status = $state<Status>({
     cursor: 0,
@@ -395,9 +410,50 @@
     }, 120);
     return () => clearTimeout(timer);
   });
+  const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
+  async function connectEmbedded() {
+    // The first sync after sign-in downloads every note, and calls wait behind
+    // it, so keep trying while the engine runs instead of failing.
+    starting = 'Starting sync…';
+    for (let attempt = 0; attempt < 120 && !connected; attempt++) {
+      const info = await embeddedInfo();
+      if (!info) break;
+      embedded = info;
+      if (!info.running && attempt > 0) {
+        error = info.problem ?? 'The sync engine stopped.';
+        break;
+      }
+      vault = info.vault;
+      await connect();
+      if (connected) break;
+      error = '';
+      starting = 'Downloading your notes…';
+      await pause(2000);
+    }
+    starting = '';
+  }
+  async function signIn() {
+    error = '';
+    login = null;
+    try {
+      await embeddedLogin(server, deviceName, (step) => {
+        login = step;
+        if (step.step === 'done') void connectEmbedded();
+        if (step.step === 'failed') error = step.message;
+      });
+    } catch (cause) {
+      error = describe(cause);
+    }
+  }
   onMount(() => {
     demo = !native();
     if (demo) void connect();
+    else
+      void embeddedInfo().then((info) => {
+        embedded = info;
+        signingIn = !!info?.mobile;
+        if (info?.signed_in && info.mobile) void connectEmbedded();
+      });
     return () => {
       session++;
       opening++;
@@ -438,7 +494,52 @@
         onclick={() => (error = '')}>×</button
       >
     </div>{/if}
-  {#if !connected}
+  {#if !connected && (signingIn || starting)}
+    <main class="welcome">
+      <span class="eyebrow">YOUR FILES. YOUR SPACE.</span>
+      <h1>A place for your thoughts.</h1>
+      {#if starting}
+        <p class="starting">{starting}</p>
+      {:else if login?.step === 'code'}
+        <p>
+          Approve this device on vJournal. The page should have opened; if not,
+          go to <strong>{login.verification_uri}</strong>, signed in, and enter:
+        </p>
+        <p class="user-code">{login.user_code}</p>
+        <small>Waiting for approval…</small>
+      {:else}
+        <p>
+          Sign in to sync your notes to this {embedded?.mobile
+            ? 'phone'
+            : 'computer'}. Your password and tokens never enter this window.
+        </p>
+        <form
+          onsubmit={(event) => {
+            event.preventDefault();
+            void signIn();
+          }}
+        >
+          <label for="server">vJournal address</label><input
+            id="server"
+            bind:value={server}
+            inputmode="url"
+            autocapitalize="off"
+            required
+          /><label for="device">Name this device</label><input
+            id="device"
+            bind:value={deviceName}
+            maxlength="100"
+            required
+          /><button class="primary">Sign in</button>
+        </form>
+        {#if !embedded?.mobile}<button
+            class="quiet"
+            onclick={() => (signingIn = false)}
+            >Use a running daemon instead</button
+          >{/if}
+      {/if}
+    </main>
+  {:else if !connected}
     <main class="welcome">
       <span class="eyebrow">YOUR FILES. YOUR SPACE.</span>
       <h1>A place for your thoughts.</h1>
@@ -471,6 +572,16 @@
       ><small
         >Start the mock server first for a disposable test. See README.md.</small
       >
+      {#if embedded}<button
+          class="quiet"
+          onclick={() => {
+            if (embedded?.signed_in) void connectEmbedded();
+            else signingIn = true;
+          }}
+          >{embedded.signed_in
+            ? 'Open the vault synced inside this app'
+            : 'Or sign in here, without a daemon'}</button
+        >{/if}
     </main>
   {:else}
     <div class="workspace">
@@ -1233,6 +1344,25 @@
     color: #78927f;
     margin-top: 10px;
     font-size: 10px;
+  }
+  .welcome .user-code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 34px;
+    letter-spacing: 0.12em;
+    color: #e5e8de;
+    margin: 18px 0;
+  }
+  .welcome .starting {
+    color: #c4d3a4;
+  }
+  .quiet {
+    margin-top: 18px;
+    background: none;
+    border: 0;
+    padding: 0;
+    color: #97ad97;
+    text-decoration: underline;
+    font-size: 12px;
   }
   .overlay {
     position: fixed;
