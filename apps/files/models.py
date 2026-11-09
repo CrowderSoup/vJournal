@@ -307,3 +307,8 @@ class SyncDevice(models.Model):
     folders = models.JSONField(default=list)
     last_seen = models.DateTimeField(default=timezone.now)
     revoked_at = models.DateTimeField(null=True, blank=True)
+
+
+class SyncFileIdentity(models.Model):
+    """UUID graveyard: a deleted user's/file's immutable storage key is never reused."""
+    id = models.UUIDField(primary_key=True)

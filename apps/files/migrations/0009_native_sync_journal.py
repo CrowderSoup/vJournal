@@ -8,63 +8,112 @@ from django.db import migrations, models
 
 
 def seed_clock(apps, schema_editor):
-    apps.get_model("files", "SyncClock").objects.using(schema_editor.connection.alias).get_or_create(pk=1)
+    apps.get_model("files", "SyncClock").objects.using(
+        schema_editor.connection.alias
+    ).get_or_create(pk=1)
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('files', '0008_folder_notes_for'),
+        ("files", "0008_folder_notes_for"),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 
     operations = [
         migrations.CreateModel(
-            name='SyncClock',
+            name="SyncClock",
             fields=[
-                ('id', models.PositiveSmallIntegerField(default=1, primary_key=True, serialize=False)),
-                ('watermark', models.PositiveBigIntegerField(default=0)),
-                ('retention_floor', models.PositiveBigIntegerField(default=0)),
+                (
+                    "id",
+                    models.PositiveSmallIntegerField(
+                        default=1, primary_key=True, serialize=False
+                    ),
+                ),
+                ("watermark", models.PositiveBigIntegerField(default=0)),
+                ("retention_floor", models.PositiveBigIntegerField(default=0)),
             ],
         ),
         migrations.CreateModel(
-            name='SyncDevice',
+            name="SyncDevice",
             fields=[
-                ('id', models.UUIDField(default=uuid.uuid4, editable=False, primary_key=True, serialize=False)),
-                ('name', models.CharField(max_length=100)),
-                ('ack_seq', models.PositiveBigIntegerField(default=0)),
-                ('pinned_bases', models.JSONField(default=list)),
-                ('folders', models.JSONField(default=list)),
-                ('last_seen', models.DateTimeField(default=django.utils.timezone.now)),
-                ('revoked_at', models.DateTimeField(blank=True, null=True)),
-                ('user', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, to=settings.AUTH_USER_MODEL)),
+                (
+                    "id",
+                    models.UUIDField(
+                        default=uuid.uuid4,
+                        editable=False,
+                        primary_key=True,
+                        serialize=False,
+                    ),
+                ),
+                ("name", models.CharField(max_length=100)),
+                ("ack_seq", models.PositiveBigIntegerField(default=0)),
+                ("pinned_bases", models.JSONField(default=list)),
+                ("folders", models.JSONField(default=list)),
+                ("last_seen", models.DateTimeField(default=django.utils.timezone.now)),
+                ("revoked_at", models.DateTimeField(blank=True, null=True)),
+                (
+                    "user",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        to=settings.AUTH_USER_MODEL,
+                    ),
+                ),
             ],
         ),
         migrations.CreateModel(
-            name='ChangeLog',
+            name="ChangeLog",
             fields=[
-                ('seq', models.PositiveBigIntegerField(primary_key=True, serialize=False)),
-                ('file_id', models.UUIDField()),
-                ('op', models.CharField(max_length=20)),
-                ('metadata', models.JSONField()),
-                ('created_at', models.DateTimeField(auto_now_add=True)),
-                ('user', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, to=settings.AUTH_USER_MODEL)),
+                (
+                    "seq",
+                    models.PositiveBigIntegerField(primary_key=True, serialize=False),
+                ),
+                ("file_id", models.UUIDField()),
+                ("op", models.CharField(max_length=20)),
+                ("metadata", models.JSONField()),
+                ("created_at", models.DateTimeField(auto_now_add=True)),
+                (
+                    "user",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        to=settings.AUTH_USER_MODEL,
+                    ),
+                ),
             ],
             options={
-                'ordering': ['seq'],
-                'indexes': [models.Index(fields=['user', 'seq'], name='sync_change_user_seq')],
+                "ordering": ["seq"],
+                "indexes": [
+                    models.Index(fields=["user", "seq"], name="sync_change_user_seq")
+                ],
             },
         ),
         migrations.CreateModel(
-            name='SyncFileState',
+            name="SyncFileState",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('file_id', models.UUIDField()),
-                ('metadata', models.JSONField()),
-                ('user', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, to=settings.AUTH_USER_MODEL)),
+                (
+                    "id",
+                    models.BigAutoField(
+                        auto_created=True,
+                        primary_key=True,
+                        serialize=False,
+                        verbose_name="ID",
+                    ),
+                ),
+                ("file_id", models.UUIDField()),
+                ("metadata", models.JSONField()),
+                (
+                    "user",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        to=settings.AUTH_USER_MODEL,
+                    ),
+                ),
             ],
             options={
-                'constraints': [models.UniqueConstraint(fields=('user', 'file_id'), name='sync_state_user_file')],
+                "constraints": [
+                    models.UniqueConstraint(
+                        fields=("user", "file_id"), name="sync_state_user_file"
+                    )
+                ],
             },
         ),
         migrations.RunPython(seed_clock, migrations.RunPython.noop),

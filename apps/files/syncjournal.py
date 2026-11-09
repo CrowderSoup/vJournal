@@ -8,8 +8,10 @@ The initial implementation deliberately recomputes visibility for all active use
 It handles inherited/list-note ACL changes correctly; optimize affected-principal
 fanout before large installations. Do not replace the clock with a DB sequence.
 """
+
 from __future__ import annotations
 
+import unicodedata
 from contextlib import contextmanager
 from contextvars import ContextVar
 
@@ -27,6 +29,7 @@ def sync_atomic():
             yield
             return
         from .models import SyncClock
+
         # Migration seeds this row. UPDATE also obtains SQLite's write reservation
         # before a read; PostgreSQL locks the row until the OUTERMOST commit.
         SyncClock.objects.filter(pk=1).update(watermark=F("watermark"))
@@ -67,6 +70,7 @@ class SyncQuerySet(models.QuerySet):
 
 class SyncTrackedModel(models.Model):
     """Also covers admin/direct ORM and queryset writes, not just web/MCP calls."""
+
     objects = models.Manager.from_queryset(SyncQuerySet)()
 
     class Meta:
@@ -95,12 +99,16 @@ def metadata(user, file, revision=None, role=None, version=None):
     digest = rev.sha256 or sha256(get_store().get(revision_key(file.id, number)))
     if version is None:
         from .models import SyncFileState
-        state=SyncFileState.objects.filter(user=user,file_id=file.id).first()
-        version=state.metadata.get("version",0) if state else 0
+
+        state = SyncFileState.objects.filter(user=user, file_id=file.id).first()
+        version = state.metadata.get("version", 0) if state else 0
     return {
         "version": version,
-        "id": str(file.id), "path": display_path(user, file), "kind": file.kind,
-        "revision": number, "content_hash": digest,
+        "id": str(file.id),
+        "path": unicodedata.normalize("NFC", display_path(user, file)),
+        "kind": file.kind,
+        "revision": number,
+        "content_hash": digest,
         "modified_at": int(file.updated_at.timestamp() * 1000),
         "role": role or permissions.grant_role(user, file),
         "deleted": file.deleted_at is not None,
@@ -109,10 +117,13 @@ def metadata(user, file, revision=None, role=None, version=None):
 
 def reconcile(clock):
     from apps.users.models import User
+
     from . import permissions
-    from .models import File, SyncFileState
+    from .models import File, SyncFileIdentity, SyncFileState
 
     files = list(File.objects.select_related("owner", "folder").all())
+    for file in files:
+        SyncFileIdentity.objects.get_or_create(id=file.id)
     for user in User.objects.filter(is_active=True):
         previous = {str(s.file_id): s for s in SyncFileState.objects.filter(user=user)}
         seen = set()
@@ -122,7 +133,12 @@ def reconcile(clock):
             old = previous.get(key)
             if role is None:
                 continue
-            image = metadata(user, file, role=role,version=old.metadata.get("version",0) if old else 0)
+            image = metadata(
+                user,
+                file,
+                role=role,
+                version=old.metadata.get("version", 0) if old else 0,
+            )
             if image is None:
                 continue
             seen.add(key)
@@ -150,8 +166,10 @@ def _record(clock, user, file_id, image, op, old):
     from .models import ChangeLog, SyncFileState
 
     clock.watermark += 1
-    image={**image,"version":clock.watermark}
-    ChangeLog.objects.create(seq=clock.watermark, user=user, file_id=file_id, op=op, metadata=image)
+    image = {**image, "version": clock.watermark}
+    ChangeLog.objects.create(
+        seq=clock.watermark, user=user, file_id=file_id, op=op, metadata=image
+    )
     if old is None:
         SyncFileState.objects.create(user=user, file_id=file_id, metadata=image)
     else:
