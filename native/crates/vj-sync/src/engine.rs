@@ -251,10 +251,13 @@ impl Engine {
     }
     async fn apply_remote(&mut self, meta: FileMeta, report: &mut SyncReport) -> Result<()> {
         let old = self.index.get(&meta.id.to_string())?;
-        if old
-            .as_ref()
-            .is_some_and(|f| f.meta.revision > meta.revision)
-        {
+        if old.as_ref().is_some_and(|f| {
+            if f.meta.version > 0 && meta.version > 0 {
+                f.meta.version > meta.version
+            } else {
+                f.meta.revision > meta.revision
+            }
+        }) {
             return Ok(());
         }
         let local = if let Some(f) = &old {
@@ -301,7 +304,7 @@ impl Engine {
                     };
                     let doc = self
                         .api
-                        .put(&meta.id.to_string(), meta.revision, &body)
+                        .put(&meta.id.to_string(), meta.revision, meta.version, &body)
                         .await?;
                     self.install(doc, Some(&f.meta.path), State::Clean)?;
                     report.pushed += 1;
@@ -318,7 +321,10 @@ impl Engine {
             bail!("server mutated content hash without a revision increment");
         }
         if old.as_ref().is_some_and(|f| {
-            f.meta.revision == meta.revision && f.meta.role == meta.role && f.base_path == meta.path
+            f.meta.revision == meta.revision
+                && f.meta.version == meta.version
+                && f.meta.role == meta.role
+                && f.base_path == meta.path
         }) {
             return Ok(());
         }
@@ -609,6 +615,7 @@ impl Engine {
                     .put(
                         &file.meta.id.to_string(),
                         file.meta.revision,
+                        file.meta.version,
                         &WriteRequest {
                             path: file.meta.path.clone(),
                             kind: file.meta.kind,
@@ -623,7 +630,11 @@ impl Engine {
                     return Ok(());
                 }
                 self.api
-                    .delete(&file.meta.id.to_string(), file.meta.revision)
+                    .delete(
+                        &file.meta.id.to_string(),
+                        file.meta.revision,
+                        file.meta.version,
+                    )
                     .await
             };
             match result {
@@ -683,6 +694,7 @@ use crate::merge;
 fn new_state(path: &str, kind: Kind, bytes: &[u8]) -> FileState {
     FileState {
         meta: FileMeta {
+            version: 0,
             id: Uuid::new_v4(),
             path: path.into(),
             kind,
@@ -732,6 +744,7 @@ mod recovery_tests {
         let content = b"agreed base\n".to_vec();
         Document {
             meta: FileMeta {
+                version: 0,
                 id: Uuid::new_v4(),
                 path: path.into(),
                 kind: Kind::Note,

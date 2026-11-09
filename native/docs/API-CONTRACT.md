@@ -15,14 +15,18 @@ The OAuth routes are verified against mounted django-oauth-toolkit 3.4.1.
   and `User-Agent: vj/0.1.0`. OAuth calls use URL-encoded forms and no bearer token.
 - Ordinary requests: 10-second connect / 30-second total deadline. SSE has no total deadline.
 - JSON responses are capped at 36 MiB (including streamed bodies); local file reads at 25 MiB.
-- IDs: UUID strings. Revisions/cursors: nonnegative integers. `modified_at`: server-issued
+- IDs: UUID strings. `version` is a recipient-specific journal metadata version, independent
+  of immutable content revision; zero means unsynced. Existing writes send both quoted
+  `If-Match: "revision"` and decimal `X-VJ-Version: version`; either mismatch returns 409.
+  This prevents a concurrent same-revision move/delete/ACL change from being overwritten.
+- Revisions/cursors: nonnegative integers. `modified_at`: server-issued
   Unix **milliseconds** (not a client clock). `content_hash`: lowercase SHA-256 of exact raw bytes.
 - `kind`: `note`, `list`, `attachment`; `role`: `owner`, `edit`, `read`, `revoked`.
 - `FileMeta` (all fields required):
 
 ```json
 {"id":"00000000-0000-4000-8000-000000000001","path":"Notes/Hello.md",
- "kind":"note","revision":1,"content_hash":"<64 lowercase hex chars>",
+ "kind":"note","revision":1,"version":1,"content_hash":"<64 lowercase hex chars>",
  "modified_at":1794196800000,"role":"owner","deleted":false}
 ```
 
@@ -38,8 +42,8 @@ HTTP bodies. If Django uses raw bytes + headers, change vj-api, not the core par
 | `GET api/sync/changes?cursor=N&limit=100` | cursor, positive limit | `{"changes":[Change],"cursor":N,"has_more":false}` | 410 expired cursor; 401 revoked/expired auth; 400 invalid cursor/limit |
 | `GET api/sync/snapshot` | none | `{"files":[FileMeta],"cursor":N}` | 401 |
 | `GET api/files/{uuid}` | none | Document (including tombstone) | 403 access removed; 404 unknown; 401 |
-| `PUT api/files/{uuid}` | WriteRequest + `If-Match: "N"` | 200 Document of committed, possibly server-normalized revision | 409 **Document directly** with current revision/content; 403 read-only; 404 invalid base; 410 deleted without restore; 422 path/list invalid or collision; 413 too large; 428 missing/invalid precondition; 401 |
-| `DELETE api/files/{uuid}` | `If-Match: "N"` | 200 Document with `deleted:true`, unchanged content revision | same 409 Document; 403; 404; 428; 401 |
+| `PUT api/files/{uuid}` | WriteRequest + `If-Match: "N"`, `X-VJ-Version: V` | 200 Document of committed, possibly server-normalized revision | 409 **Document directly** with current revision/content; 403 read-only; 404 invalid base; 410 deleted without restore; 422 path/list invalid or collision; 413 too large; 428 missing/invalid precondition; 401 |
+| `DELETE api/files/{uuid}` | `If-Match: "N"`, `X-VJ-Version: V` | 200 Document with `deleted:true`, unchanged content revision | same 409 Document; 403; 404; 428; 401 |
 | `GET api/files/{uuid}/revisions/{revision}` | none | Document with immutable raw revision bytes | 404 pruned/unknown revision; 403 currently revoked; 401 |
 | `POST api/devices` | `{"name":"laptop"}` | 200 Device `{"id":"uuid","name":"laptop"}` | 401 |
 | `DELETE api/devices/{uuid}` | none | any 2xx, no body required | other HTTP errors |
@@ -99,7 +103,8 @@ real OAuth or production multi-user isolation. It must only listen on loopback.
   "0"` creates that UUID idempotently. Existing files use their exact agreed revision.
   Verify that Django can accept caller-generated UUIDs; the spec did not define file creation.
 - DELETE soft-deletes without changing the content revision. Edit-vs-delete restores through PUT at the tombstone's
-  revision with `restore:true` (same ID). Read-only or revoked shares are never restored.
+  revision with `restore:true` (same ID). Only the owner can move, delete or restore. Editors preserve local edits
+  privately when the owner deletes; read-only/revoked shares are never restored.
 - **Verified against listfmt.py and Python-generated fixtures:** required flat `type: list`
   and title frontmatter (not general YAML); duplicate keys use last value; unsectioned items
   and repeated sections are allowed; `[ ]`, `[x]`, `[X]`; existing IDs are any nonempty

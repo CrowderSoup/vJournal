@@ -101,6 +101,7 @@ impl MockServer {
     pub fn seed(&self, path: &str, kind: Kind, content: &[u8]) -> Document {
         let mut s = self.store.lock().unwrap();
         let meta = FileMeta {
+            version: 0,
             id: Uuid::new_v4(),
             path: path.into(),
             kind,
@@ -115,7 +116,7 @@ impl MockServer {
             content: content.to_vec(),
         };
         self.commit(&mut s, doc.clone(), Operation::Create);
-        doc
+        s.files[&doc.meta.id].clone()
     }
     pub fn edit(&self, id: Uuid, content: &[u8]) -> Document {
         let mut s = self.store.lock().unwrap();
@@ -125,7 +126,7 @@ impl MockServer {
         doc.meta.content_hash = hash(content);
         doc.meta.modified_at = now();
         self.commit(&mut s, doc.clone(), Operation::Update);
-        doc
+        s.files[&doc.meta.id].clone()
     }
     pub fn move_file(&self, id: Uuid, path: &str) {
         let mut s = self.store.lock().unwrap();
@@ -160,9 +161,10 @@ impl MockServer {
     pub fn documents(&self) -> Vec<Document> {
         self.store.lock().unwrap().files.values().cloned().collect()
     }
-    fn commit(&self, s: &mut Store, doc: Document, op: Operation) {
+    fn commit(&self, s: &mut Store, mut doc: Document, op: Operation) {
         // Single writer lock: seq allocation, mutation and publication are indivisible.
         s.seq += 1;
+        doc.meta.version = s.seq;
         s.revisions
             .insert((doc.meta.id, doc.meta.revision), doc.clone());
         s.files.insert(doc.meta.id, doc.clone());
@@ -284,6 +286,13 @@ async fn put_file(
     headers: HeaderMap,
     Json(mut body): Json<WriteRequest>,
 ) -> Response {
+    let Some(version) = headers
+        .get("X-VJ-Version")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok())
+    else {
+        return error(StatusCode::PRECONDITION_REQUIRED);
+    };
     let Some(base) = if_match(&headers) else {
         return error(StatusCode::PRECONDITION_REQUIRED);
     };
@@ -329,7 +338,7 @@ async fn put_file(
         if old.meta.path != path && old.meta.role != Role::Owner {
             return error(StatusCode::FORBIDDEN);
         }
-        if old.meta.revision != base {
+        if old.meta.revision != base || old.meta.version != version {
             return (StatusCode::CONFLICT, Json(old)).into_response();
         }
         if old.meta.deleted && old.meta.role != Role::Owner {
@@ -355,6 +364,7 @@ async fn put_file(
         _ => Operation::Update,
     };
     let meta = FileMeta {
+        version: 0,
         id,
         path,
         kind: body.kind,
@@ -369,13 +379,20 @@ async fn put_file(
         content: body.content,
     };
     server.commit(&mut s, doc.clone(), op);
-    Json(doc).into_response()
+    Json(s.files[&id].clone()).into_response()
 }
 async fn delete_file(
     State(server): State<MockServer>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
 ) -> Response {
+    let Some(version) = headers
+        .get("X-VJ-Version")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok())
+    else {
+        return error(StatusCode::PRECONDITION_REQUIRED);
+    };
     let Some(base) = if_match(&headers) else {
         return error(StatusCode::PRECONDITION_REQUIRED);
     };
@@ -389,13 +406,13 @@ async fn delete_file(
     if doc.meta.role != Role::Owner {
         return error(StatusCode::FORBIDDEN);
     }
-    if base != doc.meta.revision {
+    if base != doc.meta.revision || version != doc.meta.version {
         return (StatusCode::CONFLICT, Json(doc)).into_response();
     }
     doc.meta.deleted = true;
     doc.meta.modified_at = now();
     server.commit(&mut s, doc.clone(), Operation::Delete);
-    Json(doc).into_response()
+    Json(s.files[&id].clone()).into_response()
 }
 #[derive(Deserialize)]
 struct Register {

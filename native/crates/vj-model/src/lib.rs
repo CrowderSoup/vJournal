@@ -33,6 +33,9 @@ impl Role {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileMeta {
+    /// Recipient-specific metadata CAS version; independent of immutable content revisions.
+    #[serde(default)]
+    pub version: u64,
     pub id: Uuid,
     pub path: String,
     pub kind: Kind,

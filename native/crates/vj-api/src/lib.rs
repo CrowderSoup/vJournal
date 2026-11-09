@@ -237,23 +237,26 @@ impl Client {
         &self,
         id: &str,
         base: u64,
+        version: u64,
         body: &WriteRequest,
     ) -> Result<Document, ApiError> {
         Self::decode(
             self.send(
                 self.request(Method::PUT, &format!("api/files/{id}"))?
                     .header("If-Match", format!("\"{base}\""))
+                    .header("X-VJ-Version", version)
                     .json(body),
             )
             .await?,
         )
         .await
     }
-    pub async fn delete(&self, id: &str, base: u64) -> Result<Document, ApiError> {
+    pub async fn delete(&self, id: &str, base: u64, version: u64) -> Result<Document, ApiError> {
         Self::decode(
             self.send(
                 self.request(Method::DELETE, &format!("api/files/{id}"))?
-                    .header("If-Match", format!("\"{base}\"")),
+                    .header("If-Match", format!("\"{base}\""))
+                    .header("X-VJ-Version", version),
             )
             .await?,
         )

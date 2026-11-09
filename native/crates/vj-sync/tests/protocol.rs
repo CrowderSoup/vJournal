@@ -229,6 +229,7 @@ async fn optimistic_conflict_and_revision_history() {
         .put(
             &d.meta.id.to_string(),
             1,
+            d.meta.version,
             &WriteRequest {
                 path: "N.md".into(),
                 kind: Kind::Note,
@@ -466,7 +467,10 @@ async fn concurrent_if_match_writers_cannot_both_commit() {
     };
     let a = body(b"A");
     let b = body(b"B");
-    let (a, b) = tokio::join!(c.put(&id, 1, &a), c.put(&id, 1, &b));
+    let (a, b) = tokio::join!(
+        c.put(&id, 1, doc.meta.version, &a),
+        c.put(&id, 1, doc.meta.version, &b)
+    );
     assert_ne!(a.is_ok(), b.is_ok());
     assert_eq!(h.server.document(doc.meta.id).meta.revision, 2);
     let changes = c.changes(0, 100).await.unwrap();
@@ -590,6 +594,7 @@ async fn expired_access_refreshes_once_and_persists_before_write_retry() {
     c.put(
         &doc.meta.id.to_string(),
         1,
+        doc.meta.version,
         &WriteRequest {
             path: "N.md".into(),
             kind: Kind::Note,
@@ -651,4 +656,68 @@ async fn failed_refresh_persistence_does_not_retry_or_publish_new_session() {
         Err(ApiError::CredentialStorage)
     ));
     assert_eq!(h.server.refresh_count(), 1);
+}
+
+#[tokio::test]
+async fn metadata_cas_prevents_inflight_push_from_undoing_remote_move() {
+    let h = Harness::new().await;
+    let doc = h.server.seed("N.md", Kind::Note, b"base\n");
+    let dir = TempDir::new().unwrap();
+    let mut e = h.engine(&dir);
+    e.sync_once().await.unwrap();
+    fs::write(dir.path().join("N.md"), b"local edit\n").unwrap();
+    let gate = h.server.pause_next_write();
+    let (result, ()) = tokio::join!(e.sync_once(), async {
+        gate.started.notified().await;
+        h.server.move_file(doc.meta.id, "Moved.md");
+        assert_eq!(h.server.document(doc.meta.id).meta.revision, 1);
+        gate.resume.notify_one();
+    });
+    result.unwrap();
+    assert_eq!(h.server.document(doc.meta.id).meta.path, "Moved.md");
+    assert_eq!(h.server.document(doc.meta.id).content, b"local edit\n");
+    assert!(!dir.path().join("N.md").exists());
+    assert_eq!(e.sync_once().await.unwrap().pushed, 0);
+}
+
+#[tokio::test]
+async fn metadata_cas_rejects_stale_delete_without_content_revision_change() {
+    let h = Harness::new().await;
+    let doc = h.server.seed("N.md", Kind::Note, b"base");
+    h.server.move_file(doc.meta.id, "Moved.md");
+    let current = h.server.document(doc.meta.id);
+    assert_eq!(current.meta.revision, doc.meta.revision);
+    assert!(current.meta.version > doc.meta.version);
+    assert!(matches!(
+        h.client()
+            .delete(
+                &doc.meta.id.to_string(),
+                doc.meta.revision,
+                doc.meta.version
+            )
+            .await,
+        Err(ApiError::Conflict(_))
+    ));
+    assert!(!h.server.document(doc.meta.id).meta.deleted);
+}
+
+#[tokio::test]
+async fn shared_editor_cannot_restore_owner_deleted_file_and_keeps_private_edit() {
+    let h = Harness::new().await;
+    let doc = h.server.seed("Shared/owner/N.md", Kind::Note, b"base");
+    h.server.set_role(doc.meta.id, Role::Write);
+    let dir = TempDir::new().unwrap();
+    let mut e = h.engine(&dir);
+    e.sync_once().await.unwrap();
+    fs::write(dir.path().join("Shared/owner/N.md"), b"my unsynced edit").unwrap();
+    h.server.remove(doc.meta.id);
+    e.sync_once().await.unwrap();
+    assert!(h.server.document(doc.meta.id).meta.deleted);
+    assert!(!dir.path().join("Shared/owner/N.md").exists());
+    assert!(h
+        .server
+        .documents()
+        .iter()
+        .any(|d| d.meta.path.starts_with("Conflicts/")
+            && String::from_utf8_lossy(&d.content).contains("my unsynced edit")));
 }

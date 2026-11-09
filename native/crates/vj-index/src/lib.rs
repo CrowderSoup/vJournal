@@ -252,6 +252,7 @@ mod tests {
         let content = b"---\ntitle: Hello\n---\nA searchable body [[World]] #tag".to_vec();
         FileState {
             meta: FileMeta {
+                version: 0,
                 id: uuid::Uuid::new_v4(),
                 path: p.into(),
                 kind: Kind::Note,
