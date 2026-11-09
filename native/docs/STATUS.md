@@ -86,7 +86,8 @@ code was changed. The spec's week of zero-lost-edit daily use has **not** starte
 ## Frontend scaffold
 
 `ui/`: Svelte5 **runes only**, SvelteKit3 static adapter, TypeScript6, CodeMirror6.
-Three-pane tree/editor/backlinks, `[[wikilink]]` completion, checkbox list view,
+The web app's design and live-preview editor (see ui/README), sidebar/drawer tree,
+backlinks, `[[wikilink]]` completion, checkbox list view with adding items,
 Cmd-K/Ctrl-K switcher, explicit Cmd-S/Ctrl-S hash-CAS save, cloud-only lazy open,
 folder picks, conflict filter and event hints. Dirty buffers survive note switches
 within the open window; failures/events never silently overwrite them. Browser demo

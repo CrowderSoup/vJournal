@@ -1,7 +1,13 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { EditorState } from '@codemirror/state';
-import { listRows, toggleListLine, wikiCandidates, ftsQuery } from './list';
+import {
+  addListItem,
+  listRows,
+  toggleListLine,
+  wikiCandidates,
+  ftsQuery,
+} from './list';
 interface Fixture {
   source: string;
   valid: boolean;
@@ -86,4 +92,33 @@ it('completes note paths without changing their Unicode spelling', () => {
 it('quotes user search text as FTS prefix terms, not FTS operators', () => {
   expect(ftsQuery('hello OR x"y')).toBe('"hello"* AND "OR"* AND "x""y"*');
   expect(ftsQuery('   ')).toBe('');
+});
+
+describe('adding a list item', () => {
+  const list =
+    '---\ntitle: Shop\n---\n- [ ] Milk ^aaaaaa\n\n## Hardware\n- [x] Nails ^bbbbbb\n';
+  it('goes after the last item of its section', () => {
+    expect(addListItem(list, 'Hardware', 'Glue')).toBe(
+      '---\ntitle: Shop\n---\n- [ ] Milk ^aaaaaa\n\n## Hardware\n- [x] Nails ^bbbbbb\n- [ ] Glue\n',
+    );
+    expect(addListItem(list, '', ' Bread\n ')).toBe(
+      '---\ntitle: Shop\n---\n- [ ] Milk ^aaaaaa\n- [ ] Bread\n\n## Hardware\n- [x] Nails ^bbbbbb\n',
+    );
+  });
+  it('starts a missing section, keeps CRLF, and ignores blank text', () => {
+    expect(addListItem('- [ ] Milk\n', 'Garden', 'Seeds')).toBe(
+      '- [ ] Milk\n\n## Garden\n- [ ] Seeds\n',
+    );
+    expect(addListItem('---\ntitle: A\n---\n', '', 'One')).toBe(
+      '---\ntitle: A\n---\n- [ ] One\n',
+    );
+    expect(addListItem('- [ ] Milk\r\n', '', 'Eggs')).toBe(
+      '- [ ] Milk\r\n- [ ] Eggs\r\n',
+    );
+    expect(addListItem(list, '', '  ')).toBe(list);
+  });
+  it('round-trips through listRows', () => {
+    const rows = listRows(addListItem(list, 'Hardware', 'Glue'));
+    expect(rows.at(-1)).toMatchObject({ text: 'Glue', section: 'Hardware' });
+  });
 });

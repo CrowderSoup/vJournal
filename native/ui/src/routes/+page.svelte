@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import Editor from '#lib/Editor.svelte';
+  import Icon from '#lib/Icon.svelte';
   import ListView from '#lib/ListView.svelte';
   import Tree from '#lib/Tree.svelte';
   import { buildTree } from '#lib/tree.ts';
@@ -40,8 +41,8 @@
   let folder = $state('');
   let login = $state<LoginStep | null>(null);
   let starting = $state('');
-  // Phones show one pane at a time: the note list, or the open note.
-  let browsing = $state(true);
+  // The notes drawer, on windows too narrow to keep it open alongside.
+  let drawer = $state(false);
   let entries = $state<Entry[]>([]);
   let status = $state<Status>({
     cursor: 0,
@@ -64,6 +65,8 @@
   let mode = $state<'source' | 'list'>('source');
   let backlinks = $state<Entry[]>([]);
   let switcher = $state(false);
+  // The home screen's own search box; it searches in place.
+  let homeSearch = $state<HTMLInputElement>();
   let query = $state('');
   let hits = $state<Entry[]>([]);
   let highlighted = $state(0);
@@ -99,6 +102,47 @@
       ),
     ),
   );
+  const folderOf = (path: string) => path.split('/').slice(0, -1);
+  const lists = $derived(
+    entries
+      .filter((entry) => entry.kind === 'list')
+      .sort((a, b) => (a.title ?? a.path).localeCompare(b.title ?? b.path)),
+  );
+  // Today's daily note, where the web app keeps it: Daily/2026/11/09.md.
+  const today = $derived.by(() => {
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const path = `Daily/${now.getFullYear()}/${pad(now.getMonth() + 1)}/${pad(now.getDate())}.md`;
+    return entries.find((entry) => entry.path === path);
+  });
+  const syncInfo = $derived.by(() => {
+    if (syncState === 'syncing') return { text: 'Syncing…', dot: 'busy' };
+    if (syncState === 'queued' || status.queued)
+      return { text: 'Waiting to sync', dot: 'busy' };
+    if (syncState === 'paused') return { text: 'Sync paused', dot: 'off' };
+    if (syncState === 'disconnected')
+      return { text: 'Not syncing', dot: 'off' };
+    return { text: demo ? 'Demo vault' : 'Synced', dot: '' };
+  });
+  /** Back to the home screen. Unsaved text stays in its draft. */
+  function home() {
+    query = '';
+    opening++;
+    note = null;
+    buffer = '';
+    backlinks = [];
+    loading = false;
+    drawer = false;
+  }
+  /** Search: in the home screen's box when it is showing, else the switcher. */
+  function find() {
+    drawer = false;
+    if (!note && homeSearch) homeSearch.focus();
+    else {
+      query = '';
+      switcher = true;
+    }
+  }
   function describe(cause: unknown) {
     return cause instanceof Error ? cause.message : String(cause);
   }
@@ -148,7 +192,7 @@
   async function open(entry: Entry, focus = false) {
     if (entry.kind === 'attachment') return;
     focusEditor = focus;
-    browsing = false;
+    drawer = false;
     const own = session;
     const operation = ++opening;
     loading = true;
@@ -308,7 +352,7 @@
       const policy = await rpc<string[] | null>({ method: 'get_folders' });
       allFolders = policy === null;
       picks = (policy ?? []).join('\n');
-      if (demo && entries[0]) await open(entries[0]);
+      if (demo && entries[0] && innerWidth >= 1000) await open(entries[0]);
     } catch (cause) {
       if (own === session) error = describe(cause);
     } finally {
@@ -339,16 +383,18 @@
   function shortcut(event: KeyboardEvent) {
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
       event.preventDefault();
-      switcher = !switcher;
-      query = '';
+      if (switcher) switcher = false;
+      else find();
     }
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
       event.preventDefault();
       void save();
     }
     if (event.key === 'Escape') {
+      if (!note && !switcher) query = '';
       switcher = false;
       settings = false;
+      drawer = false;
     }
   }
   function paletteKey(event: KeyboardEvent) {
@@ -386,7 +432,8 @@
   }
   $effect(() => {
     const text = query;
-    const active = switcher;
+    // The switcher, or the home screen while something is typed in its box.
+    const active = switcher || (!note && !!text.trim());
     const own = session;
     if (!active) return;
     if (!text.trim()) {
@@ -489,1144 +536,652 @@
 </script>
 
 <svelte:head
-  ><title>vJournal — a place for your thoughts</title><meta
+  ><title>vJournal</title><meta
     name="description"
-    content="Local-first notes. Ordinary files. A calmer workspace."
+    content="Local-first notes. Ordinary files."
   /></svelte:head
 >
 <svelte:window onkeydown={shortcut} onbeforeunload={beforeUnload} />
-<div class="app">
-  <header class="top">
-    <div class="brand">
-      <span class="mark">v<span>j</span></span><strong>vJournal</strong><span
-        class="edition">LOCAL FIRST</span
-      >
-    </div>
-    <div class="top-actions">
-      {#if demo}<span class="demo">BROWSER DEMO · MEMORY ONLY</span>{/if}<button
-        class="switch"
-        onclick={() => {
-          switcher = true;
-          query = '';
-        }}
-        disabled={!connected}>Find a thought <kbd>⌘ K / Ctrl K</kbd></button
-      ><span class="avatar">vj</span>
-    </div>
-  </header>
-  {#if error}<div class="alert" role="alert">
-      <span>{error}</span><button
-        aria-label="Dismiss error"
-        onclick={() => (error = '')}>×</button
-      >
-    </div>{/if}
-  {#if !connected && (signingIn || starting)}
-    <main class="welcome">
-      <span class="eyebrow">YOUR FILES. YOUR SPACE.</span>
-      <h1>A place for your thoughts.</h1>
-      {#if starting}
-        <p class="starting">{starting}</p>
-      {:else if login?.step === 'code'}
-        <p>
-          Approve this device on vJournal. The page should have opened; if not,
-          go to <strong>{login.verification_uri}</strong>, signed in, and enter:
-        </p>
-        <p class="user-code">{login.user_code}</p>
-        <small>Waiting for approval…</small>
-      {:else}
-        <p>
-          Sign in to sync your notes to this {embedded?.mobile
-            ? 'phone'
-            : 'computer'}. Your password and tokens never enter this window.{#if !embedded?.mobile}
-            Syncing carries on from the tray when the window is closed. A folder
-            already set up with <code>vj login</code> opens without signing in.{/if}
-        </p>
-        <form
-          onsubmit={(event) => {
-            event.preventDefault();
-            void signIn();
-          }}
+
+{#snippet hills()}
+  <svg
+    class="hills"
+    viewBox="0 0 390 300"
+    preserveAspectRatio="none"
+    aria-hidden="true"
+  >
+    <path
+      class="h1"
+      d="M0 120 C70 80 130 96 190 118 C250 140 320 104 390 88 L390 300 L0 300 Z"
+    />
+    <path
+      class="h2"
+      d="M0 170 C80 140 150 150 220 172 C290 194 340 160 390 150 L390 300 L0 300 Z"
+    />
+    <path
+      class="h3"
+      d="M0 222 C90 200 170 206 240 224 C300 240 350 222 390 214 L390 300 L0 300 Z"
+    />
+  </svg>
+{/snippet}
+
+{#snippet results()}
+  {#if hits.length}<div class="card results">
+      {#each hits as hit, index (hit.id)}<button
+          class="row-link"
+          class:highlighted={index === highlighted}
+          onclick={() => void open(hit, true)}
+          onmouseenter={() => (highlighted = index)}
+          ><span class="badge {hit.kind === 'list' ? 'list' : ''}"
+            ><Icon
+              name={hit.kind === 'list' ? 'list' : 'note'}
+              size="sm"
+            /></span
+          ><span class="text"
+            ><span class="title">{hit.title || hit.path}</span><span
+              class="meta">{hit.path}</span
+            ></span
+          >{#if !hit.local}<span class="end" title="Downloads when opened"
+              ><Icon name="cloud" size="sm" /></span
+            >{/if}</button
+        >{/each}
+    </div>{:else}<p class="empty">No matching notes.</p>{/if}
+{/snippet}
+
+{#snippet messages()}
+  {#if error}<div class="messages" role="alert">
+      <p class="error">
+        <span>{error}</span><button
+          aria-label="Dismiss"
+          onclick={() => (error = '')}><Icon name="close" size="sm" /></button
         >
-          <label for="server">vJournal address</label><input
-            id="server"
-            bind:value={server}
-            inputmode="url"
-            autocapitalize="off"
-            required
-          /><label for="device">Name this device</label><input
-            id="device"
-            bind:value={deviceName}
-            maxlength="100"
-            required
-          />{#if !embedded?.mobile}<label for="folder">Folder to sync</label
-            ><input
-              id="folder"
-              bind:value={folder}
-              autocapitalize="off"
-              spellcheck="false"
-              required
-            />{/if}<button class="primary">Sign in</button>
-        </form>
-        {#if !embedded?.mobile}<button
-            class="quiet"
-            onclick={() => (signingIn = false)}
-            >Use a running daemon instead</button
-          >{/if}
-      {/if}
-    </main>
-  {:else if !connected}
-    <main class="welcome">
-      <span class="eyebrow">YOUR FILES. YOUR SPACE.</span>
-      <h1>A place for your thoughts.</h1>
-      <p>
-        Connect to a running vJournal daemon. No account credentials enter this
-        window.
       </p>
-      <form
-        onsubmit={(event) => {
-          event.preventDefault();
-          void connect();
-        }}
-      >
-        <label for="vault">Vault directory on this computer</label><input
-          id="vault"
-          bind:value={vault}
-          placeholder="/Users/you/Journal"
-          required={!demo}
-        /><button class="primary" disabled={connecting}
-          >{connecting
-            ? 'Connecting…'
-            : demo
-              ? 'Open demo vault'
-              : 'Connect to daemon'}</button
-        >
-      </form>
-      <code
-        >vj --vault /path/to/Journal --server http://127.0.0.1:8788 sync
-        --daemon</code
-      ><small
-        >Start the mock server first for a disposable test. See README.md.</small
-      >
-      {#if embedded}<button
-          class="quiet"
-          onclick={() => {
-            if (embedded?.signed_in) void connectEmbedded();
-            else signingIn = true;
-          }}
-          >{embedded.signed_in
-            ? 'Open the vault synced inside this app'
-            : 'Or sign in here, without a daemon'}</button
-        >{/if}
-    </main>
-  {:else}
-    <div class="workspace" class:browsing>
-      <aside class="sidebar">
-        <div class="vault-name">
-          <span
-            >◈ &nbsp; {demo
-              ? 'The everyday vault'
-              : connectedVault.split(/[\\/]/).at(-1) || 'Your vault'}</span
-          ><button
-            title="Sync folder choices"
-            aria-label="Sync folder choices"
-            onclick={() => (settings = true)}>⚙</button
-          >
-        </div>
-        <label class="filter"
-          ><span>⌕</span><input
-            bind:value={filter}
-            aria-label="Filter files"
-            placeholder="Filter your files…"
-          /></label
-        >
-        <div class="navtabs">
-          <button
-            class:active={!conflictOnly}
-            onclick={() => (conflictOnly = false)}
-            >All notes <span>{entries.length}</span></button
-          ><button
-            class:active={conflictOnly}
-            onclick={() => (conflictOnly = true)}
-            >Conflicts <span>{conflicts.length}</span></button
-          >
-        </div>
-        <div class="tree">
-          <Tree
-            {tree}
-            selected={note?.path ?? ''}
-            onopen={(entry) => void open(entry)}
-          />
-        </div>
-        <div class="sidebar-footer">
-          <span class="dot" class:busy={syncState === 'syncing'}></span>
-          <div>
-            <strong>{syncState === 'idle' ? 'Daemon ready' : syncState}</strong
-            ><small
-              >{status.queued} queued · {status.metadata_only} cloud-only</small
-            >
-          </div>
-          <button
-            title="Reconnect to daemon"
-            aria-label="Reconnect to daemon"
-            onclick={() => void connect()}>↔</button
-          ><button
-            title="Queue sync now"
-            aria-label="Queue sync now"
-            onclick={() => void sync()}>↻</button
-          >
-        </div>
-      </aside>
-      <main class="document">
-        <div class="document-toolbar">
-          <button class="back" onclick={() => (browsing = true)}>← Notes</button
-          ><span class="breadcrumb"
-            >{note?.path || 'Choose a note'}{#if dirty}<span
-                class="unsaved"
-                title="Unsaved editor buffer"
-              >
-                ●</span
-              >{/if}</span
-          >
-          <div>
-            {#if current?.kind === 'list'}<button
-                class:chosen={mode === 'list'}
-                onclick={() => (mode = 'list')}>List</button
-              ><button
-                class:chosen={mode === 'source'}
-                onclick={() => (mode = 'source')}>Markdown</button
-              >{/if}<button
-              onclick={() => void reload()}
-              disabled={!note || loading}>Reload</button
-            ><button
-              class="save"
-              onclick={() => void save()}
-              disabled={!dirty || note?.readonly || saving}
-              >{saving
-                ? 'Saving…'
-                : dirty
-                  ? 'Save changes'
-                  : 'Saved locally'}</button
-            >
-          </div>
-        </div>
-        {#if remoteChanged}<div class="notice">
-            The daemon changed this note, or this is a retained draft. Your
-            buffer is preserved; saving uses its original hash.
-          </div>{/if}
-        {#if loading}<div class="loading" role="status">Opening note…</div>{/if}
-        {#if note}<div class="document-heading">
-            <span class="eyebrow"
-              >{current?.kind === 'list'
-                ? 'THE LITTLE THINGS'
-                : note.readonly
-                  ? 'SHARED · READ ONLY'
-                  : 'A WORK IN PROGRESS'}</span
-            >
-            <h1>{title}</h1>
-            <span class="note-meta"
-              >{note.readonly
-                ? 'Read-only shared note'
-                : 'Plain text, safely on your device'} · {new TextEncoder()
-                .encode(buffer)
-                .length.toLocaleString()} bytes</span
-            >
-          </div>
-          <div class="editor-area">
-            {#key note.path}{#if mode === 'list'}<ListView
-                  value={buffer}
-                  readonly={note.readonly}
-                  onchange={edit}
-                />{:else}<Editor
-                  value={buffer}
-                  readonly={note.readonly}
-                  autofocus={focusEditor}
-                  {entries}
-                  onchange={edit}
-                  onsave={() => void save()}
-                />{/if}{/key}
-          </div>{:else}<div class="empty">
-            <span>✺</span>
-            <h2>Make room for a thought.</h2>
-            <p>Choose a note from the tree, or find one with Cmd-K / Ctrl-K.</p>
-            <small
-              >Creation, rename and delete UI are future work; ordinary vault
-              files already sync.</small
-            >
-          </div>{/if}
-        <footer class="document-footer">
-          <span
-            >{dirtyCount
-              ? `${dirtyCount} unsaved buffer${dirtyCount === 1 ? '' : 's'} · keep this window open`
-              : 'All editor changes saved locally'}</span
-          ><span>Cursor {status.cursor} · daemon owns sync</span>
-        </footer>
-      </main>
-      <aside class="context">
-        <div class="context-title">IN CONTEXT <span>↗</span></div>
-        <h2>Backlinks</h2>
-        <p class="context-hint">Thoughts that lead here.</p>
-        {#if backlinks.length}{#each backlinks as link (link.id)}<button
-              class="backlink"
-              onclick={() => void open(link)}
-              ><span>↖</span>
-              <div>
-                <strong>{link.title || link.path}</strong><small
-                  >{link.path}</small
-                >
-              </div></button
-            >{/each}{:else}<p class="muted">
-            No indexed backlinks yet. Link a note with <code
-              >[[double brackets]]</code
-            >.
-          </p>{/if}
-        <div class="context-rule"></div>
-        <h2>Quietly connected</h2>
-        <p class="muted">
-          This window edits through private local IPC. The Rust daemon is the
-          only process that touches sync credentials.
-        </p>
-        <dl>
-          <dt>Local index</dt>
-          <dd>{status.files} files</dd>
-          <dt>Cloud only</dt>
-          <dd>{status.metadata_only}</dd>
-          <dt>Conflicts</dt>
-          <dd>{status.conflicts}</dd>
-        </dl>
-        {#if demo}<div class="demo-card">
-            <strong>A safe place to try.</strong>
-            <p>
-              Demo edits stay in this page's memory. Refreshing clears them. No
-              server, real files or credentials are used.
-            </p>
-          </div>{/if}
-      </aside>
     </div>{/if}
-</div>
-{#if switcher && connected}<div class="overlay">
-    <dialog
-      class="palette"
-      use:modal
-      oncancel={() => (switcher = false)}
-      aria-label="Switch note"
-    >
-      <div class="palette-head">
-        <span>⌕</span><input
-          bind:value={query}
-          onkeydown={paletteKey}
-          aria-label="Search notes"
-          placeholder="Find a note by title, path or text…"
-        /><button onclick={() => (switcher = false)}>Esc</button>
-      </div>
-      <div class="palette-results">
-        {#each hits as hit, index (hit.id)}<button
-            class:highlighted={index === highlighted}
-            onclick={() => void open(hit, true)}
-            onmouseenter={() => (highlighted = index)}
-            ><span>{hit.kind === 'list' ? '☑' : '◧'}</span>
-            <div>
-              <strong>{hit.title || hit.path}</strong><small>{hit.path}</small>
+{/snippet}
+
+{#if !connected}
+  <div class="scene">
+    {@render hills()}
+    <main class="solo">
+      <div class="solo-card">
+        <h1 class="wordmark"><img src="/logo.svg" alt="" />vJournal</h1>
+        {@render messages()}
+        {#if signingIn || starting}
+          {#if starting}
+            <div class="card solo-body">
+              <p class="starting">
+                <span class="live-dot busy"></span>{starting}
+              </p>
+              <p class="muted">
+                The first sync downloads every note. It can take a minute.
+              </p>
             </div>
-            {#if !hit.local}<small>↓ cloud</small>{/if}</button
-          >{/each}{#if !hits.length}<p>No matching notes.</p>{/if}
+          {:else if login?.step === 'code'}
+            <div class="card solo-body">
+              <p>
+                Approve this {embedded?.mobile ? 'phone' : 'computer'} on vJournal.
+                The page should have opened. If not, go to
+                <strong>{login.verification_uri}</strong> and enter:
+              </p>
+              <p class="user-code">{login.user_code}</p>
+              <p class="muted starting">
+                <span class="live-dot busy"></span>Waiting for approval…
+              </p>
+            </div>
+          {:else}
+            <form
+              class="card solo-body"
+              onsubmit={(event) => {
+                event.preventDefault();
+                void signIn();
+              }}
+            >
+              <p class="muted">
+                Sign in to keep your notes on this {embedded?.mobile
+                  ? 'phone'
+                  : 'computer'}. Your password and tokens never enter this
+                window.{#if !embedded?.mobile}
+                  Syncing carries on from the tray when the window is closed.{/if}
+              </p>
+              <label class="field"
+                ><span>vJournal address</span><input
+                  type="url"
+                  bind:value={server}
+                  inputmode="url"
+                  autocapitalize="off"
+                  required
+                /></label
+              ><label class="field"
+                ><span>Name this device</span><input
+                  type="text"
+                  bind:value={deviceName}
+                  maxlength="100"
+                  required
+                /></label
+              >{#if !embedded?.mobile}<label class="field"
+                  ><span>Folder to sync</span><input
+                    type="text"
+                    bind:value={folder}
+                    autocapitalize="off"
+                    spellcheck="false"
+                    required
+                  /><small class="muted"
+                    >A folder already set up with <code>vj login</code> opens without
+                    signing in.</small
+                  ></label
+                >{/if}<button class="btn wide">Sign in</button>
+            </form>
+            {#if !embedded?.mobile}<button
+                class="linkish"
+                onclick={() => (signingIn = false)}
+                >Use a running <code>vj sync --daemon</code> instead</button
+              >{/if}
+          {/if}
+        {:else}
+          <form
+            class="card solo-body"
+            onsubmit={(event) => {
+              event.preventDefault();
+              void connect();
+            }}
+          >
+            <p class="muted">
+              {demo
+                ? 'A demo vault that lives in this page. Nothing is saved.'
+                : 'Connect to a running vJournal daemon. No account credentials enter this window.'}
+            </p>
+            {#if !demo}<label class="field"
+                ><span>Vault folder on this computer</span><input
+                  type="text"
+                  bind:value={vault}
+                  placeholder="/home/you/vJournal"
+                  required
+                /></label
+              >{/if}<button class="btn wide" disabled={connecting}
+              >{connecting
+                ? 'Connecting…'
+                : demo
+                  ? 'Open the demo vault'
+                  : 'Connect'}</button
+            >
+            {#if !demo}<code class="hint"
+                >vj --vault /path/to/vJournal sync --daemon</code
+              >{/if}
+          </form>
+          {#if embedded}<button
+              class="linkish"
+              onclick={() => {
+                if (embedded?.signed_in) void connectEmbedded();
+                else signingIn = true;
+              }}
+              >{embedded.signed_in
+                ? 'Open the vault synced by this app'
+                : 'Sign in here instead'}</button
+            >{/if}
+        {/if}
       </div>
-      <footer>
-        Metadata-only notes are searchable by title. Opening downloads their
-        content.
-      </footer>
-    </dialog>
-  </div>{/if}
-{#if settings}<div class="overlay">
-    <dialog
-      class="settings"
-      use:modal
-      oncancel={() => (settings = false)}
-      aria-label="Folder choices"
+    </main>
+  </div>
+{:else}
+  <div class="app" class:drawer-open={drawer} class:has-bar={!note}>
+    <nav class="sidebar" aria-label="Notes">
+      <div class="brand-row">
+        <button class="brand" onclick={home}
+          ><img src="/logo.svg" alt="" />vJournal</button
+        ><button
+          class="round ghost narrow-only"
+          aria-label="Close"
+          onclick={() => (drawer = false)}><Icon name="close" /></button
+        >
+      </div>
+      <label class="searchbox compact"
+        ><Icon name="search" size="sm" /><input
+          type="search"
+          bind:value={filter}
+          aria-label="Filter notes"
+          placeholder="Filter notes"
+          autocomplete="off"
+        /></label
+      >
+      <div class="nav-group">
+        <button
+          class="nav-link"
+          aria-current={!note && !conflictOnly ? 'page' : undefined}
+          onclick={() => {
+            conflictOnly = false;
+            home();
+          }}
+          ><Icon name="home" size="sm" /><span class="name">Home</span></button
+        >
+        <button class="nav-link" onclick={find}
+          ><Icon name="search" size="sm" /><span class="name">Find a note</span
+          ><span class="count wide-only">Ctrl K</span></button
+        >
+        {#if conflicts.length || conflictOnly}<button
+            class="nav-link"
+            aria-current={conflictOnly ? 'page' : undefined}
+            onclick={() => (conflictOnly = !conflictOnly)}
+            ><Icon name="alert" size="sm" tone="copper" /><span class="name"
+              >Conflicts</span
+            ><span class="count">{conflicts.length}</span></button
+          >{/if}
+      </div>
+      <div class="nav-group">
+        <span class="label"
+          >{conflictOnly ? 'Conflict copies' : 'Notes'}
+          <span class="count">{entries.length}</span></span
+        >
+        <Tree
+          {tree}
+          selected={note?.path ?? ''}
+          expand={!!filter || conflictOnly}
+          onopen={(entry) => void open(entry)}
+        />
+      </div>
+      <div class="nav-foot">
+        <button class="nav-link" onclick={() => void sync()}
+          ><span class="live-dot {syncInfo.dot}"></span><span class="name"
+            >{syncInfo.text}</span
+          ><Icon name="refresh" size="sm" /></button
+        >
+        <button class="nav-link" onclick={() => (settings = true)}
+          ><Icon name="sliders" size="sm" /><span class="name"
+            >Sync settings</span
+          ></button
+        >
+        <span class="who"
+          >{demo
+            ? 'Browser demo · memory only'
+            : connectedVault.split(/[\\/]/).at(-1) || 'Your vault'}</span
+        >
+      </div>
+    </nav>
+    <div
+      class="scrim"
+      role="presentation"
+      onclick={() => (drawer = false)}
+    ></div>
+    <div class="stage">
+      {#if note}
+        <main class="main">
+          <div class="topbar sticky">
+            <button
+              class="round narrow-only"
+              aria-label="Notes"
+              onclick={() => (drawer = true)}><Icon name="sidebar" /></button
+            >
+            <span class="title muted"
+              >{folderOf(note.path).at(-1) ?? 'Vault'}</span
+            >
+            {#if note.readonly}<span class="chip copper">Read-only</span
+              >{:else}<button
+                class="btn"
+                onclick={() => void save()}
+                disabled={!dirty || saving}
+                >{saving ? 'Saving…' : dirty ? 'Save' : 'Saved'}</button
+              >{/if}
+          </div>
+          {@render messages()}
+          {#if remoteChanged}<div class="notice" role="status">
+              <p>
+                <strong>This note changed somewhere else.</strong> Your text is still
+                here, and saving keeps the version it started from, so nothing is
+                overwritten without a conflict copy.
+              </p>
+              <div>
+                <button class="btn quiet" onclick={() => void reload()}
+                  >Load theirs instead</button
+                >
+              </div>
+            </div>{/if}
+          <header class="note-head">
+            {#if folderOf(note.path).length}<p class="crumbs">
+                {folderOf(note.path).join(' / ')}
+              </p>{/if}
+            <h1>{title}</h1>
+            <div class="tags">
+              {#if current?.kind === 'list'}<span class="chip"
+                  ><Icon name="list" size="sm" />List</span
+                >{/if}
+              {#if dirty}<span class="chip copper">Unsaved</span>{/if}
+              {#if current?.role === 'read'}<span class="chip plain"
+                  >Shared with you · read-only</span
+                >{:else if current?.role === 'edit'}<span class="chip plain"
+                  >Shared with you</span
+                >{/if}
+              {#if current?.path.startsWith('Conflicts/')}<span
+                  class="chip danger">Conflict copy</span
+                >{/if}
+            </div>
+            {#if current?.kind === 'list'}<div class="tabs" role="tablist">
+                <button
+                  role="tab"
+                  aria-selected={mode === 'list'}
+                  onclick={() => (mode = 'list')}>List</button
+                ><button
+                  role="tab"
+                  aria-selected={mode === 'source'}
+                  onclick={() => (mode = 'source')}>Markdown</button
+                >
+              </div>{/if}
+          </header>
+          {#if loading}<p class="muted" role="status">Opening…</p>{/if}
+          {#key note.path}{#if mode === 'list'}<ListView
+                value={buffer}
+                readonly={note.readonly}
+                onchange={edit}
+              />{:else}<Editor
+                value={buffer}
+                readonly={note.readonly}
+                autofocus={focusEditor}
+                {entries}
+                onchange={edit}
+                onsave={() => void save()}
+              />{/if}{/key}
+          <section class="section" aria-label="Backlinks">
+            <span class="label"
+              >{backlinks.length
+                ? `Linked from ${backlinks.length} ${backlinks.length === 1 ? 'note' : 'notes'}`
+                : 'Linked from'}</span
+            >
+            {#if backlinks.length}<div class="card">
+                {#each backlinks as link (link.id)}<button
+                    class="row-link"
+                    onclick={() => void open(link)}
+                    ><span class="badge {link.kind === 'list' ? 'list' : ''}"
+                      ><Icon
+                        name={link.kind === 'list' ? 'list' : 'note'}
+                        size="sm"
+                      /></span
+                    ><span class="text"
+                      ><span class="title">{link.title || link.path}</span><span
+                        class="meta">{link.path}</span
+                      ></span
+                    ><Icon name="chevron" size="sm" /></button
+                  >{/each}
+              </div>{:else}<p class="muted backlinks-empty">
+                No other notes link here.
+              </p>{/if}
+          </section>
+          {#if dirtyCount > (dirty ? 1 : 0)}<p class="muted unsaved-elsewhere">
+              {dirtyCount - (dirty ? 1 : 0)} other unsaved
+              {dirtyCount - (dirty ? 1 : 0) === 1 ? 'note' : 'notes'}. Keep this
+              window open until you save them.
+            </p>{/if}
+        </main>
+      {:else}
+        <div class="scene home-scene">
+          {@render hills()}
+          <main class="main home">
+            {@render messages()}
+            <div class="hero">
+              <h1 class="wordmark"><img src="/logo.svg" alt="" />vJournal</h1>
+              <label class="searchbox"
+                ><Icon name="search" /><input
+                  type="search"
+                  bind:this={homeSearch}
+                  bind:value={query}
+                  onkeydown={paletteKey}
+                  aria-label="Search notes and lists"
+                  placeholder="Search notes and lists"
+                  autocomplete="off"
+                  enterkeyhint="search"
+                /><kbd class="wide-only">Ctrl K</kbd></label
+              >
+              {#if query.trim()}{@render results()}{/if}
+              <p class="muted status-line">
+                <span class="live-dot {syncInfo.dot}"></span>{syncInfo.text} ·
+                {status.files}
+                {status.files === 1 ? 'note' : 'notes'}{#if dirtyCount}
+                  · {dirtyCount} unsaved{/if}
+              </p>
+            </div>
+            <div class="quick">
+              {#if today}<button class="pill" onclick={() => void open(today!)}
+                  ><Icon name="calendar" /><span class="name">Today's note</span
+                  ></button
+                >{/if}
+              {#each lists.slice(0, today ? 3 : 4) as list (list.id)}<button
+                  class="pill"
+                  onclick={() => void open(list)}
+                  ><Icon name="list" /><span class="name"
+                    >{list.title ||
+                      list.path
+                        .split('/')
+                        .at(-1)
+                        ?.replace(/\.list$/, '')}</span
+                  ></button
+                >{/each}
+            </div>
+          </main>
+        </div>
+        <nav class="bottombar narrow-only" aria-label="App">
+          <button aria-label="Search" onclick={find}
+            ><Icon name="search" size="lg" /></button
+          ><button
+            class="accent"
+            aria-label="Notes"
+            onclick={() => (drawer = true)}
+            ><Icon name="sidebar" size="lg" /></button
+          ><button aria-label="Sync now" onclick={() => void sync()}
+            ><Icon name="refresh" size="lg" /></button
+          >
+        </nav>
+      {/if}
+    </div>
+  </div>
+{/if}
+
+{#if switcher && connected}<dialog
+    class="sheet top switcher"
+    use:modal
+    oncancel={() => (switcher = false)}
+    onclick={(event) => {
+      if (event.target === event.currentTarget) switcher = false;
+    }}
+    aria-label="Find a note"
+  >
+    <label class="searchbox"
+      ><Icon name="search" /><input
+        bind:value={query}
+        onkeydown={paletteKey}
+        aria-label="Search notes"
+        placeholder="Find a note by title or text"
+        autocomplete="off"
+      /></label
     >
-      <h2>Keep what matters close.</h2>
-      <p>
-        Choose folders to download automatically. Other files stay searchable by
-        title. Changing these picks never silently deletes cached files.
-      </p>
-      <label
-        ><input type="checkbox" bind:checked={allFolders} /> Sync every folder</label
-      ><label for="picks"
-        >Or one folder prefix per line (empty means metadata only)</label
+    {@render results()}
+  </dialog>{/if}
+{#if settings}<dialog
+    class="sheet"
+    use:modal
+    oncancel={() => (settings = false)}
+    onclick={(event) => {
+      if (event.target === event.currentTarget) settings = false;
+    }}
+    aria-label="Sync settings"
+  >
+    <p class="sheet-title">Sync settings</p>
+    <dl class="props">
+      <dt>Status</dt>
+      <dd>{syncInfo.text}</dd>
+      <dt>Notes</dt>
+      <dd>{status.files} ({status.metadata_only} not downloaded)</dd>
+      <dt>Waiting to upload</dt>
+      <dd>{status.queued}</dd>
+      <dt>Conflicts</dt>
+      <dd>{status.conflicts}</dd>
+      <dt>Vault</dt>
+      <dd>{demo ? 'In this page only' : connectedVault}</dd>
+    </dl>
+    <p class="label">Download</p>
+    <label class="check"
+      ><input type="checkbox" bind:checked={allFolders} /> Every folder</label
+    >
+    <label class="field"
+      ><span
+        >Or only these folders, one per line. Other notes stay findable by title
+        and download when opened.</span
       ><textarea
-        id="picks"
+        class="input"
         bind:value={picks}
         disabled={allFolders}
-        rows="5"
-        placeholder="Notes&#10;Lists"></textarea>
-      <div class="settings-actions">
-        <button onclick={() => (settings = false)}>Cancel</button><button
-          class="primary"
-          onclick={() => void applyFolders()}>Save folder choices</button
-        >
-      </div>
-    </dialog>
-  </div>{/if}
+        rows="4"
+        placeholder="Daily&#10;Projects"></textarea></label
+    >
+    <div class="sheet-actions">
+      <button class="btn quiet" onclick={() => void connect()}>Reconnect</button
+      ><button class="btn quiet" onclick={() => (settings = false)}
+        >Cancel</button
+      ><button class="btn" onclick={() => void applyFolders()}>Save</button>
+    </div>
+  </dialog>{/if}
 
 <style>
-  :global(*) {
-    box-sizing: border-box;
-  }
-  :global(body) {
-    margin: 0;
-    /* Clear the phone's status and navigation bars. */
-    padding: env(safe-area-inset-top) env(safe-area-inset-right)
-      env(safe-area-inset-bottom) env(safe-area-inset-left);
-    box-sizing: border-box;
-    background: #14251f;
-    color: #e1e6dc;
-    font-family:
-      Inter,
-      ui-sans-serif,
-      -apple-system,
-      BlinkMacSystemFont,
-      'Segoe UI',
-      sans-serif;
-    font-size: 13px;
-    -webkit-font-smoothing: antialiased;
-  }
-  :global(button),
-  :global(input),
-  :global(textarea) {
-    font: inherit;
-  }
-  :global(button) {
-    cursor: pointer;
-  }
-  :global(button:disabled) {
-    opacity: 0.45;
-    cursor: not-allowed;
-  }
-  :global(button:focus-visible),
-  :global(input:focus-visible),
-  :global(textarea:focus-visible),
-  :global(summary:focus-visible) {
-    outline: 2px solid #c4d3a4;
-    outline-offset: 3px;
-  }
-  :global(input),
-  :global(textarea) {
-    color: inherit;
-  }
-  :global(button) {
-    color: inherit;
-  }
-  .app {
-    height: 100dvh;
-    display: flex;
-    flex-direction: column;
-  }
-  .top {
-    height: 65px;
-    flex-shrink: 0;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 0 25px;
-    border-bottom: 1px solid #c0d2b816;
-    background: #14251f;
-  }
-  .brand,
-  .top-actions {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-  }
-  .brand strong {
-    font-size: 18px;
-    letter-spacing: -0.04em;
-    font-weight: 550;
-  }
-  .mark {
-    font-family: Georgia, serif;
-    color: #d0de9b;
-    font-size: 35px;
-    line-height: 1;
-    letter-spacing: -0.15em;
-    padding-right: 5px;
-  }
-  .mark span {
-    font-style: italic;
-    font-size: 25px;
-  }
-  .edition {
-    font-size: 9px;
-    letter-spacing: 0.17em;
-    color: #7e9586;
-    border-left: 1px solid #7e958644;
-    padding-left: 14px;
-    margin-left: 5px;
-  }
-  .top-actions {
-    gap: 16px;
-  }
-  .switch {
-    display: flex;
-    align-items: center;
-    gap: 35px;
-    background: #1c3026;
-    border: 1px solid #9cad8d25;
-    border-radius: 7px;
-    padding: 8px 10px;
-    font-size: 11px;
-    color: #a9b7a7;
-  }
-  kbd {
-    font: 10px inherit;
-    color: #8b9c8c;
-  }
-  .avatar {
-    height: 28px;
-    width: 28px;
+  .solo {
+    position: relative;
+    z-index: 1;
+    min-height: 100dvh;
     display: grid;
     place-items: center;
-    background: #bccc9922;
-    border: 1px solid #bccc9944;
-    border-radius: 50%;
-    color: #c4d3a4;
-    font-family: Georgia, serif;
+    padding: calc(24px + env(safe-area-inset-top, 0px)) var(--gutter)
+      calc(24px + env(safe-area-inset-bottom, 0px));
   }
-  .demo {
-    font-size: 9px;
-    letter-spacing: 0.12em;
-    color: #b3c58e;
-  }
-  .alert {
-    display: flex;
-    gap: 20px;
-    justify-content: space-between;
-    padding: 10px 25px;
-    background: #543e2b;
-    color: #fae3bb;
-    border-bottom: 1px solid #98733f;
-    font-size: 12px;
-  }
-  .alert button {
-    border: 0;
-    background: none;
-  }
-  .workspace {
+  .solo-card {
+    width: min(440px, 100%);
     display: grid;
-    grid-template-columns: 245px minmax(300px, 1fr) 245px;
-    min-height: 0;
-    flex: 1;
+    gap: 18px;
+    justify-items: center;
   }
-  .sidebar {
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
-    border-right: 1px solid #c0d2b816;
-    background: #14251f;
-  }
-  .vault-name {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 23px 20px 18px;
-    color: #c9d4bb;
-    font-size: 12px;
-  }
-  .vault-name button {
-    background: none;
-    border: 0;
-    color: #8fa08e;
-  }
-  .filter {
-    margin: 0 16px;
-    display: flex;
-    gap: 10px;
-    border: 1px solid #c0d2b81a;
-    border-radius: 7px;
-    padding: 8px 10px;
-    color: #84988a;
-  }
-  .filter input {
-    min-width: 0;
+  .solo-body {
     width: 100%;
-    background: none;
-    border: none;
-    outline: none;
-    font-size: 11px;
-  }
-  .navtabs {
-    padding: 20px 16px 10px;
-  }
-  .navtabs button {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    border: 0;
-    border-radius: 6px;
-    background: none;
-    width: 100%;
-    text-align: left;
-    padding: 9px 10px;
-    color: #8fa28f;
-    font-size: 11px;
-  }
-  .navtabs button.active {
-    background: #c4d3a410;
-    color: #d0ddb4;
-  }
-  .navtabs span {
-    font-size: 10px;
-    color: #7d927d;
-  }
-  .tree {
-    flex: 1;
-    overflow: auto;
-    min-height: 0;
-  }
-  .sidebar-footer {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 17px 20px;
-    border-top: 1px solid #c0d2b816;
-  }
-  .sidebar-footer strong {
-    font-size: 10px;
-    font-weight: 500;
-    display: block;
-    text-transform: capitalize;
-    color: #b4c3a6;
-  }
-  .sidebar-footer small {
-    font-size: 9px;
-    display: block;
-    color: #7f9687;
-    margin-top: 4px;
-  }
-  .sidebar-footer button {
-    background: none;
-    border: 0;
-    color: #9fb295;
-    font-size: 22px;
-    margin-left: auto;
-  }
-  .dot {
-    width: 6px;
-    height: 6px;
-    background: #b4ce84;
-    border-radius: 50%;
-  }
-  .dot.busy {
-    animation: pulse 1s infinite;
-  }
-  @keyframes pulse {
-    50% {
-      opacity: 0.3;
-    }
-  }
-  .document {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-    min-height: 0;
-    background: #192c24;
-  }
-  .document-toolbar {
-    height: 55px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    padding: 0 24px;
-    border-bottom: 1px solid #c0d2b813;
-    flex-shrink: 0;
-  }
-  .breadcrumb {
-    font:
-      10px ui-monospace,
-      monospace;
-    color: #9caf9a;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .unsaved {
-    color: #cfda9f;
-  }
-  .document-toolbar > div {
-    display: flex;
-    gap: 5px;
-    flex-shrink: 0;
-  }
-  .document-toolbar button {
-    font-size: 10px;
-    background: none;
-    border: 1px solid transparent;
-    padding: 6px 8px;
-    border-radius: 5px;
-    color: #a6b69b;
-  }
-  .document-toolbar button.chosen {
-    background: #ffffff0a;
-  }
-  .document-toolbar button.save {
-    border-color: #c4d3a42a;
-    color: #cbd7ac;
-  }
-  .document-heading {
-    padding: 37px 40px 23px;
-  }
-  .eyebrow {
-    font-size: 9px;
-    letter-spacing: 0.17em;
-    color: #aebd95;
-  }
-  h1 {
-    font-family: Georgia, 'Times New Roman', serif;
-    font-size: 36px;
-    letter-spacing: -0.035em;
-    font-weight: 400;
-    line-height: 1.2;
-    margin: 12px 0 13px;
-    overflow-wrap: anywhere;
-  }
-  .note-meta {
-    font-size: 10px;
-    color: #829b88;
-  }
-  .editor-area {
-    flex: 1;
-    min-height: 0;
-    overflow: hidden;
-  }
-  .document-footer {
-    display: flex;
-    justify-content: space-between;
-    gap: 15px;
-    padding: 10px 24px;
-    border-top: 1px solid #c0d2b813;
-    color: #7f9785;
-    font-size: 9px;
-  }
-  .context {
-    padding: 25px 22px;
-    background: #14251f;
-    border-left: 1px solid #c0d2b816;
-    overflow: auto;
-  }
-  .context-title {
-    display: flex;
-    justify-content: space-between;
-    font-size: 9px;
-    letter-spacing: 0.13em;
-    color: #8fa58d;
-    margin-bottom: 32px;
-  }
-  .context h2 {
-    font-size: 12px;
-    color: #c2cfb4;
-    font-weight: 500;
-    margin: 0 0 8px;
-  }
-  .context-hint {
-    font-size: 10px;
-    color: #78917c;
-    margin: 0 0 20px;
-  }
-  .muted {
-    font-size: 11px;
-    line-height: 1.9;
-    color: #8da28c;
-  }
-  .muted code {
-    color: #b0bf9a;
-    font-size: 10px;
-  }
-  .backlink {
-    display: flex;
-    gap: 10px;
-    text-align: left;
-    padding: 13px 0;
-    background: none;
-    border: 0;
-    border-bottom: 1px solid #c0d2b813;
-    width: 100%;
-    color: #b1c297;
-  }
-  .backlink span {
-    color: #829a7a;
-  }
-  .backlink strong {
-    font-size: 11px;
-    font-weight: 500;
-    display: block;
-  }
-  .backlink small {
-    display: block;
-    font: 9px monospace;
-    color: #718a76;
-    margin-top: 6px;
-    overflow-wrap: anywhere;
-  }
-  .context-rule {
-    border-top: 1px solid #c0d2b816;
-    margin: 28px 0;
-  }
-  dl {
     display: grid;
-    grid-template-columns: 1fr auto;
-    font-size: 10px;
-    color: #809a81;
-    gap: 13px;
-    margin-top: 25px;
+    gap: 14px;
+    padding: 22px;
+    box-shadow: var(--shadow-md);
   }
-  dd {
+  .solo-body p {
     margin: 0;
-    color: #b3c69f;
   }
-  .demo-card {
-    border: 1px solid #a7bc7c27;
-    background: #a7bc7c07;
-    border-radius: 8px;
-    padding: 14px;
-    margin-top: 35px;
+  .solo-card .messages {
+    width: 100%;
   }
-  .demo-card strong {
-    font-family: Georgia, serif;
-    font-size: 15px;
-    font-weight: 400;
-    color: #c6d4ab;
-  }
-  .demo-card p {
-    font-size: 10px;
-    line-height: 1.9;
-    color: #8fa37f;
-    margin-bottom: 0;
-  }
-  .empty {
-    margin: auto;
-    padding: 40px;
-    text-align: center;
-    color: #99ae92;
-  }
-  .empty > span {
-    font-size: 45px;
-    color: #c1cf9f;
-  }
-  .empty h2 {
-    font-family: Georgia, serif;
-    font-size: 27px;
-    font-weight: 400;
-  }
-  .empty p {
-    font-size: 12px;
-    line-height: 1.8;
-  }
-  .empty small {
-    font-size: 10px;
-    color: #718c78;
-  }
-  .notice {
-    padding: 10px 24px;
-    background: #b7a86913;
-    color: #c8c093;
-    font-size: 11px;
-  }
-  .loading {
-    padding: 8px 24px;
-    font-size: 10px;
-    color: #b8c79b;
-  }
-  .welcome {
-    margin: auto;
-    max-width: 610px;
-    padding: 40px;
-  }
-  .welcome h1 {
-    font-size: 48px;
-  }
-  .welcome p {
-    color: #97ad97;
-    line-height: 1.8;
-  }
-  .welcome form {
-    margin: 32px 0;
+  .starting {
     display: flex;
-    flex-direction: column;
-    gap: 12px;
+    align-items: center;
+    gap: 10px;
+    font-weight: 650;
   }
-  .welcome label {
-    font-size: 11px;
-    color: #bbccac;
+  .user-code {
+    font: 800 2rem/1.1 var(--font-mono);
+    letter-spacing: 0.12em;
+    text-align: center;
+    color: var(--teal);
   }
-  .welcome input,
-  .settings textarea {
-    background: #1d3328;
-    border: 1px solid #b8cd9a44;
-    border-radius: 7px;
-    padding: 12px 14px;
-  }
-  .primary {
-    border: 1px solid #c4d3a4;
-    background: #c4d3a4;
-    color: #1a2c21;
-    border-radius: 6px;
-    padding: 10px 16px;
+  .linkish {
+    border: 0;
+    background: none;
+    padding: 4px;
+    color: var(--teal);
+    text-decoration: underline;
     font-weight: 600;
   }
-  .welcome code {
-    display: block;
-    overflow-wrap: anywhere;
-    font-size: 10px;
-    color: #b8cba0;
-    line-height: 1.8;
+  .hint {
+    justify-self: center;
+    font-size: 0.8rem;
   }
-  .welcome small {
-    display: block;
-    color: #78927f;
-    margin-top: 10px;
-    font-size: 10px;
-  }
-  .welcome .user-code {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 34px;
-    letter-spacing: 0.12em;
-    color: #e5e8de;
-    margin: 18px 0;
-  }
-  .welcome .starting {
-    color: #c4d3a4;
-  }
-  .quiet {
-    margin-top: 18px;
-    background: none;
-    border: 0;
-    padding: 0;
-    color: #97ad97;
-    text-decoration: underline;
-    font-size: 12px;
-  }
-  .overlay {
-    position: fixed;
-    inset: 0;
-    background: #07150fc7;
-    backdrop-filter: blur(4px);
+  .nav-group > .label {
     display: flex;
-    align-items: flex-start;
-    justify-content: center;
-    padding: 15vh 20px;
-    z-index: 20;
+    justify-content: space-between;
   }
-  .palette,
-  .settings {
-    color: inherit;
-    margin: 0 auto;
-    top: 15vh;
-    width: min(580px, 100%);
-    background: #20362b;
-    border: 1px solid #8ea57755;
-    border-radius: 12px;
-    box-shadow: 0 30px 100px #0009;
-    overflow: hidden;
+  .nav-group > .label .count {
+    font-weight: 600;
+    letter-spacing: 0;
   }
-  .palette {
-    padding: 0;
+  .home-scene {
+    position: relative;
   }
-  dialog::backdrop {
-    background: #07150fa0;
-    backdrop-filter: blur(4px);
+  .home {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    min-height: 100dvh;
+    max-width: 36rem;
   }
-  .palette-head {
+  .hero {
+    display: grid;
+    gap: 20px;
+    justify-items: center;
+    margin-top: clamp(40px, 16vh, 170px);
+  }
+  .status-line {
     display: flex;
     align-items: center;
-    padding: 17px 20px;
-    gap: 13px;
-    border-bottom: 1px solid #8ea57722;
+    gap: 8px;
+    margin: 0;
   }
-  .palette-head input {
-    background: none;
-    border: 0;
-    outline: none;
-    flex: 1;
-    min-width: 0;
-  }
-  .palette-head > span {
-    font-size: 22px;
-    color: #acc393;
-  }
-  .palette-head button {
-    background: none;
-    border: 1px solid #8ea57733;
-    border-radius: 4px;
-    color: #9bb387;
-    font-size: 10px;
-    padding: 4px;
-  }
-  .palette-results {
-    max-height: 42vh;
-    overflow: auto;
-    padding: 10px;
-  }
-  .palette-results button {
-    width: 100%;
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    padding: 13px;
-    background: none;
-    border: 0;
-    border-radius: 6px;
-    text-align: left;
-    color: #bacba6;
-  }
-  .palette-results button:hover,
-  .palette-results button.highlighted {
-    background: #b5c78d14;
-  }
-  .palette-results button > div {
-    flex: 1;
-  }
-  .palette-results strong {
-    font-size: 12px;
-    display: block;
-    font-weight: 500;
-  }
-  .palette-results small {
-    font-size: 10px;
-    color: #819d7c;
-    display: block;
-    margin-top: 4px;
-  }
-  .palette-results > p {
-    padding: 12px;
-    color: #92ab83;
-  }
-  .palette footer {
-    padding: 13px 20px;
-    border-top: 1px solid #8ea57722;
-    color: #8da57e;
-    font-size: 10px;
-  }
-  .settings {
-    padding: 28px;
-  }
-  .settings h2 {
-    font-family: Georgia, serif;
-    font-size: 27px;
-    font-weight: 400;
-    margin: 0 0 15px;
-  }
-  .settings p {
-    font-size: 12px;
-    color: #a2b594;
-    line-height: 1.8;
-  }
-  .settings label {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    color: #bdcfa8;
-    font-size: 12px;
-    margin: 18px 0 10px;
-  }
-  .settings textarea {
-    width: 100%;
-    resize: vertical;
-    line-height: 1.8;
-    font: 12px monospace;
-  }
-  .settings-actions {
-    display: flex;
-    justify-content: flex-end;
+  .quick {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 12px;
-    margin-top: 20px;
+    margin-top: auto;
+    padding-top: 40px;
   }
-  .settings-actions > button:not(.primary) {
-    border: 0;
-    background: none;
-    color: #a3b595;
+  .quick .pill:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+    justify-self: center;
+    padding: 0 28px;
   }
-  @media (max-width: 1120px) {
-    .workspace {
-      grid-template-columns: 220px minmax(300px, 1fr);
-    }
-    .context {
-      display: none;
-    }
-    .edition {
-      display: none;
-    }
+  .note-head {
+    display: grid;
+    gap: 12px;
+    margin: 6px 4px 22px;
   }
-  .back {
+  .note-head h1 {
+    margin: 0;
+    font-size: clamp(1.9rem, 6.5vw, 2.7rem);
+    font-weight: 800;
+    letter-spacing: -0.035em;
+    line-height: 1.06;
+    overflow-wrap: anywhere;
+  }
+  .note-head .tabs {
+    justify-self: start;
+  }
+  .tags:empty {
     display: none;
   }
-  @media (max-width: 700px) {
-    .workspace {
-      grid-template-columns: minmax(0, 1fr);
-    }
-    .workspace.browsing .document,
-    .workspace:not(.browsing) .sidebar {
-      display: none;
-    }
-    .switch kbd,
-    .document :global(.cm-editor .cm-gutters) {
-      display: none;
-    }
-    .back {
-      display: inline-block;
-      background: none;
-      border: 0;
-      color: #c4d3a4;
-      padding: 6px 10px 6px 0;
-      font-size: 13px;
-    }
-    .top {
-      padding: 0 14px;
-    }
-    .top-actions {
-      gap: 8px;
-    }
-    .switch {
-      gap: 8px;
-    }
-    .demo {
-      display: none;
-    }
-    .avatar {
-      display: none;
-    }
-    .document-toolbar {
-      padding: 0 12px;
-      flex-wrap: wrap;
-      height: auto;
-      min-height: 60px;
-      padding-block: 7px;
-    }
-    .document-heading {
-      padding: 25px 22px 18px;
-    }
-    h1 {
-      font-size: 29px;
-    }
-    .sidebar-footer {
-      padding: 14px 10px;
-    }
-    .document-footer {
-      padding: 9px 12px;
-      font-size: 8px;
-      flex-wrap: wrap;
-    }
-    .vault-name {
-      padding: 20px 10px;
-    }
-    .filter {
-      margin: 0 8px;
-    }
-    .navtabs {
-      padding: 16px 7px;
-    }
-    .brand strong {
-      font-size: 16px;
-    }
-    .welcome h1 {
-      font-size: 38px;
-    }
+  .backlinks-empty,
+  .unsaved-elsewhere {
+    margin: 0 6px;
+  }
+  .unsaved-elsewhere {
+    margin-top: 18px;
+  }
+  .switcher {
+    align-content: start;
+  }
+  .hero .results,
+  .hero .empty {
+    justify-self: stretch;
+  }
+  .results {
+    max-height: 60dvh;
+    overflow-y: auto;
+  }
+  .props {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 6px 14px;
+    margin: 0;
+    font-size: 0.92rem;
+  }
+  .props dt {
+    color: var(--ink-soft);
+  }
+  .props dd {
+    margin: 0;
+    overflow-wrap: anywhere;
   }
 </style>
