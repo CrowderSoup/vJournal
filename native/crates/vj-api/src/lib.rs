@@ -1,0 +1,258 @@
+//! Typed, rustls-only HTTP boundary. All JSON/header assumptions are in API-CONTRACT.md.
+use eventsource_stream::Eventsource;
+use futures_util::StreamExt;
+use reqwest::{Client as HttpClient, Method, RequestBuilder, Response, StatusCode};
+use serde::{de::DeserializeOwned, Serialize};
+use std::time::Duration;
+use thiserror::Error;
+use url::Url;
+use vj_model::{ChangeBatch, Device, DeviceCode, Document, Snapshot, Token, WriteRequest};
+#[derive(Debug, Error)]
+pub enum ApiError {
+    #[error("HTTP transport failed")]
+    Transport(#[source] reqwest::Error),
+    #[error("authentication expired or device revoked")]
+    Unauthorized,
+    #[error("change cursor expired; snapshot required")]
+    Gone,
+    #[error("file revision conflict")]
+    Conflict(Box<Document>),
+    #[error("HTTP status {0}")]
+    Status(StatusCode),
+    #[error("invalid server URL or protocol response: {0}")]
+    Protocol(String),
+    #[error("authorization pending")]
+    AuthorizationPending,
+    #[error("slow down device polling")]
+    SlowDown,
+}
+impl From<reqwest::Error> for ApiError {
+    fn from(e: reqwest::Error) -> Self {
+        Self::Transport(e)
+    }
+}
+#[derive(Clone)]
+pub struct Client {
+    base: Url,
+    http: HttpClient,
+    stream_http: HttpClient,
+    token: Option<String>,
+}
+impl Client {
+    pub fn new(server: &str, token: Option<String>) -> Result<Self, ApiError> {
+        let mut base = Url::parse(server).map_err(|_| ApiError::Protocol("invalid URL".into()))?;
+        let local = matches!(base.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+        if base.scheme() != "https" && !(base.scheme() == "http" && local) {
+            return Err(ApiError::Protocol(
+                "HTTPS required except loopback mock server".into(),
+            ));
+        }
+        if !base.username().is_empty()
+            || base.password().is_some()
+            || base.query().is_some()
+            || base.fragment().is_some()
+        {
+            return Err(ApiError::Protocol(
+                "URL must not contain credentials, query, or fragment".into(),
+            ));
+        }
+        if !base.path().ends_with('/') {
+            base.set_path(&format!("{}/", base.path()));
+        }
+        let build = || {
+            HttpClient::builder()
+                .connect_timeout(Duration::from_secs(10))
+                .redirect(reqwest::redirect::Policy::none())
+                .user_agent(concat!("vj/", env!("CARGO_PKG_VERSION")))
+        };
+        let http = build().timeout(Duration::from_secs(30)).build()?;
+        let stream_http = build().build()?;
+        Ok(Self {
+            base,
+            http,
+            stream_http,
+            token,
+        })
+    }
+    pub fn server(&self) -> String {
+        self.base.as_str().to_owned()
+    }
+    fn request(&self, method: Method, path: &str) -> Result<RequestBuilder, ApiError> {
+        let url = self
+            .base
+            .join(path)
+            .map_err(|_| ApiError::Protocol("invalid endpoint".into()))?;
+        let r = self.http.request(method, url);
+        Ok(self.authorize(r))
+    }
+    fn authorize(&self, r: RequestBuilder) -> RequestBuilder {
+        if let Some(t) = &self.token {
+            r.bearer_auth(t)
+        } else {
+            r
+        }
+    }
+    async fn decode<T: DeserializeOwned>(response: Response) -> Result<T, ApiError> {
+        match response.status() {
+            StatusCode::UNAUTHORIZED => Err(ApiError::Unauthorized),
+            StatusCode::GONE => Err(ApiError::Gone),
+            StatusCode::CONFLICT => Err(ApiError::Conflict(Box::new(response.json().await?))),
+            s if s.is_success() => Ok(response.json().await?),
+            s => Err(ApiError::Status(s)),
+        }
+    }
+    pub async fn changes(&self, cursor: u64, limit: u32) -> Result<ChangeBatch, ApiError> {
+        Self::decode(
+            self.request(Method::GET, "api/sync/changes")?
+                .query(&[("cursor", cursor), ("limit", limit as u64)])
+                .send()
+                .await?,
+        )
+        .await
+    }
+    pub async fn snapshot(&self) -> Result<Snapshot, ApiError> {
+        Self::decode(
+            self.request(Method::GET, "api/sync/snapshot")?
+                .send()
+                .await?,
+        )
+        .await
+    }
+    pub async fn file(&self, id: &str) -> Result<Document, ApiError> {
+        Self::decode(
+            self.request(Method::GET, &format!("api/files/{id}"))?
+                .send()
+                .await?,
+        )
+        .await
+    }
+    pub async fn revision(&self, id: &str, revision: u64) -> Result<Document, ApiError> {
+        Self::decode(
+            self.request(Method::GET, &format!("api/files/{id}/revisions/{revision}"))?
+                .send()
+                .await?,
+        )
+        .await
+    }
+    pub async fn put(
+        &self,
+        id: &str,
+        base: u64,
+        body: &WriteRequest,
+    ) -> Result<Document, ApiError> {
+        Self::decode(
+            self.request(Method::PUT, &format!("api/files/{id}"))?
+                .header("If-Match", format!("\"{base}\""))
+                .json(body)
+                .send()
+                .await?,
+        )
+        .await
+    }
+    pub async fn delete(&self, id: &str, base: u64) -> Result<Document, ApiError> {
+        Self::decode(
+            self.request(Method::DELETE, &format!("api/files/{id}"))?
+                .header("If-Match", format!("\"{base}\""))
+                .send()
+                .await?,
+        )
+        .await
+    }
+    pub async fn register_device(&self, name: &str) -> Result<Device, ApiError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            name: &'a str,
+        }
+        Self::decode(
+            self.request(Method::POST, "api/devices")?
+                .json(&Body { name })
+                .send()
+                .await?,
+        )
+        .await
+    }
+    pub async fn revoke_device(&self, id: &str) -> Result<(), ApiError> {
+        let r = self
+            .request(Method::DELETE, &format!("api/devices/{id}"))?
+            .send()
+            .await?;
+        if r.status().is_success() {
+            Ok(())
+        } else {
+            Err(ApiError::Status(r.status()))
+        }
+    }
+    pub async fn device_code(&self) -> Result<DeviceCode, ApiError> {
+        Self::decode(
+            self.http
+                .post(self.base.join("oauth/device/code").unwrap())
+                .form(&[("client_id", "vj-cli")])
+                .send()
+                .await?,
+        )
+        .await
+    }
+    pub async fn poll_token(&self, code: &str) -> Result<Token, ApiError> {
+        let response = self
+            .http
+            .post(self.base.join("oauth/token").unwrap())
+            .form(&[
+                ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+                ("device_code", code),
+                ("client_id", "vj-cli"),
+            ])
+            .send()
+            .await?;
+        if response.status() == StatusCode::BAD_REQUEST {
+            let body: serde_json::Value = response.json().await?;
+            return Err(match body.get("error").and_then(|e| e.as_str()) {
+                Some("authorization_pending") => ApiError::AuthorizationPending,
+                Some("slow_down") => ApiError::SlowDown,
+                _ => ApiError::Unauthorized,
+            });
+        }
+        Self::decode(response).await
+    }
+    /// One valid nudge, then disconnect. The daemon reconnects after a pull; polling is the safety net.
+    pub async fn next_nudge(&self, cursor: u64) -> Result<u64, ApiError> {
+        let r = self
+            .authorize(
+                self.stream_http
+                    .get(self.base.join("api/sync/stream").unwrap()),
+            )
+            .header("Last-Event-ID", cursor)
+            .send()
+            .await?;
+        if !r.status().is_success() {
+            return Err(if r.status() == StatusCode::UNAUTHORIZED {
+                ApiError::Unauthorized
+            } else {
+                ApiError::Status(r.status())
+            });
+        }
+        let mut events = r.bytes_stream().eventsource();
+        while let Some(event) = events.next().await {
+            let event = event.map_err(|_| ApiError::Protocol("invalid SSE event".into()))?;
+            if event.event == "change" {
+                if let Ok(seq) = event.data.parse() {
+                    return Ok(seq);
+                }
+            }
+        }
+        Err(ApiError::Protocol("SSE stream closed".into()))
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn no_plaintext_remote() {
+        assert!(Client::new("http://example.com", None).is_err());
+        assert!(Client::new("http://127.0.0.1:1234", None).is_ok());
+    }
+    #[test]
+    fn no_url_credentials() {
+        assert!(Client::new("https://user:secret@example.com", None).is_err());
+        assert!(Client::new("https://example.com?token=x", None).is_err());
+    }
+}
