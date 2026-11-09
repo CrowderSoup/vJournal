@@ -1,0 +1,439 @@
+//! In-memory, loopback-only development server. Not a Django implementation or production service.
+use axum::{
+    extract::{DefaultBodyLimit, Path, Query, State},
+    http::{HeaderMap, StatusCode},
+    response::{
+        sse::{Event, KeepAlive, Sse},
+        IntoResponse, Response,
+    },
+    routing::{delete, get, post},
+    Json, Router,
+};
+use serde::Deserialize;
+use std::{
+    collections::BTreeMap,
+    convert::Infallible,
+    sync::{Arc, Mutex},
+    time::{SystemTime, UNIX_EPOCH},
+};
+use tokio::sync::broadcast;
+use uuid::Uuid;
+use vj_model::*;
+#[derive(Default)]
+struct Store {
+    files: BTreeMap<Uuid, Document>,
+    revisions: BTreeMap<(Uuid, u64), Document>,
+    changes: Vec<Change>,
+    seq: u64,
+    retained_after: u64,
+    unauthorized: bool,
+    devices: Vec<Device>,
+    codes: BTreeMap<String, String>,
+}
+#[derive(Clone)]
+pub struct MockServer {
+    store: Arc<Mutex<Store>>,
+    events: broadcast::Sender<u64>,
+}
+impl Default for MockServer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl MockServer {
+    pub fn new() -> Self {
+        let (events, _) = broadcast::channel(64);
+        Self {
+            store: Arc::new(Mutex::new(Store::default())),
+            events,
+        }
+    }
+    pub fn router(&self) -> Router {
+        Router::new()
+            .route("/api/sync/changes", get(changes))
+            .route("/api/sync/snapshot", get(snapshot))
+            .route("/api/sync/stream", get(stream))
+            .route(
+                "/api/files/:id",
+                get(file).put(put_file).delete(delete_file),
+            )
+            .route("/api/files/:id/revisions/:rev", get(revision))
+            .route("/api/devices", post(register_device))
+            .route("/api/devices/:id", delete(revoke_device))
+            .route("/oauth/device/code", post(device_code))
+            .route("/oauth/token", post(poll_token))
+            .layer(DefaultBodyLimit::max(36 * 1024 * 1024))
+            .with_state(self.clone())
+    }
+    pub fn seed(&self, path: &str, kind: Kind, content: &[u8]) -> Document {
+        let mut s = self.store.lock().unwrap();
+        let meta = FileMeta {
+            id: Uuid::new_v4(),
+            path: path.into(),
+            kind,
+            revision: 1,
+            content_hash: hash(content),
+            modified_at: now(),
+            role: Role::Write,
+            deleted: false,
+        };
+        let doc = Document {
+            meta,
+            content: content.to_vec(),
+        };
+        self.commit(&mut s, doc.clone(), Operation::Create);
+        doc
+    }
+    pub fn edit(&self, id: Uuid, content: &[u8]) -> Document {
+        let mut s = self.store.lock().unwrap();
+        let mut doc = s.files[&id].clone();
+        doc.content = content.to_vec();
+        doc.meta.revision += 1;
+        doc.meta.content_hash = hash(content);
+        doc.meta.modified_at = now();
+        self.commit(&mut s, doc.clone(), Operation::Update);
+        doc
+    }
+    pub fn move_file(&self, id: Uuid, path: &str) {
+        let mut s = self.store.lock().unwrap();
+        let mut d = s.files[&id].clone();
+        d.meta.path = path.into();
+        d.meta.revision += 1;
+        self.commit(&mut s, d, Operation::Move);
+    }
+    pub fn remove(&self, id: Uuid) {
+        let mut s = self.store.lock().unwrap();
+        let mut d = s.files[&id].clone();
+        d.meta.deleted = true;
+        d.meta.revision += 1;
+        self.commit(&mut s, d, Operation::Delete);
+    }
+    pub fn set_role(&self, id: Uuid, role: Role) {
+        let mut s = self.store.lock().unwrap();
+        let mut d = s.files[&id].clone();
+        d.meta.role = role;
+        d.meta.revision += 1;
+        self.commit(&mut s, d, Operation::ShareChange);
+    }
+    pub fn expire_before(&self, cursor: u64) {
+        self.store.lock().unwrap().retained_after = cursor;
+    }
+    pub fn unauthorized(&self, yes: bool) {
+        self.store.lock().unwrap().unauthorized = yes;
+    }
+    pub fn document(&self, id: Uuid) -> Document {
+        self.store.lock().unwrap().files[&id].clone()
+    }
+    pub fn documents(&self) -> Vec<Document> {
+        self.store.lock().unwrap().files.values().cloned().collect()
+    }
+    fn commit(&self, s: &mut Store, doc: Document, op: Operation) {
+        // Single writer lock: seq allocation, mutation and publication are indivisible.
+        s.seq += 1;
+        s.revisions
+            .insert((doc.meta.id, doc.meta.revision), doc.clone());
+        s.files.insert(doc.meta.id, doc.clone());
+        s.changes.push(Change {
+            seq: s.seq,
+            op,
+            file: doc.meta,
+        });
+        let _ = self.events.send(s.seq);
+    }
+}
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+}
+fn error(status: StatusCode) -> Response {
+    (
+        status,
+        Json(serde_json::json!({"error":status.canonical_reason()})),
+    )
+        .into_response()
+}
+fn permitted(s: &Store) -> bool {
+    !s.unauthorized
+}
+#[derive(Deserialize)]
+struct ChangesQuery {
+    #[serde(default)]
+    cursor: u64,
+    #[serde(default = "default_limit")]
+    limit: usize,
+}
+fn default_limit() -> usize {
+    100
+}
+async fn changes(State(server): State<MockServer>, Query(q): Query<ChangesQuery>) -> Response {
+    let s = server.store.lock().unwrap();
+    if !permitted(&s) {
+        return error(StatusCode::UNAUTHORIZED);
+    }
+    if q.cursor < s.retained_after {
+        return error(StatusCode::GONE);
+    }
+    if q.cursor > s.seq || q.limit == 0 {
+        return error(StatusCode::BAD_REQUEST);
+    }
+    let changes: Vec<_> = s
+        .changes
+        .iter()
+        .filter(|c| c.seq > q.cursor)
+        .take(q.limit.min(1000))
+        .cloned()
+        .collect();
+    let last = changes.last().map(|c| c.seq).unwrap_or(q.cursor);
+    let has_more = last < s.seq;
+    Json(ChangeBatch {
+        changes,
+        cursor: if has_more { last } else { s.seq },
+        has_more,
+    })
+    .into_response()
+}
+async fn snapshot(State(server): State<MockServer>) -> Response {
+    let s = server.store.lock().unwrap();
+    if !permitted(&s) {
+        return error(StatusCode::UNAUTHORIZED);
+    }
+    Json(Snapshot {
+        files: s.files.values().map(|d| d.meta.clone()).collect(),
+        cursor: s.seq,
+    })
+    .into_response()
+}
+async fn file(State(server): State<MockServer>, Path(id): Path<Uuid>) -> Response {
+    let s = server.store.lock().unwrap();
+    if !permitted(&s) {
+        return error(StatusCode::UNAUTHORIZED);
+    }
+    match s.files.get(&id) {
+        Some(d) if d.meta.role != Role::Revoked => Json(d).into_response(),
+        Some(_) => error(StatusCode::FORBIDDEN),
+        None => error(StatusCode::NOT_FOUND),
+    }
+}
+async fn revision(
+    State(server): State<MockServer>,
+    Path((id, rev)): Path<(Uuid, u64)>,
+) -> Response {
+    let s = server.store.lock().unwrap();
+    if !permitted(&s) {
+        return error(StatusCode::UNAUTHORIZED);
+    }
+    if s.files
+        .get(&id)
+        .is_some_and(|d| d.meta.role == Role::Revoked)
+    {
+        return error(StatusCode::FORBIDDEN);
+    }
+    match s.revisions.get(&(id, rev)) {
+        Some(d) => Json(d).into_response(),
+        None => error(StatusCode::NOT_FOUND),
+    }
+}
+fn if_match(headers: &HeaderMap) -> Option<u64> {
+    headers
+        .get("If-Match")?
+        .to_str()
+        .ok()?
+        .strip_prefix('"')?
+        .strip_suffix('"')?
+        .parse()
+        .ok()
+}
+async fn put_file(
+    State(server): State<MockServer>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(mut body): Json<WriteRequest>,
+) -> Response {
+    let Some(base) = if_match(&headers) else {
+        return error(StatusCode::PRECONDITION_REQUIRED);
+    };
+    let Ok(path) = path::normalize(&body.path) else {
+        return error(StatusCode::UNPROCESSABLE_ENTITY);
+    };
+    if body.content.len() > MAX_ATTACHMENT_BYTES {
+        return error(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    if body.kind == Kind::List {
+        let Ok(raw) = std::str::from_utf8(&body.content) else {
+            return error(StatusCode::UNPROCESSABLE_ENTITY);
+        };
+        let Ok(mut list) = list::List::parse_with_missing_ids(raw, true) else {
+            return error(StatusCode::UNPROCESSABLE_ENTITY);
+        };
+        if list.items.iter().any(|i| i.id.is_empty()) {
+            for item in &mut list.items {
+                if item.id.is_empty() {
+                    item.id = Uuid::new_v4().simple().to_string()[..6].into();
+                }
+            }
+            let Ok(rendered) = list::render(&list.frontmatter, &list.sections, &list.items) else {
+                return error(StatusCode::UNPROCESSABLE_ENTITY);
+            };
+            body.content = rendered.into_bytes();
+        }
+    }
+    let mut s = server.store.lock().unwrap();
+    if !permitted(&s) {
+        return error(StatusCode::UNAUTHORIZED);
+    }
+    let old = s.files.get(&id).cloned();
+    if old.as_ref().is_some_and(|d| d.meta.role != Role::Write) {
+        return error(StatusCode::FORBIDDEN);
+    }
+    if let Some(old) = &old {
+        if old.meta.revision != base {
+            return (StatusCode::CONFLICT, Json(old)).into_response();
+        }
+        if old.meta.deleted && !body.restore {
+            return error(StatusCode::GONE);
+        }
+    } else if base != 0 {
+        return error(StatusCode::NOT_FOUND);
+    }
+    let key = path::collision_key(&path).unwrap();
+    if s.files.values().any(|d| {
+        d.meta.id != id
+            && !d.meta.deleted
+            && path::collision_key(&d.meta.path).ok().as_ref() == Some(&key)
+    }) {
+        return error(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let op = match &old {
+        None => Operation::Create,
+        Some(d) if d.meta.path != path => Operation::Move,
+        _ => Operation::Update,
+    };
+    let meta = FileMeta {
+        id,
+        path,
+        kind: body.kind,
+        revision: base + 1,
+        content_hash: hash(&body.content),
+        modified_at: now(),
+        role: Role::Write,
+        deleted: false,
+    };
+    let doc = Document {
+        meta,
+        content: body.content,
+    };
+    server.commit(&mut s, doc.clone(), op);
+    Json(doc).into_response()
+}
+async fn delete_file(
+    State(server): State<MockServer>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(base) = if_match(&headers) else {
+        return error(StatusCode::PRECONDITION_REQUIRED);
+    };
+    let mut s = server.store.lock().unwrap();
+    if !permitted(&s) {
+        return error(StatusCode::UNAUTHORIZED);
+    }
+    let Some(mut doc) = s.files.get(&id).cloned() else {
+        return error(StatusCode::NOT_FOUND);
+    };
+    if doc.meta.role != Role::Write {
+        return error(StatusCode::FORBIDDEN);
+    }
+    if base != doc.meta.revision {
+        return (StatusCode::CONFLICT, Json(doc)).into_response();
+    }
+    doc.meta.deleted = true;
+    doc.meta.revision += 1;
+    doc.meta.modified_at = now();
+    server.commit(&mut s, doc.clone(), Operation::Delete);
+    Json(doc).into_response()
+}
+#[derive(Deserialize)]
+struct Register {
+    name: String,
+}
+async fn register_device(State(server): State<MockServer>, Json(body): Json<Register>) -> Response {
+    let mut s = server.store.lock().unwrap();
+    if !permitted(&s) {
+        return error(StatusCode::UNAUTHORIZED);
+    }
+    let device = Device {
+        id: Uuid::new_v4(),
+        name: body.name,
+    };
+    s.devices.push(device.clone());
+    Json(device).into_response()
+}
+async fn revoke_device(State(server): State<MockServer>, Path(id): Path<Uuid>) -> StatusCode {
+    server.store.lock().unwrap().devices.retain(|d| d.id != id);
+    StatusCode::NO_CONTENT
+}
+async fn device_code(State(server): State<MockServer>) -> Json<DeviceCode> {
+    let code = Uuid::new_v4().to_string();
+    server
+        .store
+        .lock()
+        .unwrap()
+        .codes
+        .insert(code.clone(), Uuid::new_v4().to_string());
+    Json(DeviceCode {
+        device_code: code,
+        user_code: "MOCK-ONLY".into(),
+        verification_uri: "http://127.0.0.1:8788/mock-no-approval-required".into(),
+        interval: 1,
+        expires_in: 60,
+    })
+}
+async fn poll_token(
+    State(server): State<MockServer>,
+    axum::Form(body): axum::Form<BTreeMap<String, String>>,
+) -> Response {
+    let s = server.store.lock().unwrap();
+    match body.get("device_code").and_then(|c| s.codes.get(c)) {
+        Some(t) => Json(Token {
+            access_token: t.clone(),
+            refresh_token: None,
+            expires_in: 3600,
+        })
+        .into_response(),
+        None => error(StatusCode::BAD_REQUEST),
+    }
+}
+async fn stream(State(server): State<MockServer>, headers: HeaderMap) -> Response {
+    let mut receiver = server.events.subscribe();
+    let (current, allowed) = {
+        let s = server.store.lock().unwrap();
+        (s.seq, permitted(&s))
+    };
+    if !allowed {
+        return error(StatusCode::UNAUTHORIZED);
+    }
+    let cursor = headers
+        .get("Last-Event-ID")
+        .and_then(|h| h.to_str().ok())
+        .and_then(|h| h.parse::<u64>().ok())
+        .unwrap_or(0);
+    let events = async_stream::stream! {
+        if current>cursor {yield Ok::<_,Infallible>(Event::default().event("change").id(current.to_string()).data(current.to_string()));}
+        loop {match receiver.recv().await {Ok(seq)=>yield Ok(Event::default().event("change").id(seq.to_string()).data(seq.to_string())),Err(broadcast::error::RecvError::Lagged(_))=>yield Ok(Event::default().event("change").data("0")),Err(_)=>break}}
+    };
+    Sse::new(events)
+        .keep_alive(KeepAlive::default())
+        .into_response()
+}
+/// Integration-test helper: ephemeral loopback listener; caller aborts the task on drop.
+pub async fn spawn(server: MockServer) -> anyhow::Result<(String, tokio::task::JoinHandle<()>)> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}", listener.local_addr()?);
+    let router = server.router();
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    Ok((url, task))
+}
