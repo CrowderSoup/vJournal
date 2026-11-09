@@ -29,6 +29,10 @@ jobs:
       NDK_VERSION: 27.2.12479018
       BUILD_TOOLS: 35.0.0
       RUST_TOOLCHAIN: 1.99.1
+      # Matches ui's @tauri-apps/cli. The cargo-installed CLI, because the
+      # Android project records the command it was generated with and Gradle
+      # calls it back from src-tauri; `cargo tauri` resolves there.
+      TAURI_CLI: 2.12.4
     steps:
       - uses: actions/checkout@v4
       - name: Install the JDK
@@ -53,15 +57,23 @@ jobs:
           curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal \
             --default-toolchain "$RUST_TOOLCHAIN" --target aarch64-linux-android
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-      - run: npm --prefix ui ci
+      - name: Install the Tauri CLI
+        run: cargo install --locked "tauri-cli@$TAURI_CLI"
+      - name: Build the UI
+        run: |
+          npm --prefix ui ci
+          npm --prefix ui run build
       - name: Generate the Android project
-        run: node ui/scripts/tauri.mjs android init --ci
+        working-directory: src-tauri
+        run: cargo tauri android init --ci
       - name: Build
+        working-directory: src-tauri
         run: |
           # Above every web-wrapper build (its codes are vJournal run numbers).
           code=$((100000 + ${{ github.run_number }}))
-          node ui/scripts/tauri.mjs android build --apk --target aarch64 --ci \
-            --config "{\"bundle\":{\"android\":{\"versionCode\":$code}}}"
+          # The UI is already built above.
+          cargo tauri android build --apk --target aarch64 --ci \
+            --config "{\"build\":{\"beforeBuildCommand\":\"\"},\"bundle\":{\"android\":{\"versionCode\":$code}}}"
       - name: Sign
         env:
           ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
