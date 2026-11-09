@@ -12,7 +12,7 @@ Prerequisites: Git, Rust/Cargo **1.85.1 or newer**, a C compiler (bundled SQLite
 No Node, OpenSSL, database service, Tauri dependencies or account needed for Phase 0.
 
 ```sh
-git clone https://github.com/CrowderSoupBot/vj.git
+git clone ssh://git@git.crowdersoup.com:2222/CrowderSoup/vj.git
 cd vj
 cargo test --workspace --locked
 cargo build --workspace --locked

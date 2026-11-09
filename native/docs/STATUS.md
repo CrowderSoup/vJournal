@@ -52,8 +52,9 @@ zero-lost-edit daily use has **not** been satisfied by automated tests.
 
 - **155 Rust tests pass** on system Rust/cargo1.85.1; Windows excludes four Unix-only
   tests (151). Fmt, locked workspace build/test and clippy all-targets `-D warnings`
-  pass. CI runs Linux/macOS/Windows. A macOS canonical temp-path IPC issue was found
-  in CI and fixed without weakening endpoint authentication.
+  pass. GitHub CI ran Linux/macOS/Windows; a macOS canonical temp-path IPC issue was
+  found there and fixed without weakening endpoint authentication. Since the move to
+  Forgejo (November 9) CI is **Linux only**: macOS/Windows paths are no longer exercised.
 - Ten properties additionally ran at `PROPTEST_CASES=4096`: **40,960 accepted generated
   cases**, plus fixed regressions. Coverage is not a proof against all lost edits.
 - **516 Django tests pass, 31 PostgreSQL-only skipped**, re-run with actual `VJ_CLI`.
