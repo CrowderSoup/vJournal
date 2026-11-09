@@ -4,12 +4,17 @@ from django.urls import include, path
 from django.views.generic import RedirectView
 from oauth2_provider.urls import metadata_urlpatterns as oauth2_metadata_urlpatterns
 
+from apps.files.native_oauth import NativeDeviceAuthorizationView, NativeTokenView
+
 
 def healthz(request):
     return HttpResponse("ok", content_type="text/plain")
 
 
+
 urlpatterns = [
+    path("o/token/", NativeTokenView.as_view()),
+    path("o/device-authorization/", NativeDeviceAuthorizationView.as_view()),
     path("healthz", healthz),
     path("", include("apps.web.urls")),
     path("", include("apps.accounts.urls")),

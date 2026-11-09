@@ -224,3 +224,9 @@ OAUTH2_PROVIDER = {
 
 # Enable only after applying native-sync migrations and reviewing the API contract.
 NATIVE_SYNC_ENABLED = env.bool("NATIVE_SYNC_ENABLED", default=False)
+
+NATIVE_SYNC_RESOURCE_URL = f"{PUBLIC_URL}/api/sync"
+# DOT 3.4.1 supports device grants; explicitly register the dedicated public client.
+OAUTH2_PROVIDER["OAUTH_DEVICE_VERIFICATION_URI"] = f"{PUBLIC_URL}/o/device/"
+
+OAUTH2_PROVIDER["OAUTH2_VALIDATOR_CLASS"] = "apps.files.native_oauth.NativeOAuth2Validator"
