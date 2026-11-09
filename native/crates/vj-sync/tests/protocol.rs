@@ -721,3 +721,187 @@ async fn shared_editor_cannot_restore_owner_deleted_file_and_keeps_private_edit(
         .any(|d| d.meta.path.starts_with("Conflicts/")
             && String::from_utf8_lossy(&d.content).contains("my unsynced edit")));
 }
+
+#[tokio::test]
+async fn excluded_metadata_is_searchable_without_content_reads_or_false_deletes() {
+    let h = Harness::new().await;
+    let doc = h.server.seed(
+        "Other/N.md",
+        Kind::Note,
+        b"---\ntitle: Metadata titleword\n---\nbodyword\n",
+    );
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    e.index.set_folder_picks(Some(vec![])).unwrap();
+    assert_eq!(e.sync_once().await.unwrap().pulled, 0);
+    assert!(!d.path().join("Other/N.md").exists());
+    assert_eq!(h.server.content_reads(), 0);
+    let state = e.index.get(&doc.meta.id.to_string()).unwrap().unwrap();
+    assert_eq!(state.state, vj_index::State::MetadataOnly);
+    assert!(state.base_content.is_empty());
+    assert_eq!(e.index.search("titleword").unwrap().len(), 1);
+    assert!(e.index.search("bodyword").unwrap().is_empty());
+    assert_eq!(e.sync_once().await.unwrap().pushed, 0);
+    assert!(!h.server.document(doc.meta.id).meta.deleted);
+    h.server.edit(
+        doc.meta.id,
+        b"---\ntitle: Updated newtitle\n---\nbodyword\n",
+    );
+    e.sync_once().await.unwrap();
+    assert_eq!(e.index.search("newtitle").unwrap().len(), 1);
+    assert!(e.index.search("titleword").unwrap().is_empty());
+    assert_eq!(h.server.content_reads(), 0);
+}
+#[tokio::test]
+async fn folder_picks_materialize_unchanged_metadata_and_respect_boundaries() {
+    let h = Harness::new().await;
+    h.server.seed("Notes/N.md", Kind::Note, b"yes");
+    h.server.seed("Notes-other/N.md", Kind::Note, b"no");
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    e.index.set_folder_picks(Some(vec![])).unwrap();
+    e.sync_once().await.unwrap();
+    e.index
+        .set_folder_picks(Some(vec!["notes".into()]))
+        .unwrap();
+    e.sync_once().await.unwrap();
+    assert_eq!(fs::read(d.path().join("Notes/N.md")).unwrap(), b"yes");
+    assert!(!d.path().join("Notes-other/N.md").exists());
+    assert_eq!(h.server.content_reads(), 1);
+    e.index.set_folder_picks(Some(vec![])).unwrap();
+    e.sync_once().await.unwrap();
+    assert!(
+        d.path().join("Notes/N.md").exists(),
+        "changing picks never silently evicts existing bytes"
+    );
+}
+#[tokio::test]
+async fn explicit_download_uses_latest_bytes_and_keeps_them_offline() {
+    let h = Harness::new().await;
+    let doc = h.server.seed("N.md", Kind::Note, b"old");
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    e.index.set_folder_picks(Some(vec![])).unwrap();
+    e.sync_once().await.unwrap();
+    h.server.edit(doc.meta.id, b"latest bodyword");
+    let meta = e.download("N.md").await.unwrap();
+    assert_eq!(meta.revision, 2);
+    assert_eq!(fs::read(d.path().join("N.md")).unwrap(), b"latest bodyword");
+    assert_eq!(e.index.search("bodyword").unwrap().len(), 1);
+    e.sync_once().await.unwrap();
+    assert_eq!(h.server.content_reads(), 1);
+    h.server.edit(doc.meta.id, b"newest");
+    e.sync_once().await.unwrap();
+    assert_eq!(fs::read(d.path().join("N.md")).unwrap(), b"newest");
+}
+#[tokio::test]
+async fn metadata_only_revocation_and_deletion_need_no_content() {
+    let h = Harness::new().await;
+    let a = h.server.seed("A.md", Kind::Note, b"a");
+    let b = h.server.seed("B.md", Kind::Note, b"b");
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    e.index.set_folder_picks(Some(vec![])).unwrap();
+    e.sync_once().await.unwrap();
+    h.server.set_role(a.meta.id, Role::Revoked);
+    h.server.remove(b.meta.id);
+    e.sync_once().await.unwrap();
+    assert!(e.index.all().unwrap().is_empty());
+    assert_eq!(h.server.content_reads(), 0);
+}
+#[tokio::test]
+async fn external_placeholder_file_never_merges_against_an_empty_base() {
+    let h = Harness::new().await;
+    let doc = h.server.seed("N.md", Kind::Note, b"remote");
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    e.index.set_folder_picks(Some(vec![])).unwrap();
+    e.sync_once().await.unwrap();
+    fs::write(d.path().join("N.md"), b"external local").unwrap();
+    assert!(e.sync_once().await.is_err());
+    assert!(e.download("N.md").await.is_err());
+    assert_eq!(fs::read(d.path().join("N.md")).unwrap(), b"external local");
+    assert_eq!(h.server.document(doc.meta.id).content, b"remote");
+}
+#[tokio::test]
+async fn ignored_remote_files_stay_metadata_only_and_are_never_deleted() {
+    let h = Harness::new().await;
+    let doc = h.server.seed(".Hidden.md", Kind::Note, b"hidden");
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    e.sync_once().await.unwrap();
+    e.sync_once().await.unwrap();
+    assert_eq!(h.server.content_reads(), 0);
+    assert!(!h.server.document(doc.meta.id).meta.deleted);
+    assert!(e.download(".Hidden.md").await.is_err());
+}
+#[tokio::test]
+async fn eviction_is_clean_only_and_never_becomes_a_server_delete() {
+    let h = Harness::new().await;
+    let doc = h.server.seed("N.md", Kind::Note, b"base");
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    e.sync_once().await.unwrap();
+    assert!(e.evict("N.md").is_err(), "selected files cannot be evicted");
+    e.index.set_folder_picks(Some(vec![])).unwrap();
+    fs::write(d.path().join("N.md"), b"dirty").unwrap();
+    assert!(e.evict("N.md").is_err());
+    assert_eq!(fs::read(d.path().join("N.md")).unwrap(), b"dirty");
+    e.sync_once().await.unwrap();
+    e.evict("N.md").unwrap();
+    assert!(!d.path().join("N.md").exists());
+    assert_eq!(
+        e.index
+            .get(&doc.meta.id.to_string())
+            .unwrap()
+            .unwrap()
+            .state,
+        vj_index::State::MetadataOnly
+    );
+    assert_eq!(e.sync_once().await.unwrap().pushed, 0);
+    assert!(!h.server.document(doc.meta.id).meta.deleted);
+}
+#[tokio::test]
+async fn eviction_recovers_after_unlink_before_index_and_refuses_changed_targets() {
+    let h = Harness::new().await;
+    let doc = h.server.seed("N.md", Kind::Note, b"base");
+    for changed in [false, true] {
+        let d = TempDir::new().unwrap();
+        let mut e = h.engine(&d);
+        e.sync_once().await.unwrap();
+        e.index.set_folder_picks(Some(vec![])).unwrap();
+        e.vault
+            .write_state(
+                "pending-evict.json",
+                &serde_json::to_vec(&doc.meta).unwrap(),
+            )
+            .unwrap();
+        if changed {
+            fs::write(d.path().join("N.md"), b"external after intent").unwrap();
+            assert!(e.scan().is_err());
+        } else {
+            e.vault.remove("N.md").unwrap();
+        }
+        drop(e);
+        let reopened = Engine::open(d.path(), h.client(), "restart");
+        if changed {
+            assert!(reopened.is_err());
+            assert_eq!(
+                fs::read(d.path().join("N.md")).unwrap(),
+                b"external after intent"
+            );
+        } else {
+            let mut e = reopened.unwrap();
+            assert_eq!(
+                e.index
+                    .get(&doc.meta.id.to_string())
+                    .unwrap()
+                    .unwrap()
+                    .state,
+                vj_index::State::MetadataOnly
+            );
+            e.sync_once().await.unwrap();
+            assert!(!h.server.document(doc.meta.id).meta.deleted);
+        }
+    }
+}

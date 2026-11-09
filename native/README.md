@@ -107,13 +107,13 @@ The existing Django `android/` is an unchanged TWA wrapper, not an offline Rust 
 
 ## Real Django handoff
 
-Read [server-patches/README.md](server-patches/README.md) before applying. Six reviewable
+Read [server-patches/README.md](server-patches/README.md) before applying. Seven reviewable
 patches add migrations, serialized journal/watermark, per-recipient snapshots/tombstones,
 metadata CAS, file/revision/device/SSE routes and a narrowly scoped DOT/oauthlib device
 compatibility bridge. Sync is disabled by default. Production review, PostgreSQL lock
 validation, device-token binding and retention ACK/GC remain necessary.
 
-The patched server passed **510 tests, 31 PostgreSQL-only skips**, including a real
+The patched server passed **512 tests, 31 PostgreSQL-only skips**, including a real
 `vj` subprocess against live HTTP, SQLite and local storage: device approval, refresh,
 initial pull, local/web merge, list toggle, revisions and no-op writes. Run it yourself:
 

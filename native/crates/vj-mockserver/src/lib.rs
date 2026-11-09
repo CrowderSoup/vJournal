@@ -30,6 +30,7 @@ struct Store {
     require_auth: bool,
     deny_refresh: bool,
     refresh_count: usize,
+    content_reads: usize,
     access: BTreeSet<String>,
     refresh: BTreeMap<String, String>,
     devices: Vec<Device>,
@@ -59,6 +60,9 @@ impl MockServer {
             store: Arc::new(Mutex::new(Store::default())),
             events,
         }
+    }
+    pub fn content_reads(&self) -> usize {
+        self.store.lock().unwrap().content_reads
     }
     pub fn pause_next_write(&self) -> Arc<WriteGate> {
         let gate = Arc::new(WriteGate::default());
@@ -243,7 +247,8 @@ async fn snapshot(State(server): State<MockServer>) -> Response {
     .into_response()
 }
 async fn file(State(server): State<MockServer>, Path(id): Path<Uuid>) -> Response {
-    let s = server.store.lock().unwrap();
+    let mut s = server.store.lock().unwrap();
+    s.content_reads += 1;
     if !permitted(&s) {
         return error(StatusCode::UNAUTHORIZED);
     }
@@ -257,13 +262,14 @@ async fn revision(
     State(server): State<MockServer>,
     Path((id, rev)): Path<(Uuid, u64)>,
 ) -> Response {
-    let s = server.store.lock().unwrap();
+    let mut s = server.store.lock().unwrap();
+    s.content_reads += 1;
     if !permitted(&s) {
         return error(StatusCode::UNAUTHORIZED);
     }
     if s.files
         .get(&id)
-        .is_some_and(|d| d.meta.role == Role::Revoked)
+        .is_some_and(|d| d.meta.role == Role::Revoked || d.meta.deleted)
     {
         return error(StatusCode::FORBIDDEN);
     }

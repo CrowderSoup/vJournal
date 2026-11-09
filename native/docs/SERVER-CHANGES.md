@@ -1,6 +1,6 @@
 # Django native sync implementation
 
-The supplied Django code is **not vendored**. Six small local-only commits after the
+The supplied Django code is **not vendored**. Seven small local-only commits after the
 pristine snapshot are exported in [server-patches](../server-patches/README.md).
 These are opt-in tested additions, not changes to a deployed service. See that README
 for `git am`, migrations, environment, device application registration and tests.
@@ -81,7 +81,7 @@ Device revoke currently marks registry state only: **not** security token revoca
 
 ## Tests and remaining production work
 
-- Full SQLite/local-store suite including actual Rust CLI: **510 passed, 31 skipped**.
+- Full SQLite/local-store suite including actual Rust CLI: **512 passed, 31 skipped**.
 - `makemigrations --check --dry-run`: clean.
 - E2E: real DOT code approval and refresh, pull existing note/list, adjacent independent
   local/web edit merge, list toggle, immutable revision verification, no-op PUT.

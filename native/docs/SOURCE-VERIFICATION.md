@@ -2,7 +2,7 @@
 
 Inspected November 8, 2026 (MST). Server source is kept local, not vendored or uploaded.
 A local-only pristine git baseline exists at `/workspace/vjournal-src/vjournal`.
-Six implementation commits are exported as diffs in `server-patches/`; a clean
+Seven implementation commits are exported as diffs in `server-patches/`; a clean
 `git am` onto the pristine local baseline reproduces the tested tree.
 
 ## Verified against source
@@ -44,8 +44,8 @@ server source/test modules themselves are not included in this client repo.
   only; `to_source()` returns the original bytes. `serialize()` explicitly canonicalizes.
 - Unsectioned items and repeated headings are valid. Empty headings become no section;
   section names are <=100 characters. Canonical output drops empty sections.
-- Existing `^id` is any nonempty lowercase ASCII alphanumeric string, not necessarily six.
-  Missing IDs get unique six-character IDs. Draft mode may leave assignment to the server.
+- Existing `^id` is any nonempty lowercase ASCII alphanumeric string, not necessarily seven.
+  Missing IDs get unique seven-character IDs. Draft mode may leave assignment to the server.
 - Checkboxes accept uppercase X. A final linked note is split from text, aliases discarded;
   a lone `[[Plan]]` stays item text. Notes are merged independently of text/check/section.
 - Existing parsed item text may exceed 500 characters. Editing helpers separately enforce

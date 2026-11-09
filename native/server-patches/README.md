@@ -105,5 +105,9 @@ never production credentials.
 See [API-CONTRACT](../docs/API-CONTRACT.md),
 [SERVER-CHANGES](../docs/SERVER-CHANGES.md) and [STATUS](../docs/STATUS.md).
 
-Validation on the box: **510 passed, 31 skipped**, including the actual CLI E2E;
+Validation on the box: **512 passed, 31 skipped**, including the actual CLI E2E;
 31 skips require PostgreSQL. `makemigrations --check --dry-run` is clean.
+
+Patch0007 adds optional <=200-character display titles derived from the original note/
+list formatter metadata (including historical revisions), for metadata-only client search.
+It changes no source bytes or schema.

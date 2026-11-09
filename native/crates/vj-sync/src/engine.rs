@@ -21,6 +21,7 @@ struct ApplyIntent {
     old_hash: Option<String>,
 }
 const PENDING_APPLY: &str = "pending-apply.json";
+const PENDING_EVICT: &str = "pending-evict.json";
 pub struct Engine {
     pub index: Index,
     pub vault: Vault,
@@ -71,6 +72,8 @@ impl Engine {
     }
     /// Full scan is the source of truth. Native watcher events are only hints (they can be lost).
     pub fn scan(&mut self) -> Result<()> {
+        // Retried/IPC operations cannot scan past an unresolved durable install/eviction.
+        self.recover_pending()?;
         let paths = self.vault.scan()?;
         let mut keys = BTreeMap::new();
         for p in &paths {
@@ -111,6 +114,9 @@ impl Engine {
                     new_state(p, kind, &bytes)
                 }
             };
+            if state.state == State::MetadataOnly {
+                bail!("metadata-only path {p} has an external file; move it aside, download the agreed base, then merge your bytes");
+            }
             let previous_path = state.meta.path.clone();
             let previous_hash = state.local_hash.clone();
             let previous_state = state.state;
@@ -138,6 +144,9 @@ impl Engine {
             }
         }
         for mut f in existing {
+            if f.state == State::MetadataOnly || vj_vault::ignored(Path::new(&f.meta.path)) {
+                continue;
+            }
             if !claimed.contains(&f.meta.id) && !present.contains(&f.meta.path) {
                 if f.meta.revision == 0 {
                     self.index.remove(&f.meta.id.to_string())?;
@@ -152,6 +161,14 @@ impl Engine {
     pub async fn sync_once(&mut self) -> Result<SyncReport> {
         self.scan()?;
         let mut report = SyncReport::default();
+        // A newly selected folder may contain unchanged metadata-only rows: no feed
+        // event is required to materialize them.
+        for file in self.index.all()? {
+            if file.state == State::MetadataOnly && self.selected(&file.meta.path)? {
+                self.materialize(&file.meta.id.to_string()).await?;
+                report.pulled += 1;
+            }
+        }
         let mut cursor = self.index.cursor()?;
         if cursor == 0 {
             self.resnapshot(&mut report).await?;
@@ -206,6 +223,95 @@ impl Engine {
         }
         report.cursor = self.index.cursor()?;
         Ok(report)
+    }
+    fn selected(&self, path: &str) -> Result<bool> {
+        Ok(!vj_vault::ignored(Path::new(path)) && self.index.selected(path)?)
+    }
+    /// Explicit open/download pins a materialized file until a safe explicit eviction.
+    pub async fn download(&mut self, path: &str) -> Result<FileMeta> {
+        self.scan()?;
+        let file = self
+            .index
+            .by_path(path)?
+            .context("unknown file; sync metadata first")?;
+        if file.state == State::MetadataOnly {
+            self.materialize(&file.meta.id.to_string()).await?;
+        }
+        Ok(self
+            .index
+            .get(&file.meta.id.to_string())?
+            .context("file no longer available")?
+            .meta)
+    }
+    async fn materialize(&mut self, id: &str) -> Result<()> {
+        let old = self.index.get(id)?.context("unknown metadata-only file")?;
+        if old.state != State::MetadataOnly {
+            return Ok(());
+        }
+        if vj_vault::ignored(Path::new(&old.meta.path)) {
+            bail!("ignored paths cannot be materialized");
+        }
+        let document = self.api.file(id).await?;
+        if document.meta.id != old.meta.id
+            || document.meta.kind != old.meta.kind
+            || document.meta.revision < old.meta.revision
+            || document.meta.version < old.meta.version
+            || document.meta.deleted
+            || document.meta.role == Role::Revoked
+            || hash(&document.content) != document.meta.content_hash
+        {
+            bail!("invalid lazy-download document; local bytes untouched");
+        }
+        if vj_vault::ignored(Path::new(&document.meta.path)) {
+            bail!("ignored paths cannot be materialized");
+        }
+        self.install(document, None, State::Clean)
+    }
+    /// Never evict dirty/renamed bytes or selected folders. Recovery backups remain.
+    pub fn evict(&mut self, path: &str) -> Result<()> {
+        self.scan()?;
+        let file = self.index.by_path(path)?.context("unknown file")?;
+        if file.state == State::MetadataOnly {
+            return Ok(());
+        }
+        if self.selected(&file.meta.path)? {
+            bail!("exclude this folder before evicting its file");
+        }
+        if file.state != State::Clean
+            || file.meta.path != file.base_path
+            || file.meta.revision == 0
+            || self
+                .vault
+                .read(&file.meta.path)?
+                .as_deref()
+                .map(hash)
+                .as_deref()
+                != Some(&file.meta.content_hash)
+        {
+            bail!("dirty or missing file cannot be evicted");
+        }
+        // Durable intent prevents a crash between unlink and index update from
+        // looking like an intentional local DELETE at the next scan.
+        self.vault
+            .write_state(PENDING_EVICT, &serde_json::to_vec(&file.meta)?)?;
+        self.recover_eviction()
+    }
+    fn recover_eviction(&mut self) -> Result<()> {
+        let Some(raw) = self.vault.read_state(PENDING_EVICT)? else {
+            return Ok(());
+        };
+        let meta: FileMeta =
+            serde_json::from_slice(&raw).context("invalid eviction intent; files preserved")?;
+        path::normalize(&meta.path)?;
+        if let Some(bytes) = self.vault.read(&meta.path)? {
+            if hash(&bytes) != meta.content_hash {
+                bail!("eviction target changed after interruption; bytes and intent preserved");
+            }
+            self.vault.remove(&meta.path)?;
+        }
+        self.index.save_metadata(&meta)?;
+        self.vault.remove_state(PENDING_EVICT)?;
+        Ok(())
     }
     async fn resnapshot(&mut self, report: &mut SyncReport) -> Result<()> {
         let snapshot = self.api.snapshot().await?;
@@ -325,7 +431,15 @@ impl Engine {
                 && f.meta.version == meta.version
                 && f.meta.role == meta.role
                 && f.base_path == meta.path
+                && (f.state != State::MetadataOnly || !self.selected(&meta.path).unwrap_or(true))
         }) {
+            return Ok(());
+        }
+        if old.as_ref().is_none_or(|f| f.state == State::MetadataOnly)
+            && !self.selected(&meta.path)?
+        {
+            self.ensure_target(&meta.path, meta.id, None)?;
+            self.index.save_metadata(&meta)?;
             return Ok(());
         }
         let remote = match self.fetch(&meta).await {
@@ -350,6 +464,11 @@ impl Engine {
             Err(error) => return Err(error),
         };
         if let Some(f) = old {
+            if f.state == State::MetadataOnly {
+                self.install(remote, None, State::Clean)?;
+                report.pulled += 1;
+                return Ok(());
+            }
             let target = if f.meta.path != f.base_path && meta.path == f.base_path {
                 f.meta.path.clone()
             } else {
@@ -452,6 +571,7 @@ impl Engine {
     }
     /// Complete interrupted file/index installs before scanning can mistake a pull for a new UUID.
     fn recover_pending(&mut self) -> Result<()> {
+        self.recover_eviction()?;
         let Some(raw) = self.vault.read_state(PENDING_APPLY)? else {
             return Ok(());
         };

@@ -14,12 +14,12 @@ The spec's week of zero-lost-edit daily use has **not** been satisfied by automa
 | vj-index | SQLite migration v2 (lossless v1 upgrade), per-file base/path/revision/metadata version/state/cursor; working FTS5; backlinks/tags; conflict records; rollback/future-version checks, metadata-only/title search and folder-policy foundation | 9 |
 | vj-vault | Symlink/traversal containment, NFC/NFD resolution, durable atomic writes/preimages/staged recovery, hash echoes, notify debounce, engine lock | 6 |
 | vj-api | rustls reqwest, native changes/snapshot/files/revisions/devices/SSE; two-part CAS; DOT device flow; serialized rotating refresh + one 401 replay; persist-before-use | 6 |
-| vj-sync | Note diff3 + safe adjacent-line fallback; per-key/list-ID field/section/order merge; full conflict copies; pull/push/410/snapshot; dirty/read-only/revocation handling; durable restart intents | 20 unit + 40 protocol |
+| vj-sync | Note diff3 + safe adjacent-line fallback; per-key/list-ID field/section/order merge; full conflict copies; pull/push/410/snapshot; dirty/read-only/revocation handling; durable restart intents; metadata-only/lazy fetch/eviction engine | 20 unit + 48 protocol |
 | vj-ipc | Typed bounded authenticated local JSON-RPC, Unix socket / Windows pipe, subscriptions, backpressure/private lifecycle | 11 |
 | vj-cli | login/keyring/explicit fallback, daemon + IPC note CAS/query/events, status/search/conflicts, watcher/SSE/backoff/Ctrl-C | 7 unit + 5 subprocess |
 | vj-mockserver | Executable/in-process axum, serialized watermark, source-faithful no-op revisions and metadata CAS, roles/moves/tombstones, fake rotating OAuth/devices/SSE, deterministic paused writes | Covered by protocol/CLI tests |
 
-**136 Rust tests pass**; Windows excludes three Unix-only tests. Fmt, clippy
+**144 Rust tests pass**; Windows excludes three Unix-only tests. Fmt, clippy
 all-targets `-D warnings`, locked workspace tests/build are clean. Rust/cargo 1.85.1;
 MSRV/pinned lockfile, bundled SQLite and rustls. CI builds/tests on Linux/macOS/Windows.
 See Actions for exact latest head status; source/refresh/CAS changes already passed all
@@ -28,7 +28,7 @@ cases plus fixed regressions); useful coverage, not a proof against all lost edi
 
 ## Real Django / completed
 
-- Six local-only implementation commits after pristine `52e4f24`, exported under
+- Seven local-only implementation commits after pristine `52e4f24`, exported under
   `server-patches/`. Clean `git am` reproduces the exact tested tree. No server remote.
 - Migrations0009/0010: transactional singleton clock, recipient journal/state,
   device registry and UUID graveyard. Hooks span service/web/MCP/legacy API/ORM/bulk
@@ -41,7 +41,7 @@ cases plus fixed regressions); useful coverage, not a proof against all lost edi
 - DOT3.4.1/oauthlib4.0.1 device bridge fixes response scope/type mismatch and missing
   validator support; enforces expiry/client binding, pending interval and single use.
   Original PKCE and rotating/reuse-protected refresh remain inherited/tested.
-- **510 Django tests passed, 31 PostgreSQL-only skipped**, with `VJ_CLI` enabled.
+- **512 Django tests passed, 31 PostgreSQL-only skipped**, with `VJ_CLI` enabled.
   `makemigrations --check --dry-run` clean. A PostgreSQL interleaved-writer clock test
   exists but could not run locally (no PostgreSQL server).
 - Actual CLI E2E against live patched Django/SQLite/local storage passed: real device
@@ -56,7 +56,9 @@ Apply/settings/OAuth details: [server-patches/README](../server-patches/README.m
 
 ## Not implemented / explicit limits
 
-- Selective folder picks/metadata-only/download-on-open, retention
+- Selective engine/index policy, metadata-only title search, latest download and
+  crash-safe clean eviction are implemented/tested at library level; CLI/IPC exposure
+  is next. Server-side selection settings remain proposed. Still missing: retention
   ACK/base pins/GC, native app PKCE, device-token binding, persistent Linux Secret
   Service backend, streaming uploads/MIME sniffing and conflict-resolution UX.
 - Device DELETE only marks registry state; it does **not** revoke OAuth token families.
