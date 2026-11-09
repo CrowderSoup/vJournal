@@ -43,6 +43,9 @@
   let switcher = $state(false);
   let query = $state('');
   let hits = $state<Entry[]>([]);
+  let highlighted = $state(0);
+  // Opened from the switcher: keep the keyboard flowing into the editor.
+  let focusEditor = $state(false);
   let settings = $state(false);
   let picks = $state('');
   let allFolders = $state(true);
@@ -119,8 +122,9 @@
       else drafts[note.path] = { note, buffer: content };
     }
   }
-  async function open(entry: Entry) {
+  async function open(entry: Entry, focus = false) {
     if (entry.kind === 'attachment') return;
+    focusEditor = focus;
     const own = session;
     const operation = ++opening;
     loading = true;
@@ -323,6 +327,23 @@
       settings = false;
     }
   }
+  function paletteKey(event: KeyboardEvent) {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (!hits.length) return;
+      const step = event.key === 'ArrowDown' ? 1 : -1;
+      highlighted = (highlighted + step + hits.length) % hits.length;
+    } else if (event.key === 'Enter' && !event.isComposing) {
+      event.preventDefault();
+      const hit = hits[highlighted];
+      if (hit) void open(hit, true);
+    }
+  }
+  $effect(() => {
+    // New results start from the top match.
+    void hits;
+    highlighted = 0;
+  });
   function modal(node: HTMLDialogElement) {
     node.showModal();
     return {
@@ -571,6 +592,7 @@
                 />{:else}<Editor
                   value={buffer}
                   readonly={note.readonly}
+                  autofocus={focusEditor}
                   {entries}
                   onchange={edit}
                   onsave={() => void save()}
@@ -644,12 +666,16 @@
       <div class="palette-head">
         <span>⌕</span><input
           bind:value={query}
+          onkeydown={paletteKey}
           aria-label="Search notes"
           placeholder="Find a note by title, path or text…"
         /><button onclick={() => (switcher = false)}>Esc</button>
       </div>
       <div class="palette-results">
-        {#each hits as hit (hit.id)}<button onclick={() => void open(hit)}
+        {#each hits as hit, index (hit.id)}<button
+            class:highlighted={index === highlighted}
+            onclick={() => void open(hit, true)}
+            onmouseenter={() => (highlighted = index)}
             ><span>{hit.kind === 'list' ? '☑' : '◧'}</span>
             <div>
               <strong>{hit.title || hit.path}</strong><small>{hit.path}</small>
@@ -1281,7 +1307,8 @@
     text-align: left;
     color: #bacba6;
   }
-  .palette-results button:hover {
+  .palette-results button:hover,
+  .palette-results button.highlighted {
     background: #b5c78d14;
   }
   .palette-results button > div {

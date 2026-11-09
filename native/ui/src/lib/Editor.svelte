@@ -13,12 +13,14 @@
   let {
     value,
     readonly = false,
+    autofocus = false,
     entries,
     onchange,
     onsave,
   }: {
     value: string;
     readonly?: boolean;
+    autofocus?: boolean;
     entries: Entry[];
     onchange: (value: string) => void;
     onsave: () => void;
@@ -100,6 +102,7 @@
         ],
       }),
     });
+    if (autofocus) view.focus();
     return () => {
       view?.destroy();
       view = undefined;
