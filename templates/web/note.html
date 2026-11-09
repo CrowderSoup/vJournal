@@ -47,6 +47,7 @@
   <div class="note-layout">
     <article class="paper">
       <header class="note-head">
+        {% if from_list %}<a class="from-list" href="{% url 'list' from_list.id %}"><svg class="i"><use href="#i-list"/></svg><span>{{ from_list.title }}{% if from_list.item %} · {{ from_list.item }}{% endif %}</span></a>{% endif %}
         {% if crumbs %}<p class="crumbs" style="padding:0"><a href="{% url 'notes' %}">Folders</a>{% for crumb, path in crumbs %} / <a href="{% url 'notes' %}?path={{ path|urlencode }}">{{ crumb }}</a>{% endfor %}</p>{% endif %}
         <h1>{{ title }}</h1>
         <div class="tags">

@@ -32,6 +32,14 @@ class Folder(models.Model):
     parent = models.ForeignKey("self", null=True, blank=True, on_delete=models.CASCADE, related_name="children")
     name = models.CharField(max_length=255, validators=[validate_name])
     created_at = models.DateTimeField(auto_now_add=True)
+    # Set when vJournal made this folder to hold a list's item notes. It
+    # then goes where the list goes: whoever the list is shared with gets
+    # the same access here (apps.files.permissions). Only ever set on a
+    # folder vJournal created, never on one that already existed, so a
+    # list can't pull someone's folder into a share by having its name.
+    notes_for = models.ForeignKey(
+        "File", null=True, blank=True, on_delete=models.SET_NULL, related_name="notes_folders"
+    )
 
     class Meta:
         constraints = [

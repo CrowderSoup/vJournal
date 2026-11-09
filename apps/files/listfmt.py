@@ -17,6 +17,10 @@ rejected rather than silently kept, so the app can always rewrite the file.
 Each item ends with a stable `^id` (Obsidian's block-reference syntax).
 Items written by hand without one get an id the first time they're parsed.
 
+An item can have a note: a [[wikilink]] just before the id, as in
+`- [ ] Tent [[Trips/Camping trip/Tent]] ^a1b2c3`. It's kept apart from the
+text, so renaming the item keeps the note and the text reads as "Tent".
+
 Everything here is pure: no database, no storage. apps.files.services does
 the locking and revisions around it.
 """
@@ -31,8 +35,12 @@ from dataclasses import dataclass, field
 ID_ALPHABET = string.ascii_lowercase + string.digits
 ID_LENGTH = 6
 MAX_TEXT_LENGTH = 500
+MAX_NOTE_LENGTH = 400
 
 _ITEM_RE = re.compile(r"^- \[( |x|X)\] (.*?)(?: \^([a-z0-9]+))?$")
+# The item's note: one [[wikilink]] at the very end of its text. An alias
+# (|...) is allowed by hand but not kept.
+_NOTE_RE = re.compile(r"^(.*?)\s*\[\[([^\[\]|#^\n]+)(?:\|[^\[\]\n]*)?\]\]$")
 _SECTION_RE = re.compile(r"^## (.+)$")
 _FRONTMATTER_KEY_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*):(?: (.*))?$")
 
@@ -53,9 +61,11 @@ class Item:
     text: str
     checked: bool = False
     section: str | None = None
+    # The linked note's path as written in the [[link]], or None.
+    note: str | None = None
 
     def as_dict(self) -> dict:
-        return {"id": self.id, "text": self.text, "checked": self.checked, "section": self.section}
+        return {"id": self.id, "text": self.text, "checked": self.checked, "section": self.section, "note": self.note}
 
 
 @dataclass
@@ -109,6 +119,24 @@ def clean_text(text: str) -> str:
     if re.search(r" \^[a-z0-9]+$", text):
         raise ListFormatError("item text can't end with a ^id")
     return text
+
+
+def clean_note(note: str | None) -> str | None:
+    """A note path for an item's [[link]]: "Trips/Camping trip/Tent"."""
+    if note is None:
+        return None
+    if not isinstance(note, str):
+        raise ListFormatError("note must be a string")
+    note = note.strip().strip("/")
+    if note.startswith("[[") and note.endswith("]]"):
+        note = note[2:-2].strip()
+    if not note:
+        return None
+    if re.search(r"[\[\]|#^\n\r]", note):
+        raise ListFormatError("a note path can't contain [ ] | # ^ or a line break")
+    if len(note) > MAX_NOTE_LENGTH:
+        raise ListFormatError(f"note path is longer than {MAX_NOTE_LENGTH} characters")
+    return note
 
 
 def clean_section(section: str | None) -> str | None:
@@ -173,11 +201,16 @@ def parse(text: str) -> ListDoc:
             section = clean_section(m.group(1))
             continue
         if m := _ITEM_RE.match(line):
+            text, note = m.group(2).strip(), None
+            # "- [ ] [[Plan]]" alone is an item called [[Plan]], not a note with no item.
+            if (linked := _NOTE_RE.match(text)) and linked.group(1).strip():
+                text, note = linked.group(1).strip(), linked.group(2).strip() or None
             item = Item(
                 id=m.group(3) or "",
-                text=m.group(2).strip(),
+                text=text,
                 checked=m.group(1) != " ",
                 section=section,
+                note=note,
             )
             if not item.text:
                 raise ListFormatError(f"line {n}: item has no text")
@@ -252,6 +285,14 @@ def move_item(doc: ListDoc, item_id: str, section: str | None = None, position: 
     return item
 
 
+def set_note(doc: ListDoc, item_id: str, note: str | None) -> Item:
+    """Link the item to a note, or unlink it (None). The note itself is
+    untouched either way."""
+    item = doc.find(item_id)
+    item.note = clean_note(note)
+    return item
+
+
 def remove_item(doc: ListDoc, item_id: str) -> Item:
     item = doc.find(item_id)
     doc.items.remove(item)
@@ -268,7 +309,7 @@ def set_title(doc: ListDoc, title: str) -> None:
     doc.title = clean_title(title)
 
 
-OPS = {"add", "check", "uncheck", "rename", "move", "remove", "clear_checked", "set_title"}
+OPS = {"add", "check", "uncheck", "rename", "move", "remove", "clear_checked", "set_title", "set_note"}
 
 
 def apply_op(doc: ListDoc, op: dict) -> dict:
@@ -311,13 +352,16 @@ def _apply_op(doc: ListDoc, op: dict) -> dict:
         if position is not None and not isinstance(position, int):
             raise ListFormatError("position must be a whole number")
         move_item(doc, item_id, op.get("section"), position)
+    elif kind == "set_note":
+        set_note(doc, item_id, op.get("note"))
     elif kind == "remove":
         remove_item(doc, item_id)
     return {"op": kind, "id": item_id}
 
 
 def _item_line(item: Item) -> str:
-    return f"- [{'x' if item.checked else ' '}] {item.text} ^{item.id}"
+    note = f" [[{item.note}]]" if item.note else ""
+    return f"- [{'x' if item.checked else ' '}] {item.text}{note} ^{item.id}"
 
 
 def _quote(value: str) -> str:

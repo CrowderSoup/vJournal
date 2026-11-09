@@ -2,6 +2,7 @@ import pytest
 from oauth2_provider.models import AccessToken
 
 from apps.files import notes, services, sharing
+from apps.files.models import File
 from apps.users.models import User
 
 from .conftest import McpClient, McpError, get, oauth_token
@@ -11,6 +12,7 @@ TOOLS = {
     "remove_item", "clear_checked", "delete_list", "restore_list", "share", "unshare", "list_shared",
     "create_shared_folder", "search", "read_note", "backlinks", "create_note", "append_to_note",
     "append_to_daily", "update_note", "move_note", "delete_note", "restore_note", "list_templates",
+    "note_for_item",
 }
 
 
@@ -115,6 +117,21 @@ def test_create_add_check_and_read_a_list(aaron, connect):
     read = mcp.call("get_list", list="Groceries.list")
     assert [(i["text"], i["checked"]) for i in read["items"]] == [("Bananas", False), ("Milk", True)]
     assert read["revision"] == 3
+
+
+def test_a_note_on_an_item(aaron, avery, connect):
+    made = connect(aaron).call("create_list", title="Gifts", items=["Sweater for Sam"])
+    sharing.share(aaron, File.objects.get(pk=made["id"]), "avery", "edit")
+    mcp = connect(avery)
+    sweater = made["items"][0]["id"]
+    note = mcp.call("note_for_item", list="Shared/aaron/Gifts", item_id=sweater)
+    assert note == {"id": note["id"], "path": "Shared/aaron/Gifts/Sweater for Sam.md", "created": True}
+    mcp.call("append_to_note", note=note["path"], text="Size M, not wool.")
+    assert mcp.call("note_for_item", list="Shared/aaron/Gifts", item_id=sweater)["created"] is False
+    item = mcp.call("get_list", list="Shared/aaron/Gifts")["items"][0]
+    assert item["note"] == note["path"]
+    assert "Size M" in mcp.call("read_note", note=item["note"])["text"]
+    assert connect(aaron).call("get_list", list="Gifts")["items"][0]["note"] == "Gifts/Sweater for Sam.md"
 
 
 def test_sections_moves_renames_and_removal(aaron, connect):

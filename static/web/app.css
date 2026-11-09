@@ -322,7 +322,7 @@ body.scene { background: linear-gradient(180deg, var(--sky-top) 0%, var(--paper)
 .add-here .i { width: 18px; height: 18px; }
 html.js .add-here { display: grid; }
 .add-here:hover { background: var(--line-soft); color: var(--teal); }
-.item { display: flex; align-items: center; }
+.item { display: flex; flex-wrap: wrap; align-items: center; }
 .item form.toggle { flex: 1; min-width: 0; margin: 0; }
 .tick { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 14px; width: 100%; min-height: 58px; padding: 12px 6px 12px 16px; cursor: pointer; }
 .tick:focus-visible { outline: 2px solid var(--teal); outline-offset: -4px; }
@@ -333,6 +333,17 @@ html.js .add-here { display: grid; }
 .item.checked .text { color: var(--ink-subtle); text-decoration: line-through; text-decoration-thickness: 1.5px; }
 .item details.sheet > summary { width: 44px; height: 44px; margin-right: 6px; border-radius: 50%; display: grid; place-items: center; color: var(--ink-subtle); }
 .item details.sheet > summary:hover { background: var(--line-soft); color: var(--ink); }
+/* An item's note: a line under its text, lined up with it. A link of its
+   own, outside the tick button, so tapping it opens the note. */
+.item.has-note .tick { padding-bottom: 4px; }
+.item-note { flex-basis: 100%; display: flex; align-items: flex-start; gap: 6px; min-width: 0; margin: 0; padding: 2px 16px 12px 58px; color: var(--ink-soft); font-size: 0.88rem; line-height: 1.35; text-decoration: none; }
+.item-note .i { flex: none; width: 15px; height: 15px; margin-top: 1px; color: var(--copper); }
+.item-note span { min-width: 0; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.item-note:hover span { color: var(--ink); text-decoration: underline; text-decoration-color: var(--copper-line); }
+.item.checked .item-note { opacity: 0.6; }
+.item-note-actions { display: flex; gap: 8px; }
+.item-note-actions form { margin: 0; display: grid; }
+.item-note-actions form:first-child { flex: 1; }
 .list-foot { display: flex; justify-content: center; }
 .add-bar {
   position: fixed; left: var(--gutter); right: var(--gutter); bottom: calc(var(--bar-h) + var(--bar-gap) + 14px); z-index: 25;
@@ -400,6 +411,10 @@ mark { background: var(--mark); color: inherit; border-radius: 4px; padding: 0 2
 .note-layout { display: grid; gap: 22px; }
 .paper { min-width: 0; background: var(--card); border: 1px solid var(--line); border-radius: 26px; padding: 26px 20px 34px; box-shadow: var(--shadow-sm); }
 .note-head { display: grid; gap: 12px; margin-bottom: 26px; }
+.from-list { justify-self: start; display: inline-flex; align-items: center; gap: 8px; max-width: 100%; padding: 6px 12px 6px 10px; border-radius: 999px; background: var(--teal-soft); color: var(--teal-strong); font-size: 0.88rem; font-weight: 650; text-decoration: none; }
+.from-list .i { flex: none; width: 16px; height: 16px; }
+.from-list span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.from-list:hover { background: var(--teal); color: var(--on-teal); }
 .note-head h1 { margin: 0; font-size: clamp(1.9rem, 6.5vw, 2.7rem); font-weight: 800; letter-spacing: -0.035em; line-height: 1.06; }
 .note { max-width: 66ch; }
 .rail { display: grid; gap: 22px; align-content: start; min-width: 0; }

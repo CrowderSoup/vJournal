@@ -188,6 +188,39 @@ def test_the_add_box_and_item_editor_wrap(me, groceries):
     assert '<textarea name="text" required maxlength="500"' in page
 
 
+def test_add_a_note_to_an_item_and_find_your_way_back(me, groceries):
+    milk = item(groceries, "Milk")
+    resp = me.post(op_url(groceries), {"op": "note", "id": milk.id})
+    note = File.objects.get(name="Milk.md")
+    assert resp.status_code == 302 and resp["Location"] == f"/n/{note.id}/?edit=1"
+    me.post(f"/n/{note.id}/edit", {"text": "Oat, the barista one.", "base_revision": "1"})
+
+    page = me.get(f"/l/{groceries.file.id}/").content.decode()
+    assert f'href="/n/{note.id}/"' in page and "Oat, the barista one." in page and "Open note" in page
+    # Asking again opens it, no editor.
+    assert me.post(op_url(groceries), {"op": "note", "id": milk.id})["Location"] == f"/n/{note.id}/"
+
+    note_page = me.get(f"/n/{note.id}/").content.decode()
+    assert f'class="from-list" href="/l/{groceries.file.id}/"' in note_page and "Groceries · Milk" in note_page
+
+    me.post(op_url(groceries), {"op": "set_note", "id": milk.id, "note": ""}, **FETCH)
+    assert f"/n/{note.id}/" not in me.get(f"/l/{groceries.file.id}/").content.decode()
+    assert File.objects.filter(pk=note.id, deleted_at__isnull=True).exists()
+
+
+def test_a_reader_sees_the_note_but_cant_add_one(client, aaron, avery, groceries):
+    from apps.files import item_notes
+
+    note = item_notes.note_for_item(aaron, groceries.file.id, item(groceries, "Milk").id)
+    sharing.share(aaron, groceries.file, "avery", "read")
+    client.force_login(avery)
+    page = client.get(f"/l/{groceries.file.id}/").content.decode()
+    assert f'href="/n/{note.id}/"' in page and "Add a note" not in page and "Open note" not in page
+    assert client.get(f"/n/{note.id}/").status_code == 200
+    resp = client.post(op_url(groceries), {"op": "note", "id": item(groceries, "Bananas").id}, follow=True)
+    assert "read this list but not edit it" in resp.content.decode()
+
+
 def test_bad_edits_come_back_as_messages(me, groceries):
     resp = me.post(op_url(groceries), {"op": "add", "text": "  "}, **FETCH)
     assert resp.status_code == 400 and "empty" in resp.json()["error"]
