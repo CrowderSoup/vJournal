@@ -1,14 +1,15 @@
 # Native sync server patch series
 
-These are **implementation diffs only**, exported from the supplied Django source.
-The complete server source has not been committed to this repository or pushed
-anywhere. No deployed server was changed.
+These are **implementation diffs only** against the vJournal Django app. Since
+November 9 they are cut from the `crowdersoup/native-sync` branch of
+`git.crowdersoup.com/CrowderSoup/vJournal`, based on upstream `main` at `6dff643`.
+That branch is the source of truth; this directory mirrors it. Nothing is merged
+or deployed (a merge to vJournal `main` deploys, so it waits for review).
 
 ## Apply on the laptop
 
-1. Back up your database and immutable file store. Use a clean branch of the
-   supplied vJournal source (the zip was locally recorded as `52e4f24`; this is
-   **not** an upstream commit identifier). Review each patch first.
+1. Back up your database and immutable file store. Use a clean branch of vJournal
+   `main` at `6dff643` (or review the `crowdersoup/native-sync` PR instead).
 2. From your Django checkout:
    ```sh
    git switch -c native-sync
@@ -52,7 +53,9 @@ anywhere. No deployed server was changed.
 - `0011_native_device_folder_policy`: nullable folder choices (`null` all, `[]` none),
   converting the previously unused empty-list placeholders to all. ACK atomically saves
   complete base pins, cursor and preferences for an owned, non-revoked device.
-- If upstream already used migration numbers 0009–0011, rename and adjust their
+- `0012_native_device_token_family`: nullable, indexed `SyncDevice.token_family`.
+  Devices bind to the DOT refresh-token family they registered with.
+- If upstream already used migration numbers 0009–0012, rename and adjust their
   dependency chain before applying; do not run two competing migrations.
 - The clock row is acquired **before** file locks. State, recipient events and
   watermark commit together. A plain PostgreSQL `BIGSERIAL`/`MAX(seq)` cursor is
@@ -64,10 +67,12 @@ anywhere. No deployed server was changed.
   grants, and reads storage while holding the lock. Correctness prototype, **not
   production-scale**: replace full fanout with targeted ACL-aware reconciliation
   without weakening transactional sequencing.
-- Device revoke currently marks registry state only; it does **not** revoke the
-  bearer/refresh family (stock client honors revoked ACK). Authorized ACK/base pins
-  and per-device folder preferences are implemented. Device-token binding, retention
-  expiry and real garbage collection remain follow-up work. Do not enable feed or blob
+- Device revoke ends the device's token family: `DELETE /api/devices/<id>` calls
+  DOT `revoke_family`, and the bearer check rejects any token whose family belongs
+  to a revoked device (also covering admin/shell revocations). Devices registered
+  before patch 0009 have no family and keep registry-only revocation; re-login them.
+  Authorized ACK/base pins and per-device folder preferences are implemented.
+  Retention expiry and real garbage collection remain follow-up work. Do not enable feed or blob
   GC until storage deletion, expiry and reachability/rollback safety are implemented. Persistent recipient state and UUID identities
   must survive any eventual log compaction.
 
@@ -112,8 +117,10 @@ never production credentials.
 See [API-CONTRACT](../docs/API-CONTRACT.md),
 [SERVER-CHANGES](../docs/SERVER-CHANGES.md) and [STATUS](../docs/STATUS.md).
 
-Validation on the box: **516 passed, 31 skipped**, including the actual CLI E2E;
-31 skips require PostgreSQL. `makemigrations --check --dry-run` is clean.
+Validation on November 9 (upstream `6dff643` + 0001–0009, PostgreSQL 18 with
+pgvector, as CI uses): **549 passed, 0 skipped**, including the interleaved
+commit-watermark lock test and the actual CLI E2E. `makemigrations --check
+--dry-run` is clean. The earlier box run was 516 passed / 31 skipped on SQLite.
 
 Patch0007 adds optional <=200-character display titles derived from the original note/
 list formatter metadata (including historical revisions), for metadata-only client search.
@@ -125,23 +132,23 @@ Strict rejection of legacy unbound scoped tokens would be a separate server poli
 
 ## Exact exported series
 
-All eight commits after local pristine52e4f24 through e7bc7d7 are included, uniformly
-re-exported together. Clean `git am` reproduced the **exact server HEAD tree**. Header
-series numbering is1/8–8/8; earlier partial exports had identical diffs but older
-series numbering. These local snapshot SHAs are audit references, not upstream refs:
+`git format-patch origin/main` from `crowdersoup/native-sync`; a clean `git am` onto
+`6dff643` reproduces that branch's tree exactly. Patches 0001–0008 are the earlier
+snapshot series, which applied to `6dff643` without conflicts.
 
-| Patch | Local commit | Purpose |
-|---|---|---|
-|0001|2566c61|Clock/journal/recipient state and hooks|
-|0002|ab89ea3|UUID identity and serialization regressions|
-|0003|f1443ea|DOT/oauthlib device compatibility bridge|
-|0004|eec2c89|Native API/CAS/ACL/SSE|
-|0005|558a159|Actual Rust CLI/Django HTTP E2E|
-|0006|a53e820|Legacy revision-zero guard|
-|0007|dec70be|Selective-sync display titles|
-|0008|e7bc7d7|Authorized monotonic ACK/base pins/folder persistence, migration0011|
+| Patch | Purpose |
+|---|---|
+|0001|Clock/journal/recipient state and hooks|
+|0002|UUID identity and serialization regressions|
+|0003|DOT/oauthlib device compatibility bridge|
+|0004|Native API/CAS/ACL/SSE|
+|0005|Actual Rust CLI/Django HTTP E2E|
+|0006|Legacy revision-zero guard|
+|0007|Selective-sync display titles|
+|0008|Authorized monotonic ACK/base pins/folder persistence, migration 0011|
+|0009|Device token-family binding and revocation, migration 0012|
 
 For PostgreSQL tests configure `DATABASE_URL` privately for an **isolated test server**
-(the original Forgejo CI shows the convention). Without it config.test_settings uses
-SQLite and skips31 PostgreSQL tests. Do not use a production database for the test run.
+(vJournal's `.forgejo/workflows/test.yml` shows the convention). Without it
+config.test_settings uses SQLite and skips 31 PostgreSQL tests. Do not use a production database for the test run.
 The E2E uses test_settings/temporary local storage regardless of your production backend.

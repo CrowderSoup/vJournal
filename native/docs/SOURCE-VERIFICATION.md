@@ -63,8 +63,8 @@ The locked DOT/oauthlib device path required a narrow compatibility bridge (resp
 scope extension, missing validator method, atomic single-use approved code). Existing
 PKCE/auth-code tests and refresh reuse-family invalidation still pass. See the patch
 README. Device ACK/base pins and persisted folder picks are now PATCH0008; selective sync
-is implemented in the client. Device-token binding and real feed/revision GC remain
-**PROPOSED**. No production server or real vault has been changed or exercised.
+is implemented in the client. Device token-family binding is PATCH0009. Real
+feed/revision GC remains **PROPOSED**. No production server or real vault has been changed or exercised.
 
 ## Existing Android app
 

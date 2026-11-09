@@ -40,8 +40,9 @@ private endpoint capability or OAuth credentials to JavaScript.
 
 ## Limits / checks next
 
-Native shell has not compiled/launched here (Rust1.90/WebKit prerequisites missing).
-No UI browser/native E2E, screenshot review, IME or mixed-newline testing yet. No creation,
+The native shell builds and runs on Linux (see src-tauri/README); one manual native run
+connected, opened a note and saved an edit to the server. No automated UI browser/native
+E2E, IME or mixed-newline testing yet. No creation,
 rename/delete, attachment preview, conflict-resolution UI, settings persistence or native
 login UX. On daemon restart click Reconnect; save buffers elsewhere first if needed.
 The CodeMirror bundle is ~637kB minified; split it before production packaging.

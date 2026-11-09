@@ -26,10 +26,11 @@ Unknown/non-owned device404, revoked403, ahead cursor400, regressing cursor409,
 invalid/unknown/duplicate pin or folder422. ACK409 is a normal error envelope, **not**
 a file Document. GET/PUT/DELETE file conflict handling remains separate.
 
-The stock client maps revoked-device ACK403 to terminal authorization loss. Registry
-revocation still does **not** revoke bearer/refresh families: bind token/device identity
-before calling this lost-device security protection. An unbound stolen bearer remains
-valid under original DOT scope/expiry rules. Do not copy `.vj` between devices.
+The stock client maps revoked-device ACK403 to terminal authorization loss. Since patch
+0009 a device is bound to the DOT refresh-token family it registered with; revoking it
+revokes that family and the bearer check rejects any token in it, so a lost device can
+no longer push. Devices registered before 0009 are unbound and keep registry-only
+revocation; re-login them. Do not copy `.vj` between devices.
 
 ## Client safety
 
@@ -69,6 +70,6 @@ an explicit history policy. Floor update/log pruning must be atomic with the clo
 recipient state and UUID graveyard survive. Define explicit inactive-device expiry,
 never prune an unexpired device's ancestor just because it is offline.
 
-Run PostgreSQL concurrency and S3 failure/retry tests, device/token binding and a
-backed-up staging pilot before enabling real pruning. Local `.vj/recovery` remains
+Run S3 failure/retry tests and a backed-up staging pilot before enabling real pruning
+(PostgreSQL concurrency and device/token binding are done). Local `.vj/recovery` remains
 unbounded; cache eviction is not secure erasure or recovery cleanup.

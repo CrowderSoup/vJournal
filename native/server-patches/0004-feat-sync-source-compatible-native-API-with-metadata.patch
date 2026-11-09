@@ -1,7 +1,7 @@
-From eec2c89596de9bae3876f4e4ee7875e8a01f22c0 Mon Sep 17 00:00:00 2001
+From 937d97294feb2d602160793861e8f4e61b63883f Mon Sep 17 00:00:00 2001
 From: CrowderSoupBot <CrowderSoupBot@users.noreply.github.com>
 Date: Sun, 8 Nov 2026 21:58:34 -0700
-Subject: [PATCH 4/8] feat(sync): source-compatible native API with metadata
+Subject: [PATCH 4/9] feat(sync): source-compatible native API with metadata
  CAS, ACLs and SSE
 
 ---
@@ -1026,3 +1026,6 @@ index f5efc5f..69d618b 100644
      path("o/token/", NativeTokenView.as_view()),
      path("o/device-authorization/", NativeDeviceAuthorizationView.as_view()),
      path("healthz", healthz),
+-- 
+2.56.0
+

@@ -1,15 +1,17 @@
-# Excluded Tauri v2 desktop shell — not built on this box
+# Excluded Tauri v2 desktop shell
 
-This standalone Cargo workspace is deliberately **excluded from the root workspace**.
-The CLI/daemon still builds/tests with system Rust1.85.1. Current pinned Tauri2.12.5 /
-tauri-build2.7.4 require **Rust>=1.90**; dependency resolution succeeded, but actual
-`cargo check` stopped at those MSRV checks. The independent Cargo.lock is committed.
-Serde1.0.228 is shared with the core; all155 core Rust tests still pass on1.85.1.
+This standalone Cargo workspace is deliberately **excluded from the root workspace**:
+Tauri 2.12 needs **Rust>=1.90**, while the core stays on 1.85. It has its own Cargo.lock.
 
-Linux apt access failed through the box proxy (HTTP500); GTK/WebKit dev prerequisites
-are not installed. No signatures/proxy protections were weakened. Native Rust types,
-bundling, platform CSP behavior and runtime have **not** been validated here; only
-manifest resolution and rustfmt were checked. UI builds independently.
+**Linux (verified November 9 on Arch, aarch64, Rust 1.99, WebKitGTK 4.1):** `cargo
+clippy -D warnings` is clean, `npm --prefix ui run tauri:build` produces
+`target/release/vj-desktop`, and the release app connected over IPC to a daemon synced
+with patched Django on PostgreSQL: it listed the vault, opened a note from the switcher,
+and an edit saved with Ctrl-S reached the server. `icons/icon.png` is a placeholder.
+
+**Not yet verified:** macOS and Windows builds, installers/bundling (disabled), signing,
+IME and mixed-newline editing, and close-with-unsaved-buffer behavior. CI only checks
+this crate's formatting.
 
 ## Laptop
 1. Install Rust>=1.90 and platform tooling per https://v2.tauri.app/start/prerequisites/
@@ -21,8 +23,7 @@ manifest resolution and rustfmt were checked. UI builds independently.
 2. From repo root, build/install `vj`; start the mock server and
    `vj --vault /absolute/disposable-vault sync --daemon` in separate terminals.
 3. `npm --prefix ui ci`, then `npm --prefix ui run tauri:dev`. Enter that absolute vault.
-4. `cargo check --manifest-path src-tauri/Cargo.toml --locked` and review errors before
-   treating this as a compiling native product. Then `npm --prefix ui run tauri:build`.
+4. `npm --prefix ui run tauri:build` for a release binary in `src-tauri/target/release/`.
    Bundling/installers are disabled in the config; signing/updaters are not set up.
 
 `rpc` forwards typed `vj-ipc::Call`; subscribe/unsubscribe own bounded cancellable

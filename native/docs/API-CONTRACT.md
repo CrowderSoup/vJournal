@@ -13,9 +13,10 @@ Reconciled November 8, 2026 (MST). Verification labels:
 | `/o/` routes, scope, refresh rotation/reuse protection, PKCE settings | SOURCE; device compatibility bridge is PATCH |
 | Existing `/api/vault/{plan,push,ack,wait}` personal-token protocol | SOURCE; separate protocol, not used by this client |
 | All native `/api/sync/*`, `/api/files/*`, `/api/devices*` routes and JSON/header/status contracts below | PATCH; real Rust CLI E2E + Django tests |
-| Commit-ordered journal, metadata CAS, recipient tombstones, UUID graveyard | PATCH; PostgreSQL concurrency test included but not run locally |
+| Commit-ordered journal, metadata CAS, recipient tombstones, UUID graveyard | PATCH; PostgreSQL concurrency test passes on PostgreSQL 18 |
 | Device ACK/base pins and folder preference persistence | PATCH0008; typed client/mock tests |
-| Device/token binding and real-server retention GC | PROPOSED |
+| Device/token-family binding and revocation | PATCH0009; Django tests + live CLI pilot |
+| Real-server retention GC | PROPOSED |
 
 No production server, account or real vault was changed. See
 [SOURCE-VERIFICATION](SOURCE-VERIFICATION.md), [SERVER-CHANGES](SERVER-CHANGES.md)
@@ -63,7 +64,7 @@ not an original production API. The real Django local-store E2E exercises this e
 | `POST api/devices` | `{"name":"laptop"}` | 200 Device `{"id":"uuid","name":"laptop"}` | 401; 422 invalid name |
 | `GET api/devices/{uuid}` | none | DeviceState (RETENTION.md) | 404 non-owned/unknown; 401 |
 | `POST api/devices/{uuid}/ack` | DeviceAck (RETENTION.md) | 200 DeviceState | 400 ahead; 409 regression (error, not Document); 422 pins/folders; 403 revoked; 404; 401 |
-| `DELETE api/devices/{uuid}` | none | `{"revoked":true}` (registry only) | 404 unknown/not owned; 401 |
+| `DELETE api/devices/{uuid}` | none | `{"revoked":true}`; revokes the device's bound token family (unbound pre-0009 devices: registry only) | 404 unknown/not owned; 401 |
 | `GET api/sync/stream` | `Last-Event-ID: N` | `text/event-stream`, `event: change`, `id: N`, `data: N` | 401; reconnect on stream closure/error |
 | `POST o/device-authorization/` | form: `client_id=vj-cli`, `scope=vjournal`, `resource=<base>/api/sync` | DeviceCode (below) | HTTP errors |
 | `POST o/token/` | form: `grant_type=urn:ietf:params:oauth:grant-type:device_code`, `client_id=vj-cli`, `device_code=...`, `resource=<base>/api/sync` | Token (below) | 400 `{"error":"authorization_pending"}` / `slow_down`; otherwise login fails |

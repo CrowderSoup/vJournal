@@ -1,39 +1,50 @@
-# Overnight handoff — November 8, 2026 (MST)
+# Handoff — November 9, 2026 (MST)
 
 **Tested development foundation, not production-ready.** Do not start with irreplaceable
-notes. Supplied Django source was reconciled and changed **locally only**; this repo
-contains implementation format-patches, never the complete server tree. No deployment,
-real vault, collaborator or existing Android code was changed. The spec's week of
-zero-lost-edit daily use has **not** been satisfied by automated tests.
+notes. The repo now lives at `git.crowdersoup.com/CrowderSoup/vj` (GitHub copy retired).
+Server changes live on the vJournal branch `crowdersoup/native-sync` (PR, **not merged**:
+a merge to vJournal `main` deploys). No deployment, real vault, collaborator or Android
+code was changed. The spec's week of zero-lost-edit daily use has **not** started.
 
-## Aaron's morning checklist — in order
+## Yesterday's checklist — results
 
-1. **Review/apply the eight server patches on a clean branch first.** Back up database
-   and immutable storage; follow [server-patches/README](../server-patches/README.md).
-   Resolve migration-number/context conflicts deliberately, run migrations0009–0011,
-   register default public client `vj-cli`, configure actual `PUBLIC_URL`. Keep native
-   sync disabled except in isolated staging until the remaining checks pass.
-2. **Run the real PostgreSQL + staging storage/proxy tests.** All31 local skips need
-   Postgres, including the deliberately interleaved commit-watermark lock test. Use an
-   isolated test `DATABASE_URL`, not production. Review full-user×file reconciliation
-   and storage under the global clock: correctness-first, not production-scale. Exercise
-   ASGI SSE/current ACLs and local/S3 immutable storage failures before rollout.
-3. **Verify OAuth policy/security.** DOT3.4.1/oauthlib4.0.1 device compatibility bridge,
-   PKCE settings, rotating refresh/reuse protection, exact deployment-prefix audience.
-   DOT accepts legacy empty resource lists as unrestricted. Device registry revocation
-   stops this client at ACK but **does not revoke bearer/refresh families**; implement
-   token/device binding before claiming lost-device logout. Keep real GC disabled.
-4. **Run a disposable two-device CLI pilot with backups.** Start with the mock, then
-   patched Django; test offline edits, 410/snapshot, move/share/revoke, list-ID and
-   cross-section merges, conflicts, selective folders/lazy open and process-kill
-   recovery. Inspect `.vj/recovery`; do not delete it. The actual CLI/Django E2E passes,
-   but this is not a substitute for the week-of-daily-use gate.
-5. **Try UI, then build the native shell on the laptop.** Node24: `npm --prefix ui ci`
-   and `npm --prefix ui run dev` opens the memory-only demo. Native Tauri2.12 requires
-   Rust>=1.90 and platform libraries; follow [src-tauri/README](../src-tauri/README.md).
-   Start the daemon separately and connect an absolute test vault. Verify native
-   commands/events/CSP, keyboard/IME/mixed-newline behavior, dirty-buffer races/close
-   behavior and visual layout. Native runtime/browser UI E2E are not yet validated.
+1. **Server patches: applied.** All eight applied cleanly onto upstream `main`
+   (`6dff643`, which already includes item notes) with no conflicts; migrations
+   0009–0011 don't collide with upstream's 0008. Patch 0009 was added (below).
+2. **PostgreSQL: done.** Against PostgreSQL 18 + pgvector (CI's image), **549 passed, 0
+   skipped**, including the interleaved commit-watermark lock test and the real CLI
+   E2E. Staging storage/proxy and S3 failure tests are **still open**.
+3. **OAuth/security: main gap closed.** A live pilot showed a revoked device could
+   still push. Patch 0009 binds each device to its DOT refresh-token family; revoking
+   the device revokes the family, and the bearer check rejects any token in a revoked
+   device's family. Verified by Django tests and live. Still open: DOT accepting
+   legacy empty-resource tokens as unrestricted, and a human review of PKCE/DOT settings.
+4. **Two-device pilot: done, mock and patched Django on PostgreSQL.** Passing:
+   different-line merges, same-line conflict copies (nothing lost), list check +
+   cross-section add with IDs kept, folder create/move/delete, delete-vs-edit keeps
+   the edit, three random `kill -9`s of a live daemon mid-burst (450 notes converged),
+   selective folders/lazy download/clean evict, live SSE wakeup of a web edit (~4 s,
+   600 s timer), share/edit/unshare with a recipient (unsynced recipient words kept
+   in a conflict copy; nothing leaked to the owner), device revoke. One adjacent-line
+   web/local edit pair produced a conflict copy rather than a merge: conservative by
+   design, nothing lost. `.vj/recovery` was inspected and left intact.
+5. **UI + native shell: built and run on Linux.** UI checks pass. The native shell
+   compiled for the first time after three fixes (Result-returning command, missing
+   icon, wrong before-command path); the release app connected to the live daemon,
+   opened a note via the switcher and saved an edit that reached Django. Fixed on
+   the way: switcher had no Enter/arrow keys; opened notes didn't take focus.
+
+## Still yours, in order
+
+1. Review and merge the vJournal `crowdersoup/native-sync` PR **when you mean to
+   deploy**: run `register_native_client`, set `PUBLIC_URL`, keep
+   `NATIVE_SYNC_ENABLED=false` in production until staging passes. Back up first.
+2. Staging: ASGI SSE behind kamal-proxy, S3 immutable storage failures, and an
+   idle-connection check through the proxy (one local login hit a transport race; the
+   CLI now retries, but confirm through the real proxy).
+3. Start the week of real daily use on a **copy** of a vault with two devices.
+4. Build/run the desktop app on macOS (and Windows if you care), check IME and
+   close-with-unsaved-buffer behavior, and replace the placeholder icon.
 
 ## Done, crate by crate
 
@@ -50,26 +61,27 @@ zero-lost-edit daily use has **not** been satisfied by automated tests.
 
 ## Tested
 
-- **155 Rust tests pass** on system Rust/cargo1.85.1; Windows excludes four Unix-only
-  tests (151). Fmt, locked workspace build/test and clippy all-targets `-D warnings`
+- **155 Rust tests pass** on Rust 1.85.1 (re-run November 9 on Linux aarch64); Windows
+  excludes four Unix-only tests (151). Fmt, locked workspace build/test and clippy all-targets `-D warnings`
   pass. GitHub CI ran Linux/macOS/Windows; a macOS canonical temp-path IPC issue was
   found there and fixed without weakening endpoint authentication. Since the move to
   Forgejo (November 9) CI is **Linux only**: macOS/Windows paths are no longer exercised.
 - Ten properties additionally ran at `PROPTEST_CASES=4096`: **40,960 accepted generated
   cases**, plus fixed regressions. Coverage is not a proof against all lost edits.
-- **516 Django tests pass, 31 PostgreSQL-only skipped**, re-run with actual `VJ_CLI`.
+- **549 Django tests pass, 0 skipped on PostgreSQL 18** (upstream `6dff643` + patches
+  0001–0009) with actual `VJ_CLI`. Earlier box run: 516 passed / 31 skipped on SQLite.
   Migration dry-run/check is clean. **Real CLI E2E passes** against live patched Django,
   SQLite/local storage: real device approval/refresh, byte-exact note/list pull,
   independent adjacent local/web merge, list toggle, immutable revisions/no-op PUT and
   registered-device ACK. No production users/credentials/storage used.
-- All **eight commits after pristine52e4f24 through e7bc7d7** are uniformly exported as
-  patch0001–0008. Clean `git am` on the pristine snapshot reproduces the exact tested
-  server tree; source checkout is clean and has no remote.
+- Patches 0001–0009 are `git format-patch` of the vJournal `crowdersoup/native-sync`
+  branch; clean `git am` onto `6dff643` reproduces its tree exactly.
 - **28 UI unit tests pass** (15 real Python list fixtures, checkbox-byte preservation,
   CRLF CodeMirror, tree, demo CAS/ACL/search/lazy/events). `svelte-check`: zero errors
   and warnings. Prettier and static `npm run build` pass. Separate UI CI added.
-- Native Tauri dependency resolution/manifest/rustfmt checked, **not native compilation
-  or launch**. Root workspace explicitly excludes src-tauri; independent lockfile kept.
+- Native Tauri shell compiles (clippy `-D warnings`) and its release build runs on Linux
+  against a live daemon; see [src-tauri/README](../src-tauri/README.md). macOS/Windows
+  unverified. Root workspace excludes src-tauri; independent lockfile kept.
 
 ## Frontend scaffold
 
@@ -83,9 +95,13 @@ is isolated memory only, cleared on refresh. Native commands/Channels delegate t
 
 ## Stubbed / known limits / next development
 
-- **Native shell unbuilt:** pinned Tauri2.12 needs Rust1.90; box is1.85.1. Apt proxy
-  returnedHTTP500, so GTK/WebKit dev libraries were not installed. Do not infer a
-  successful native build from frontend CI. Review platform CSP/navigation/packaging.
+- **Native shell:** built and run on Linux only; no bundling/signing, placeholder icon,
+  CI only checks its formatting. Review platform CSP/navigation/packaging.
+- **CI is Linux-only** on the Forgejo NUC runner; macOS/Windows paths (named pipes,
+  macOS socket paths) are no longer exercised automatically.
+- The daemon's Unix socket lives under `.vj`, so a vault at a long path (over ~100
+  bytes) can't start the daemon. Documented in IPC.md; a runtime-dir fallback would fix it.
+- `vj status | head` panics on the closed pipe instead of exiting quietly (cosmetic).
 - UI has no durable draft persistence, creation/rename/delete, attachment preview,
   native login, settings persistence or conflict-resolution UX. Unsaved buffers can be
   lost on crash/reload; beforeunload is best effort. Remote-rename draft discoverability,
@@ -96,7 +112,7 @@ is isolated memory only, cleared on refresh. Native commands/Channels delegate t
 - **Real-server/local-recovery GC not implemented.** ACK/base pins/folder persistence
   and mock GC are implemented ([RETENTION](RETENTION.md)); real FileStore has no delete
   method. Add tested storage deletion + durable postcommit queue/reachability recheck,
-  explicit expiry/history policy and token-device binding before pruning. Recipient
+  explicit expiry/history policy before pruning (token-device binding is patch 0009). Recipient
   state/UUID graveyard survive compaction. Recovery storage currently grows unbounded.
 - Linux keyutils credentials are session-lifetime; persistent Secret Service backend is
   future work. Mock OAuth is fake/single-user/loopback, never production authentication.
@@ -110,7 +126,7 @@ is isolated memory only, cleared on refresh. Native commands/Channels delegate t
   Rust/WorkManager/DocumentsProvider. Tauri Android is future separate integration;
   iOS out of scope. No signing changes made.
 
-After the morning checks: target large-vault journal performance, durable UI drafts/
+Next development: target large-vault journal performance, durable UI drafts/
 conflict recovery, persistent credentials/device security, safe retention lifecycle,
 installer/service packaging, then Android background prototype. Nothing automatically
 installs a user service or changes a deployed server.

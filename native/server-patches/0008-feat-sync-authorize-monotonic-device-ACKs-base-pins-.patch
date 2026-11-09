@@ -1,7 +1,7 @@
-From e7bc7d77d2f38a35974dba2c1310e758b77502f4 Mon Sep 17 00:00:00 2001
+From e0b917841327154f498ece2b0b7a38e99f647596 Mon Sep 17 00:00:00 2001
 From: CrowderSoupBot <CrowderSoupBot@users.noreply.github.com>
 Date: Sun, 8 Nov 2026 22:35:14 -0700
-Subject: [PATCH 8/8] feat(sync): authorize monotonic device ACKs, base pins
+Subject: [PATCH 8/9] feat(sync): authorize monotonic device ACKs, base pins
  and folder preferences
 
 ---
@@ -283,3 +283,6 @@ index 53eb483..6dc2285 100644
 +    for folders in ["Notes", ["../bad"], [True]]:
 +        assert ack_device(c, device, 0, [], folders).status_code == 422
 +    assert ack_device(c, device, True, []).status_code == 400
+-- 
+2.56.0
+

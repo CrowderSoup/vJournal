@@ -85,8 +85,8 @@ Cmd-K/Ctrl-K switcher, guarded saves, lazy note open and folder choices. Demo ed
 clear on refresh; unsaved native drafts are not crash-persistent either.
 
 The [Tauri2 shell](src-tauri/README.md) delegates all native commands/events to `vj-ipc`.
-It is **excluded from the default workspace and not built here**: current Tauri needs
-Rust>=1.90 and platform libraries; Linux apt was unavailable. On a prepared laptop:
+It is **excluded from the default workspace** because current Tauri needs Rust>=1.90
+and platform libraries. It builds and runs on Linux; macOS/Windows are unverified:
 `npm --prefix ui run tauri:dev`, start the CLI daemon separately, and connect an absolute
 disposable vault path. See [ui/README](ui/README.md) for tested vs untested limits.
 
@@ -133,9 +133,10 @@ in `docs/`. The existing Django `android/` is an unchanged TWA wrapper, not offl
 Read [server-patches/README.md](server-patches/README.md) before applying. Eight reviewable
 patches add migrations, serialized journal/watermark, per-recipient snapshots/tombstones,
 metadata CAS, file/revision/device/SSE routes and a narrowly scoped DOT/oauthlib device
-compatibility bridge. Sync is disabled by default. Production review, PostgreSQL lock
-validation, device-token binding and real GC/expiry policy remain necessary. Durable
-ACK/base pins and folder preference persistence are implemented in patch0008.
+compatibility bridge. Sync is disabled by default. Production review and real
+GC/expiry policy remain necessary. Durable ACK/base pins and folder preference
+persistence are patch 0008; device token-family revocation is patch 0009. The full
+Django suite passes on PostgreSQL, including the commit-watermark lock test.
 
 The patched server passed **516 tests, 31 PostgreSQL-only skips**, including a real
 `vj` subprocess against live HTTP, SQLite and local storage: device approval, refresh,

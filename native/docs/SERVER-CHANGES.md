@@ -110,5 +110,6 @@ pins and retained feed references. Preserve recipient state/UUID graveyard after
 compaction; publish floor + delete log rows under the clock. The original FileStore
 has no delete method: add tested local/S3 deletion and durable post-commit work queue,
 with locked reachability recheck and retry safety. Define explicit device expiry and
-history policy, never assume offline unsent work may be erased. Device-token binding,
-Postgres/S3 fault tests and backed-up staging review precede production pruning.
+history policy, never assume offline unsent work may be erased. S3 fault tests and
+backed-up staging review precede production pruning (device-token binding is patch
+0009; the PostgreSQL concurrency test passes).

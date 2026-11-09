@@ -1,7 +1,7 @@
-From 2566c6124635fb91009abb8985f5bc4900576eed Mon Sep 17 00:00:00 2001
+From dcb4768f07d695d0dd55ed8f23a5a11e1278828a Mon Sep 17 00:00:00 2001
 From: CrowderSoupBot <CrowderSoupBot@users.noreply.github.com>
 Date: Sun, 8 Nov 2026 21:40:40 -0700
-Subject: [PATCH 1/8] feat(sync): serialized journal, per-recipient tombstones
+Subject: [PATCH 1/9] feat(sync): serialized journal, per-recipient tombstones
  and complete ORM write hooks
 
 ---
@@ -823,3 +823,6 @@ index c9817ff..3d32bf6 100644
 +
 +# Enable only after applying native-sync migrations and reviewing the API contract.
 +NATIVE_SYNC_ENABLED = env.bool("NATIVE_SYNC_ENABLED", default=False)
+-- 
+2.56.0
+

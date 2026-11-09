@@ -1,7 +1,7 @@
-From f1443eaa4de8104aa01895990dcc5cfb8cefc7cf Mon Sep 17 00:00:00 2001
+From 1b08cc8af6b2a6db088e655b0c46bf1a17ee262b Mon Sep 17 00:00:00 2001
 From: CrowderSoupBot <CrowderSoupBot@users.noreply.github.com>
 Date: Sun, 8 Nov 2026 21:56:56 -0700
-Subject: [PATCH 3/8] feat(auth): secure native device grants with DOT oauthlib
+Subject: [PATCH 3/9] feat(auth): secure native device grants with DOT oauthlib
  compatibility bridge
 
 ---
@@ -199,3 +199,6 @@ index 43a5444..f5efc5f 100644
      path("healthz", healthz),
      path("", include("apps.web.urls")),
      path("", include("apps.accounts.urls")),
+-- 
+2.56.0
+

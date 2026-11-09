@@ -1,7 +1,7 @@
-From 558a159460994a8eb0acdbde441db24e9ebaad8b Mon Sep 17 00:00:00 2001
+From 06b554b3fb2368f8fd4b16d3f526b944fc1469bc Mon Sep 17 00:00:00 2001
 From: CrowderSoupBot <CrowderSoupBot@users.noreply.github.com>
 Date: Sun, 8 Nov 2026 21:58:38 -0700
-Subject: [PATCH 5/8] test(sync): exercise real Rust CLI against Django device
+Subject: [PATCH 5/9] test(sync): exercise real Rust CLI against Django device
  auth and local storage
 
 ---
@@ -102,3 +102,6 @@ index 0000000..b9a0015
 +    assert "Plan.md" in cli("search", "web")
 +    assert cli("conflicts").strip() == ""
 +    cli("status", "--scan")
+-- 
+2.56.0
+

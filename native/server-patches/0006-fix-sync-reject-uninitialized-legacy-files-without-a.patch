@@ -1,7 +1,7 @@
-From a53e8203138c8cda5ab56e2705b7dd54a8850996 Mon Sep 17 00:00:00 2001
+From 0d82fd3dc02a1279e8afa96cda4c609d236020a8 Mon Sep 17 00:00:00 2001
 From: CrowderSoupBot <CrowderSoupBot@users.noreply.github.com>
 Date: Sun, 8 Nov 2026 22:00:04 -0700
-Subject: [PATCH 6/8] fix(sync): reject uninitialized legacy files without a
+Subject: [PATCH 6/9] fix(sync): reject uninitialized legacy files without a
  CAS image
 
 ---
@@ -44,3 +44,6 @@ index 159e549..b21e387 100644
 +        ).status_code
 +        == 404
 +    )
+-- 
+2.56.0
+
