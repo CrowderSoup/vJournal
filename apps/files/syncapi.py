@@ -328,6 +328,9 @@ def file(request, user, file_id):
             if current.deleted_at is not None and role != permissions.OWNER:
                 raise PermissionDenied
             image = metadata(user, current)
+            if image is None:
+                # Uninitialized legacy rows have no immutable revision/CAS image.
+                raise File.DoesNotExist
             if current.revision != base or image["version"] != version:
                 return JsonResponse(_document(user, current), status=409)
         if request.method == "DELETE":

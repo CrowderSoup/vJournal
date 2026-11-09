@@ -438,3 +438,16 @@ def test_sse_nudge_and_midstream_oauth_revocation(owner, monkeypatch):
         await iterator.aclose()
 
     asyncio.run(consume())
+
+
+def test_uninitialized_legacy_row_is_not_a_native_document(owner):
+    c = authenticated(owner)
+    file = File.objects.create(owner=owner, name="Pending.md", kind=File.Kind.NOTE)
+    assert c.get(f"/api/files/{file.id}").status_code == 404
+    assert write(c, file.id, path="Pending.md").status_code == 404
+    assert (
+        c.delete(
+            f"/api/files/{file.id}", headers={"If-Match": '"0"', "X-VJ-Version": "0"}
+        ).status_code
+        == 404
+    )
