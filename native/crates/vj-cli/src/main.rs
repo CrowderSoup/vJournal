@@ -64,7 +64,8 @@ enum Command {
 #[tokio::main]
 async fn main() {
     if let Err(error) = run().await {
-        eprintln!("vj: {error}");
+        // Alternate form prints the cause chain (e.g. why transport failed).
+        eprintln!("vj: {error:#}");
         std::process::exit(1);
     }
 }
@@ -101,6 +102,9 @@ async fn run() -> Result<()> {
                 match unauthenticated.poll_token(&code.device_code).await {
                     Ok(t) => break t,
                     Err(ApiError::AuthorizationPending) => continue,
+                    // A poll can race the server closing an idle pooled
+                    // connection; the grant is still pending, so poll again.
+                    Err(ApiError::Transport(_)) => continue,
                     Err(ApiError::SlowDown) => {
                         interval = interval.saturating_add(5).min(300);
                         continue;
