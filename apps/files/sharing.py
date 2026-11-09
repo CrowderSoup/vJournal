@@ -135,6 +135,14 @@ def _folder_roles_for(user) -> dict:
         s.folder_id: s.role
         for s in Share.objects.filter(user=user, folder__isnull=False).exclude(folder__owner=user)
     }
+    # A list shared on its own brings its notes folder (permissions.folder_role).
+    list_roles = dict(
+        Share.objects.filter(user=user, file__isnull=False, file__deleted_at__isnull=True)
+        .exclude(file__owner=user)
+        .values_list("file_id", "role")
+    )
+    for folder_id, list_id in Folder.objects.filter(notes_for_id__in=list_roles.keys()).values_list("id", "notes_for_id"):
+        frontier[folder_id] = permissions.strongest(frontier.get(folder_id), list_roles[list_id])
     while frontier:
         nxt: dict = {}
         for folder_id, role in frontier.items():

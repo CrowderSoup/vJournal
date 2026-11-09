@@ -5,7 +5,11 @@ tools. A person's role on a file is the strongest of:
 
 - owner, if it's theirs;
 - a share on the file itself;
-- a share on its folder or any folder above it.
+- a share on its folder or any folder above it;
+- a share on a list, for that list's notes folder and everything in it
+  (the folder vJournal made for the list's item notes; see
+  Folder.notes_for). A note attached to a shared list's item opens for
+  everyone the list is shared with, as they hold the list.
 
 Roles are worked out on every request, so removing a share takes effect
 immediately.
@@ -35,7 +39,13 @@ def folder_role(user, folder) -> str | None:
 
     chain = ancestors(folder)
     roles = Share.objects.filter(user=user, folder__in=chain).values_list("role", flat=True)
-    return strongest(None, *roles)
+    # The folder, or one above it, holds a list's notes, and that list is
+    # shared with them directly. (A list shared through its folder already
+    # covers its notes folder, which sits beside it.)
+    via_list = Share.objects.filter(
+        user=user, file__notes_folders__in=chain, file__deleted_at__isnull=True
+    ).values_list("role", flat=True)
+    return strongest(None, *roles, *via_list)
 
 
 def file_role(user, file) -> str | None:

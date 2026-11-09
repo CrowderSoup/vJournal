@@ -31,7 +31,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
-from apps.files import daily, editing, listfmt, services, sharing
+from apps.files import daily, editing, item_notes, listfmt, services, sharing
 from apps.files import reading
 from apps.files import search as note_search
 from apps.files.models import File
@@ -148,6 +148,12 @@ def _run(fn, args, kwargs):
 def _list_result(user, state) -> dict:
     data = state.as_dict()
     data["path"] = display_path(user, state.file)
+    # An item's note as a path this person can pass to read_note, or null
+    # if it has none they can open.
+    attached = item_notes.notes_for_items(user, state.file, state.doc)
+    for item in data["items"]:
+        found = attached.get(item["id"])
+        item["note"] = display_path(user, found.file) if found else None
     return data
 
 
@@ -173,7 +179,8 @@ def list_files(user) -> dict:
 @tool(READ_ONLY)
 def get_list(user, list: str) -> dict:
     """Read a list: its title, current revision, and items (id, text, checked,
-    section). `list` is a path such as "Groceries" or
+    section, note). `note` is the path of the item's note, for read_note, or
+    null. `list` is a path such as "Groceries" or
     "Shared/aaron/Household/Groceries", or a list id."""
     file = resolve_file(user, list)
     return _list_result(user, services.get_list(user, file.id))
@@ -377,6 +384,19 @@ def update_item(
     if not ops:
         raise ToolError("give new text, or move=true with a section, or both")
     return _edit(user, list, ops, base_revision)
+
+
+@tool(EDIT)
+def note_for_item(user, list: str, item_id: str) -> dict:
+    """The note attached to a list item, made (empty) if it has none. Use it
+    for details that don't fit in an item: a recipe, a link, a gift idea's
+    sizes. Returns the note's `path` and whether it was `created`; write to
+    it with append_to_note or update_note. New notes go in the list's notes
+    folder, which is shared with whoever the list is shared with."""
+    file = resolve_file(user, list)
+    before = item_notes.notes_for_items(user, file, services.get_list(user, file.id).doc).get(item_id)
+    note = item_notes.note_for_item(user, file.id, item_id)
+    return {"id": str(note.id), "path": display_path(user, note), "created": before is None}
 
 
 @tool(DESTRUCTIVE)

@@ -29,7 +29,7 @@ from django.utils.html import escape, strip_tags
 from django.utils.safestring import mark_safe
 from django.views.decorators.http import require_POST
 
-from apps.files import daily, editing, listfmt, notefmt, permissions, reading, services, sharing
+from apps.files import daily, editing, item_notes, listfmt, notefmt, permissions, reading, services, sharing
 from apps.files import search as note_search
 from apps.files.models import File, Folder, NoteMeta, Tag
 from apps.files.notes import content_type_for, note_title
@@ -143,6 +143,8 @@ def list_op(request, file_id):
     """One edit from a form: toggle, add, rename, move, remove, clear_checked,
     set_title. Background requests get the re-rendered items back; plain
     form posts are redirected to the list."""
+    if request.POST.get("op") == "note":
+        return _item_note(request, file_id)
     ops = _ops_from_form(request.POST)
     background = request.headers.get("X-Requested-With") == FETCH_HEADER
     try:
@@ -157,6 +159,20 @@ def list_op(request, file_id):
     if background:
         return JsonResponse(_fragment(request, state))
     return redirect("list", file_id=file_id)
+
+
+def _item_note(request, file_id):
+    """Open the item's note, making it first if there isn't one. A new note
+    opens in the editor."""
+    try:
+        note = item_notes.note_for_item(request.user, file_id, request.POST.get("id", ""))
+    except File.DoesNotExist:
+        raise Http404 from None
+    except (listfmt.ListFormatError, listfmt.ItemNotFound, PermissionDenied, ValidationError) as exc:
+        messages.error(request, _message(exc))
+        return redirect("list", file_id=file_id)
+    url = reverse("note", args=[note.id])
+    return redirect(f"{url}?edit=1" if note.revision == 1 and not get_store().get(note.storage_key).strip() else url)
 
 
 @login_required
@@ -520,8 +536,18 @@ def note_detail(request, file_id):
             "can_edit": entry.role in (permissions.OWNER, permissions.EDIT),
             "is_owner": entry.role == permissions.OWNER,
             "path_without_md": entry.path.removesuffix(".md"),
+            "from_list": _from_list(request.user, file),
         },
     )
+
+
+def _from_list(user, note):
+    """The list and item a note belongs to, for "From Camping trip · Tent"."""
+    found = item_notes.list_for_note(user, note)
+    if found is None:
+        return None
+    lst, item = found
+    return {"id": lst.id, "title": services.get_list(user, lst.id).doc.title, "item": item.text if item else ""}
 
 
 @login_required
@@ -754,6 +780,9 @@ def _get_list(request, file_id) -> services.ListState:
 
 
 def _list_context(request, state) -> dict:
+    attached = item_notes.notes_for_items(request.user, state.file, state.doc)
+    for item in state.doc.items:
+        item.attached = attached.get(item.id)
     return {
         "state": state,
         "path": display_path(request.user, state.file),
@@ -762,6 +791,7 @@ def _list_context(request, state) -> dict:
         "groups": _grouped(state.doc),
         "sections": state.doc.sections(),
         "checked_count": sum(1 for i in state.doc.items if i.checked),
+
         "shared_with": _shared_with(request.user, state.file),
     }
 
@@ -804,7 +834,7 @@ def _ops_from_form(data) -> list[dict]:
         # double tap or a stale page can't flip it back.
         return [{"op": "uncheck" if data.get("checked") == "1" else "check", "id": data.get("id", "")}]
     op = {"op": kind}
-    for field in ("id", "text", "title"):
+    for field in ("id", "text", "title", "note"):
         if data.get(field) is not None:
             op[field] = data[field]
     if kind in ("add", "move"):
