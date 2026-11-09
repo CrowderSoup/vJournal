@@ -1,4 +1,4 @@
-# Selective sync — engine foundation
+# Selective sync — CLI, IPC and engine
 
 Folder picks live in each device/vault's private SQLite settings. `None` means all;
 an empty list means metadata only. Picks use NFC/lowercase folder-prefix boundaries,
@@ -23,8 +23,33 @@ eviction into a server DELETE. Changed targets fail closed; dirty bytes are neve
 Preimage/recovery backups remain: eviction is **not secure erasure or recovery GC**.
 If an external editor creates a metadata-only path without downloading first, sync
 stops instead of merging against a fake empty base; move those bytes aside, download,
-then deliberately merge them. CLI/IPC commands are the next integration step.
+then deliberately merge them.
 
 Eight protocol regressions verify zero content GETs for excluded metadata, title-only
 search/update, unchanged folder materialization, latest download/pinning, revocation/
 delete without content, ignored-file safety, dirty eviction refusal and crash recovery.
+
+## Commands
+
+```sh
+vj --vault ./demo-vault folders              # null = all; [] = metadata only
+vj --vault ./demo-vault folders Notes Work   # include these folder trees
+vj --vault ./demo-vault folders --none
+vj --vault ./demo-vault sync
+vj --vault ./demo-vault search titleword
+vj --vault ./demo-vault download Other/N.md  # fetch latest and keep offline
+vj --vault ./demo-vault evict Other/N.md     # clean + excluded only
+vj --vault ./demo-vault folders --all
+```
+
+Folder/cache commands route through live daemon IPC when available, never start a
+second engine. Without a daemon they acquire the same engine lock. `status` reports
+`metadata_only` separately from queued edits. Folder changes queue an async sync wake;
+existing bytes stay until explicitly evicted. A stale killed-daemon endpoint is probed
+before falling back to an exclusive engine.
+
+Typed IPC adds get_folders/set_folders/download/evict. `read_note` automatically
+materializes a metadata-only note; files entries expose `local` and optional `title`.
+Create-only writes against an existing metadata row fail409 before touching disk.
+Real CLI/daemon subprocess tests cover policy, title search, lazy open, dirty eviction
+refusal and routing cache commands while the daemon owns the engine.

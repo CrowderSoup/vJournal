@@ -221,3 +221,111 @@ async fn daemon_ipc_edits_search_events_conflicts_and_restart() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn selective_cli_metadata_search_download_and_clean_eviction() {
+    let h = Harness::new().await;
+    h.server.seed("Notes/A.md", Kind::Note, b"selected");
+    let other = h.server.seed(
+        "Other/B.md",
+        Kind::Note,
+        b"---\ntitle: Searchtitleword\n---\nbodyword",
+    );
+    h.run(&["folders", "Notes"]);
+    h.run(&["sync"]);
+    assert!(h.vault.path().join("Notes/A.md").exists());
+    assert!(!h.vault.path().join("Other/B.md").exists());
+    assert!(
+        String::from_utf8_lossy(&h.run(&["search", "Searchtitleword"]).stdout)
+            .contains("Other/B.md")
+    );
+    let status = h.run(&["status"]);
+    assert!(String::from_utf8_lossy(&status.stdout).contains("metadata_only=1"));
+    h.run(&["download", "Other/B.md"]);
+    assert!(h.vault.path().join("Other/B.md").exists());
+    h.run(&["evict", "Other/B.md"]);
+    h.run(&["sync"]);
+    assert!(!h.vault.path().join("Other/B.md").exists());
+    assert!(!h.server.document(other.meta.id).meta.deleted);
+    h.run(&["folders", "--none"]);
+    fs::write(h.vault.path().join("Notes/A.md"), b"dirty").unwrap();
+    assert!(!h
+        .command()
+        .args(["evict", "Notes/A.md"])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    assert_eq!(
+        fs::read(h.vault.path().join("Notes/A.md")).unwrap(),
+        b"dirty"
+    );
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn daemon_selective_read_downloads_on_open_and_cli_routes_to_ipc() {
+    let h = Harness::new().await;
+    let a = h.server.seed("Notes/A.md", Kind::Note, b"selected");
+    let b = h.server.seed("Other/B.md", Kind::Note, b"bodyword");
+    h.run(&["folders", "--none"]);
+    let child = h
+        .command()
+        .args(["sync", "--daemon", "--interval", "10"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _guard = ChildGuard(Some(child));
+    let start = Instant::now();
+    let client = loop {
+        if let Ok(client) = vj_ipc::Client::open(h.vault.path().join(".vj")) {
+            if client
+                .status()
+                .await
+                .is_ok_and(|status| status.metadata_only == 2)
+            {
+                break client;
+            }
+        }
+        assert!(start.elapsed() < Duration::from_secs(10));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(h.server.content_reads(), 0);
+    assert!(client.files().await.unwrap().iter().all(|f| !f.local));
+    assert_eq!(client.folder_picks().await.unwrap(), Some(vec![]));
+    assert_eq!(
+        client.read_note("Other/B.md").await.unwrap().content,
+        "bodyword"
+    );
+    assert_eq!(h.server.content_reads(), 1);
+    assert!(
+        client
+            .files()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|f| f.id == b.meta.id)
+            .unwrap()
+            .local
+    );
+    h.run(&["folders", "Notes"]); // Must not attempt a second engine while the daemon owns it.
+    let start = Instant::now();
+    while !h.vault.path().join("Notes/A.md").exists() {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        client
+            .files()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|f| f.id == a.meta.id)
+            .unwrap()
+            .local
+    );
+    h.run(&["evict", "Other/B.md"]);
+    assert!(!h.vault.path().join("Other/B.md").exists());
+    h.run(&["download", "Other/B.md"]);
+    assert!(h.vault.path().join("Other/B.md").exists());
+    assert!(!h.server.document(b.meta.id).meta.deleted);
+}

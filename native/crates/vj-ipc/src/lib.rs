@@ -32,6 +32,16 @@ pub enum Call {
     SyncNow,
     Conflicts,
     Files,
+    GetFolders,
+    SetFolders {
+        folders: Option<Vec<String>>,
+    },
+    Download {
+        path: String,
+    },
+    Evict {
+        path: String,
+    },
     Search {
         query: String,
     },
@@ -55,6 +65,8 @@ pub struct Status {
     pub files: usize,
     pub queued: usize,
     pub conflicts: usize,
+    #[serde(default)]
+    pub metadata_only: usize,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Entry {
@@ -64,6 +76,13 @@ pub struct Entry {
     pub role: Role,
     pub revision: u64,
     pub state: String,
+    #[serde(default = "default_local")]
+    pub local: bool,
+    #[serde(default)]
+    pub title: Option<String>,
+}
+fn default_local() -> bool {
+    true
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Conflict {
@@ -324,6 +343,21 @@ impl Client {
     }
     pub async fn files(&self) -> Result<Vec<Entry>> {
         self.typed(Call::Files).await
+    }
+    pub async fn folder_picks(&self) -> Result<Option<Vec<String>>> {
+        self.typed(Call::GetFolders).await
+    }
+    pub async fn set_folder_picks(
+        &self,
+        folders: Option<Vec<String>>,
+    ) -> Result<Option<Vec<String>>> {
+        self.typed(Call::SetFolders { folders }).await
+    }
+    pub async fn download(&self, path: &str) -> Result<vj_model::FileMeta> {
+        self.typed(Call::Download { path: path.into() }).await
+    }
+    pub async fn evict(&self, path: &str) -> Result<Status> {
+        self.typed(Call::Evict { path: path.into() }).await
     }
     pub async fn conflicts(&self) -> Result<Vec<Conflict>> {
         self.typed(Call::Conflicts).await

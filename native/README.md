@@ -77,7 +77,7 @@ Nothing in this repo installs a service automatically.
 | `vj-api` | Typed rustls HTTP, device OAuth, revisions, If-Match writes, SSE |
 | `vj-sync` | diff3 and item merge; scan/pull/push/recovery; conservative conflict preservation |
 | `vj-ipc` | Private typed local JSON-RPC, Unix sockets / Windows named pipes, event stream |
-| `vj-cli` | `login`, `sync [--daemon]`, `status`, `conflicts`, `search` |
+| `vj-cli` | `login`, `sync [--daemon]`, `status`, `conflicts`, `search`, `folders`, `download`, `evict` |
 | `vj-mockserver` | Loopback executable + reusable in-process axum protocol test server |
 
 Sync identities are UUIDs, not filenames. Offline bases survive restart. Dirty notes merge
@@ -128,3 +128,7 @@ No production data/accounts were used. Keep backups and pilot with disposable no
 The daemon now exposes [private typed app IPC](docs/IPC.md) for status/sync-now,
 files/conflicts/search/backlinks and hash-guarded note editing plus change events.
 Only the daemon owns the sync engine; no OAuth credential is sent to the UI.
+
+[Selective sync](docs/SELECTIVE-SYNC.md) now supports per-device/vault folder picks,
+title-searchable metadata-only entries, download-on-open and clean-only crash-safe cache
+eviction. Folder changes never silently drop existing or dirty bytes.

@@ -31,7 +31,10 @@ credentials itself. No HTTP/TCP listener and no OAuth tokens in the protocol.
 
 Responses carry matching integer ID and either `result` or `error:{code,message}`.
 Typed calls: `status`, `sync_now`, `conflicts`, `files`, `search {query}`,
-`backlinks {target}`, `read_note {path}`, `write_note {path,content,if_hash}`.
+`backlinks {target}`, `read_note {path}`, `write_note {path,content,if_hash}`,
+`get_folders`, `set_folders {folders}`, `download {path}`, `evict {path}`.
+`read_note` lazily downloads metadata-only entries. `files` includes `local`/`title`;
+Status reports `metadata_only` separately from queued writes.
 `subscribe` acknowledges then streams JSON-RPC `event` notifications:
 `file_changed {path}`, `sync_status {state}`, `conflict {path}`, `lagged {missed}`.
 Sync states: queued/syncing/idle/paused. Events are hints, not a replication log.

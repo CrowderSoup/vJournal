@@ -2,7 +2,10 @@ mod auth;
 mod daemon;
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use vj_api::{ApiError, Client};
 use vj_index::Index;
 use vj_sync::Engine;
@@ -45,6 +48,18 @@ enum Command {
     Conflicts,
     /// Search the local FTS5 index.
     Search { query: String },
+    /// Per-device/vault folders: no args shows picks; --all, --none or folder paths set them.
+    Folders {
+        #[arg(long,conflicts_with_all=["none","folders"])]
+        all: bool,
+        #[arg(long, conflicts_with = "folders")]
+        none: bool,
+        folders: Vec<String>,
+    },
+    /// Download/pin the latest authorized bytes of a metadata-only file.
+    Download { path: String },
+    /// Evict a clean cached file outside selected folders (recovery backups remain).
+    Evict { path: String },
 }
 #[tokio::main]
 async fn main() {
@@ -65,9 +80,6 @@ async fn run() -> Result<()> {
         .unwrap_or_else(|| "http://127.0.0.1:8788".into());
     // Validate URL before loading credentials and never attach one to a different server.
     let unauthenticated = Client::new(&server, None)?;
-    let same_server = config
-        .as_ref()
-        .is_some_and(|c| c.server == unauthenticated.server());
     match args.command {
         Command::Login {
             name,
@@ -114,19 +126,7 @@ async fn run() -> Result<()> {
             );
         }
         Command::Sync { daemon, interval } => {
-            let mut api = Client::new(&server, None)?;
-            if same_server {
-                let config = config.as_ref().unwrap().clone();
-                let token = auth::token(&state, &config)?;
-                let state = state.clone();
-                api = api.with_session(
-                    token,
-                    std::sync::Arc::new(move |token| {
-                        auth::update_token(&state, &config, token)
-                            .map_err(|_| "credential persistence failed".into())
-                    }),
-                );
-            }
+            let api = session_client(&server, &state, config.as_ref())?;
             let name = config
                 .as_ref()
                 .map(|c| c.device.name.as_str())
@@ -137,6 +137,54 @@ async fn run() -> Result<()> {
                 return Ok(());
             }
             daemon::run(&mut engine, interval).await?;
+        }
+        Command::Folders { all, none, folders } => {
+            let set = all || none || !folders.is_empty();
+            let picks = if all { None } else { Some(folders) };
+            let result = if let Some(ipc) = live_ipc(&state).await {
+                if set {
+                    ipc.set_folder_picks(picks).await?
+                } else {
+                    ipc.folder_picks().await?
+                }
+            } else if set {
+                let e = Engine::open(&args.vault, unauthenticated, "folders")?;
+                e.index.set_folder_picks(picks)?;
+                e.index.folder_picks()?
+            } else {
+                Index::open(state.join("index.sqlite"))?.folder_picks()?
+            };
+            println!("{}", serde_json::to_string(&result)?);
+        }
+        command @ (Command::Download { .. } | Command::Evict { .. }) => {
+            let (path, download) = match command {
+                Command::Download { path } => (path, true),
+                Command::Evict { path } => (path, false),
+                _ => unreachable!(),
+            };
+            if let Some(ipc) = live_ipc(&state).await {
+                if download {
+                    ipc.download(&path).await?;
+                } else {
+                    ipc.evict(&path).await?;
+                }
+            } else {
+                let api = session_client(&server, &state, config.as_ref())?;
+                let mut e = Engine::open(&args.vault, api, "cache")?;
+                if download {
+                    e.download(&path).await?;
+                } else {
+                    e.evict(&path)?;
+                }
+            }
+            println!(
+                "{}: {path}",
+                if download {
+                    "Downloaded"
+                } else {
+                    "Evicted (recovery retained)"
+                }
+            );
         }
         Command::Status { scan: true } => {
             let mut e = Engine::open(&args.vault, unauthenticated, "status")?;
@@ -169,11 +217,15 @@ async fn run() -> Result<()> {
 fn print_status(index: &Index) -> Result<()> {
     let files = index.all()?;
     println!(
-        "cursor={} files={} queued={} conflicts={}",
+        "cursor={} files={} queued={} conflicts={} metadata_only={}",
         index.cursor()?,
         files.len(),
         files.iter().filter(|f| f.state.is_queued()).count(),
-        index.conflicts()?.len()
+        index.conflicts()?.len(),
+        files
+            .iter()
+            .filter(|f| f.state == vj_index::State::MetadataOnly)
+            .count()
     );
     for file in files {
         println!(
@@ -190,4 +242,31 @@ fn print_report(r: vj_sync::SyncReport) {
         "cursor={} pulled={} pushed={} conflicts={} snapshot={}",
         r.cursor, r.pulled, r.pushed, r.conflicts, r.snapshot
     );
+}
+
+fn session_client(server: &str, state: &Path, config: Option<&auth::Config>) -> Result<Client> {
+    let api = Client::new(server, None)?;
+    let Some(config) = config
+        .filter(|config| config.server == api.server())
+        .cloned()
+    else {
+        return Ok(api);
+    };
+    let token = auth::token(state, &config)?;
+    let state = state.to_path_buf();
+    Ok(api.with_session(
+        token,
+        std::sync::Arc::new(move |token| {
+            auth::update_token(&state, &config, token)
+                .map_err(|_| "credential persistence failed".into())
+        }),
+    ))
+}
+async fn live_ipc(state: &Path) -> Option<vj_ipc::Client> {
+    let client = vj_ipc::Client::open(state).ok()?;
+    if client.status().await.is_ok() {
+        Some(client)
+    } else {
+        None
+    }
 }

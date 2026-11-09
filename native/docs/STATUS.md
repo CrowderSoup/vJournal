@@ -15,13 +15,15 @@ The spec's week of zero-lost-edit daily use has **not** been satisfied by automa
 | vj-vault | Symlink/traversal containment, NFC/NFD resolution, durable atomic writes/preimages/staged recovery, hash echoes, notify debounce, engine lock | 6 |
 | vj-api | rustls reqwest, native changes/snapshot/files/revisions/devices/SSE; two-part CAS; DOT device flow; serialized rotating refresh + one 401 replay; persist-before-use | 6 |
 | vj-sync | Note diff3 + safe adjacent-line fallback; per-key/list-ID field/section/order merge; full conflict copies; pull/push/410/snapshot; dirty/read-only/revocation handling; durable restart intents; metadata-only/lazy fetch/eviction engine | 20 unit + 48 protocol |
-| vj-ipc | Typed bounded authenticated local JSON-RPC, Unix socket / Windows pipe, subscriptions, backpressure/private lifecycle | 11 |
-| vj-cli | login/keyring/explicit fallback, daemon + IPC note CAS/query/events, status/search/conflicts, watcher/SSE/backoff/Ctrl-C | 7 unit + 5 subprocess |
+| vj-ipc | Typed bounded authenticated local JSON-RPC, Unix socket / Windows pipe, subscriptions, backpressure/private lifecycle; selective commands | 12 |
+| vj-cli | login/keyring/explicit fallback, daemon + IPC note CAS/query/events, status/search/conflicts, watcher/SSE/backoff/Ctrl-C; folders/download/evict and lazy read | 8 unit + 7 subprocess |
 | vj-mockserver | Executable/in-process axum, serialized watermark, source-faithful no-op revisions and metadata CAS, roles/moves/tombstones, fake rotating OAuth/devices/SSE, deterministic paused writes | Covered by protocol/CLI tests |
 
-**144 Rust tests pass**; Windows excludes three Unix-only tests. Fmt, clippy
+**148 Rust tests pass**; Windows excludes three Unix-only tests. Fmt, clippy
 all-targets `-D warnings`, locked workspace tests/build are clean. Rust/cargo 1.85.1;
 MSRV/pinned lockfile, bundled SQLite and rustls. CI builds/tests on Linux/macOS/Windows.
+CI exposed macOS canonical temp-path socket length limits; endpoint names were
+shortened without weakening the random auth capability and a regression added.
 See Actions for exact latest head status; source/refresh/CAS changes already passed all
 three. Ten property tests also ran with `PROPTEST_CASES=4096` (40,960 accepted generated
 cases plus fixed regressions); useful coverage, not a proof against all lost edits.
@@ -56,9 +58,9 @@ Apply/settings/OAuth details: [server-patches/README](../server-patches/README.m
 
 ## Not implemented / explicit limits
 
-- Selective engine/index policy, metadata-only title search, latest download and
-  crash-safe clean eviction are implemented/tested at library level; CLI/IPC exposure
-  is next. Server-side selection settings remain proposed. Still missing: retention
+- Selective engine/index, CLI and IPC are implemented/tested: local per-device folder
+  picks, metadata-only title search, lazy open and clean crash-safe eviction. Server-side
+  selection-setting persistence remains proposed. Still missing: retention
   ACK/base pins/GC, native app PKCE, device-token binding, persistent Linux Secret
   Service backend, streaming uploads/MIME sniffing and conflict-resolution UX.
 - Device DELETE only marks registry state; it does **not** revoke OAuth token families.
@@ -87,7 +89,8 @@ Apply/settings/OAuth details: [server-patches/README](../server-patches/README.m
    staging S3/ASGI/proxy, dual-device ACL and long-offline tests before enabling sync.
 2. IPC is implemented/tested ([IPC.md](IPC.md)); wire the Tauri app to it. Queries
    queue behind active sync batches; improve responsiveness for large pulls.
-3. Folder picks + metadata-only title search/download-on-open, preserving dirty data.
+3. Selective sync is implemented ([SELECTIVE-SYNC.md](SELECTIVE-SYNC.md)); add
+   server-side preference persistence/UX and recovery cleanup, preserving dirty data.
 4. Bind devices to credentials, monotonic durable cursor/base-pin ACK, safe retention GC;
    persistent Linux credentials and local recovery lifecycle/UX.
 5. Svelte5 runes/SvelteKit-static/TS/CodeMirror/Tauri scaffold; then Android background

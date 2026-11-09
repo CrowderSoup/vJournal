@@ -86,22 +86,37 @@ pub async fn run(engine: &mut Engine, interval: u64) -> Result<()> {
                     tokio::select! {
                         _=tokio::signal::ctrl_c()=>return Ok(()),
                         _=tokio::time::sleep_until(due)=>{},
-                        request=ipc.next()=>if let Some(request)=request {if dispatch(engine,&ipc,request) {due=tokio::time::Instant::now();}},
+                        request=ipc.next()=>if let Some(request)=request {if dispatch(engine,&ipc,request).await {due=tokio::time::Instant::now();}},
                     }
                 }
             },
-            request=ipc.next()=>if let Some(request)=request {if dispatch(engine,&ipc,request) {due=tokio::time::Instant::now();}},
+            request=ipc.next()=>if let Some(request)=request {if dispatch(engine,&ipc,request).await {due=tokio::time::Instant::now();}},
         }
     }
 }
-fn dispatch(engine: &mut Engine, ipc: &Server, request: vj_ipc::Incoming) -> bool {
+async fn dispatch(engine: &mut Engine, ipc: &Server, request: vj_ipc::Incoming) -> bool {
     if request.is_cancelled() {
         return false;
     }
-    match handle(engine, &request.call) {
+    let lazy_read = match &request.call {
+        Call::ReadNote { path } => engine
+            .index
+            .by_path(path)
+            .ok()
+            .flatten()
+            .is_some_and(|f| f.state == vj_index::State::MetadataOnly),
+        _ => false,
+    };
+    match handle(engine, &request.call).await {
         Ok((result, wake)) => {
-            if let Call::WriteNote { path, .. } = &request.call {
-                ipc.emit(Event::FileChanged { path: path.clone() });
+            match &request.call {
+                Call::WriteNote { path, .. } | Call::Download { path } | Call::Evict { path } => {
+                    ipc.emit(Event::FileChanged { path: path.clone() })
+                }
+                Call::ReadNote { path } if lazy_read => {
+                    ipc.emit(Event::FileChanged { path: path.clone() })
+                }
+                _ => {}
             }
             if wake {
                 ipc.emit(Event::SyncStatus {
@@ -133,9 +148,13 @@ pub fn status(index: &Index) -> Result<Status> {
         files: files.len(),
         queued: files.iter().filter(|f| f.state.is_queued()).count(),
         conflicts: index.conflicts()?.len(),
+        metadata_only: files
+            .iter()
+            .filter(|f| f.state == vj_index::State::MetadataOnly)
+            .count(),
     })
 }
-fn handle(engine: &mut Engine, call: &Call) -> Result<(Value, bool)> {
+async fn handle(engine: &mut Engine, call: &Call) -> Result<(Value, bool)> {
     let result = match call {
         Call::Status | Call::SyncNow => serde_json::to_value(status(&engine.index)?)?,
         Call::Files => serde_json::to_value(
@@ -150,6 +169,8 @@ fn handle(engine: &mut Engine, call: &Call) -> Result<(Value, bool)> {
                     role: f.meta.role,
                     revision: f.meta.revision,
                     state: f.state.as_str().into(),
+                    local: f.state != vj_index::State::MetadataOnly,
+                    title: f.meta.title,
                 })
                 .collect::<Vec<_>>(),
         )?,
@@ -171,7 +192,29 @@ fn handle(engine: &mut Engine, call: &Call) -> Result<(Value, bool)> {
                 .collect::<Vec<_>>(),
         )?,
         Call::Backlinks { target } => serde_json::to_value(engine.index.backlinks(target)?)?,
-        Call::ReadNote { path } => serde_json::to_value(read_note(engine, path)?)?,
+        Call::GetFolders => serde_json::to_value(engine.index.folder_picks()?)?,
+        Call::SetFolders { folders } => {
+            engine
+                .index
+                .set_folder_picks(folders.clone())
+                .map_err(|_| RpcError::new(422, "invalid folder picks"))?;
+            serde_json::to_value(engine.index.folder_picks()?)?
+        }
+        Call::Download { path } => serde_json::to_value(engine.download(path).await?)?,
+        Call::Evict { path } => {
+            engine.evict(path)?;
+            serde_json::to_value(status(&engine.index)?)?
+        }
+        Call::ReadNote { path } => {
+            if engine
+                .index
+                .by_path(path)?
+                .is_some_and(|f| f.state == vj_index::State::MetadataOnly)
+            {
+                engine.download(path).await?;
+            }
+            serde_json::to_value(read_note(engine, path)?)?
+        }
         Call::WriteNote {
             path,
             content,
@@ -192,6 +235,13 @@ fn handle(engine: &mut Engine, call: &Call) -> Result<(Value, bool)> {
                     .map_err(|_| RpcError::new(422, "invalid note frontmatter"))?;
             }
             if let Some(file) = engine.index.by_path(&path)? {
+                if file.state == vj_index::State::MetadataOnly {
+                    return Err(RpcError::new(
+                        409,
+                        "download/read this existing note before editing",
+                    )
+                    .into());
+                }
                 if !file.meta.role.can_write() {
                     return Err(RpcError::new(403, "note is read-only").into());
                 }
@@ -222,7 +272,13 @@ fn handle(engine: &mut Engine, call: &Call) -> Result<(Value, bool)> {
     };
     Ok((
         result,
-        matches!(call, Call::SyncNow | Call::WriteNote { .. }),
+        matches!(
+            call,
+            Call::SyncNow
+                | Call::WriteNote { .. }
+                | Call::SetFolders { .. }
+                | Call::Download { .. }
+        ),
     ))
 }
 fn text_path(raw: &str) -> Result<String> {
@@ -290,7 +346,7 @@ mod tests {
         .unwrap();
         (dir, e)
     }
-    fn write(e: &mut Engine, path: &str, body: &str, hash: Option<String>) -> Result<Note> {
+    async fn write(e: &mut Engine, path: &str, body: &str, hash: Option<String>) -> Result<Note> {
         let (value, _) = handle(
             e,
             &Call::WriteNote {
@@ -298,62 +354,76 @@ mod tests {
                 content: body.into(),
                 if_hash: hash,
             },
-        )?;
+        )
+        .await?;
         Ok(serde_json::from_value(value)?)
     }
-    #[test]
-    fn create_read_cas_and_working_index() {
+    #[tokio::test]
+    async fn create_read_cas_and_working_index() {
         let (_dir, mut e) = engine();
-        let note = write(&mut e, "N.md", "é\r\nlocalword [[Ref]]", None).unwrap();
+        let note = write(&mut e, "N.md", "é\r\nlocalword [[Ref]]", None)
+            .await
+            .unwrap();
         assert_eq!(read_note(&e, "N.md").unwrap(), note);
         assert_eq!(e.index.search("localword").unwrap().len(), 1);
         assert_eq!(e.index.backlinks("Ref").unwrap().len(), 1);
-        let updated = write(&mut e, "N.md", "updated", Some(note.hash.clone())).unwrap();
-        let error = write(&mut e, "N.md", "stale", Some(note.hash)).unwrap_err();
+        let updated = write(&mut e, "N.md", "updated", Some(note.hash.clone()))
+            .await
+            .unwrap();
+        let error = write(&mut e, "N.md", "stale", Some(note.hash))
+            .await
+            .unwrap_err();
         assert_eq!(error.downcast_ref::<RpcError>().unwrap().code, 409);
         assert_eq!(read_note(&e, "N.md").unwrap(), updated);
-        assert!(write(&mut e, "N.md", "blind overwrite", None).is_err());
+        assert!(write(&mut e, "N.md", "blind overwrite", None)
+            .await
+            .is_err());
     }
-    #[test]
-    fn read_only_and_case_collision_fail_before_write() {
+    #[tokio::test]
+    async fn read_only_and_case_collision_fail_before_write() {
         let (_dir, mut e) = engine();
-        let note = write(&mut e, "N.md", "base", None).unwrap();
-        assert!(write(&mut e, "n.md", "new", None).is_err());
+        let note = write(&mut e, "N.md", "base", None).await.unwrap();
+        assert!(write(&mut e, "n.md", "new", None).await.is_err());
         assert_eq!(e.vault.scan().unwrap(), vec!["N.md"]);
         let mut file = e.index.by_path("N.md").unwrap().unwrap();
         file.meta.role = vj_model::Role::Read;
         e.index.save(&file).unwrap();
-        let error = write(&mut e, "N.md", "forbidden", Some(note.hash)).unwrap_err();
+        let error = write(&mut e, "N.md", "forbidden", Some(note.hash))
+            .await
+            .unwrap_err();
         assert_eq!(error.downcast_ref::<RpcError>().unwrap().code, 403);
         assert_eq!(e.vault.read("N.md").unwrap().unwrap(), b"base");
     }
-    #[test]
-    fn invalid_paths_lists_and_large_text_never_write() {
+    #[tokio::test]
+    async fn invalid_paths_lists_and_large_text_never_write() {
         let (_dir, mut e) = engine();
         for path in ["../escape.md", ".vj/private.md", "photo.png"] {
-            assert!(write(&mut e, path, "bad", None).is_err());
+            assert!(write(&mut e, path, "bad", None).await.is_err());
         }
-        assert!(write(&mut e, "Bad.list", "not a valid list", None).is_err());
+        assert!(write(&mut e, "Bad.list", "not a valid list", None)
+            .await
+            .is_err());
         assert!(write(
             &mut e,
             "Large.md",
             &"x".repeat(vj_ipc::MAX_NOTE_BYTES + 1),
             None
         )
+        .await
         .is_err());
         assert!(e.vault.scan().unwrap().is_empty());
     }
-    #[test]
-    fn read_rejects_invalid_utf8_without_loss() {
+    #[tokio::test]
+    async fn read_rejects_invalid_utf8_without_loss() {
         let (_dir, mut e) = engine();
         e.vault.write("Raw.md", b"\xff").unwrap();
         assert!(read_note(&e, "Raw.md").is_err());
         assert_eq!(e.vault.read("Raw.md").unwrap().unwrap(), b"\xff");
     }
-    #[test]
-    fn sync_now_is_queued_ack_and_events_include_moves() {
+    #[tokio::test]
+    async fn sync_now_is_queued_ack_and_events_include_moves() {
         let (_dir, mut e) = engine();
-        let (_, wake) = handle(&mut e, &Call::SyncNow).unwrap();
+        let (_, wake) = handle(&mut e, &Call::SyncNow).await.unwrap();
         assert!(wake);
         assert_eq!(
             changed_paths(
@@ -362,5 +432,27 @@ mod tests {
             ),
             vec!["New.md", "Old.md"]
         );
+    }
+    #[tokio::test]
+    async fn metadata_only_create_attempt_never_installs_a_fake_base() {
+        let (_dir, mut e) = engine();
+        let meta = vj_model::FileMeta {
+            title: Some("Remote".into()),
+            id: uuid::Uuid::new_v4(),
+            path: "N.md".into(),
+            version: 1,
+            kind: Kind::Note,
+            revision: 1,
+            content_hash: hash(b"remote"),
+            modified_at: 0,
+            role: vj_model::Role::Owner,
+            deleted: false,
+        };
+        e.index.save_metadata(&meta).unwrap();
+        let error = write(&mut e, "N.md", "must not create over remote", None)
+            .await
+            .unwrap_err();
+        assert_eq!(error.downcast_ref::<RpcError>().unwrap().code, 409);
+        assert!(e.vault.read("N.md").unwrap().is_none());
     }
 }
