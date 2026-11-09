@@ -8,7 +8,11 @@
   import {
     embeddedInfo,
     embeddedLogin,
+    embeddedSetFolder,
     native,
+    onQuitRequested,
+    quitApp,
+    setUnsaved,
     request,
     subscribe,
     type EmbeddedInfo,
@@ -32,6 +36,8 @@
   let signingIn = $state(false);
   let server = $state('https://vjournal.crowdersoup.com');
   let deviceName = $state('phone');
+  // Computers: the folder to sync, so other editors see the files.
+  let folder = $state('');
   let login = $state<LoginStep | null>(null);
   let starting = $state('');
   // Phones show one pane at a time: the note list, or the open note.
@@ -370,6 +376,8 @@
       },
     };
   }
+  // The tray's Quit asks here first while notes are unsaved.
+  $effect(() => setUnsaved(dirtyCount));
   function beforeUnload(event: BeforeUnloadEvent) {
     if (dirtyCount) {
       event.preventDefault();
@@ -439,6 +447,12 @@
     error = '';
     login = null;
     try {
+      if (!embedded?.mobile) {
+        embedded = await embeddedSetFolder(folder);
+        folder = embedded.vault;
+        // Already signed in there, by this app or `vj login`.
+        if (embedded.signed_in) return void connectEmbedded();
+      }
       await embeddedLogin(server, deviceName, (step) => {
         login = step;
         if (step.step === 'done') void connectEmbedded();
@@ -454,10 +468,18 @@
     else
       void embeddedInfo().then((info) => {
         embedded = info;
-        signingIn = !!info?.mobile;
-        if (info?.signed_in && info.mobile) void connectEmbedded();
+        signingIn = !!info;
+        folder = info?.vault ?? '';
+        if (info && !info.mobile) deviceName = 'computer';
+        if (info?.signed_in) void connectEmbedded();
       });
+    const unlisten = onQuitRequested((unsaved) => {
+      const notes =
+        unsaved === 1 ? '1 unsaved note' : `${unsaved} unsaved notes`;
+      if (confirm(`Quit vJournal? ${notes} will be lost.`)) quitApp();
+    });
     return () => {
+      void unlisten.then((stop) => stop());
       session++;
       opening++;
       cancel();
@@ -514,7 +536,9 @@
         <p>
           Sign in to sync your notes to this {embedded?.mobile
             ? 'phone'
-            : 'computer'}. Your password and tokens never enter this window.
+            : 'computer'}. Your password and tokens never enter this window.{#if !embedded?.mobile}
+            Syncing carries on from the tray when the window is closed. A folder
+            already set up with <code>vj login</code> opens without signing in.{/if}
         </p>
         <form
           onsubmit={(event) => {
@@ -533,7 +557,14 @@
             bind:value={deviceName}
             maxlength="100"
             required
-          /><button class="primary">Sign in</button>
+          />{#if !embedded?.mobile}<label for="folder">Folder to sync</label
+            ><input
+              id="folder"
+              bind:value={folder}
+              autocapitalize="off"
+              spellcheck="false"
+              required
+            />{/if}<button class="primary">Sign in</button>
         </form>
         {#if !embedded?.mobile}<button
             class="quiet"

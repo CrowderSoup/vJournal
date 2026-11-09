@@ -114,8 +114,11 @@ is isolated memory only, cleared on refresh. Native commands/Channels delegate t
   method. Add tested storage deletion + durable postcommit queue/reachability recheck,
   explicit expiry/history policy before pruning (token-device binding is patch 0009). Recipient
   state/UUID graveyard survive compaction. Recovery storage currently grows unbounded.
-- Linux keyutils credentials are session-lifetime; persistent Secret Service backend is
-  future work. Mock OAuth is fake/single-user/loopback, never production authentication.
+- Linux credentials go to the Secret Service (gnome-keyring, KWallet, KeePassXC) with
+  a keyutils cache, so they survive reboots; a desktop without a Secret Service provider
+  cannot store a login. Sessions saved by older builds live only in keyutils: they keep
+  working until a token refresh copies them over, or are lost at the next reboot (log
+  in again). Mock OAuth is fake/single-user/loopback, never production authentication.
 - Selective policy restore UX remains; changing picks never silently evicts dirty or
   cached bytes. Lazy download/clean eviction are crash-safe with durable intents.
 - IPC queries queue behind active sync batches; large pulls can delay app responses.

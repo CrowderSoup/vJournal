@@ -1,4 +1,6 @@
 mod embedded;
+#[cfg(desktop)]
+mod tray;
 
 use serde::Serialize;
 use std::{
@@ -68,6 +70,8 @@ async fn subscribe(
     state: State<'_, Subscriptions>,
 ) -> Result<String, Failure> {
     let client = client(&window, &vault)?;
+    #[cfg(desktop)]
+    tray::watch(window.app_handle(), PathBuf::from(&vault));
     let mut tasks = state.tasks.lock().await;
     if tasks.len() >= 4 {
         return Err(failure(429, "Too many app subscriptions"));
@@ -98,15 +102,41 @@ async fn unsubscribe(id: String, state: State<'_, Subscriptions>) -> Result<(), 
     }
     Ok(())
 }
+/// Passed when launched at login: start in the tray, without the window.
+#[cfg(desktop)]
+const HIDDEN: &str = "--hidden";
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // Computers: one app per person, living in the tray. Launching it again
+    // brings back the window instead of starting a second engine.
+    #[cfg(desktop)]
+    let builder = builder
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            tray::show(app)
+        }))
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec![HIDDEN]),
+        ))
+        .manage(tray::Tray::default());
+    builder
         .plugin(tauri_plugin_opener::init())
         .manage(Subscriptions::default())
         .manage(embedded::Embedded::default())
         .setup(|app| {
-            // Signed in on this device: start syncing straight away.
             let handle = app.handle().clone();
+            #[cfg(desktop)]
+            {
+                tray::init(&handle)?;
+                if std::env::args().any(|arg| arg == HIDDEN) {
+                    if let Some(window) = handle.get_webview_window("main") {
+                        window.hide()?;
+                    }
+                }
+            }
+            // Signed in on this device: start syncing straight away.
             let _ = embedded::start(&handle, &handle.state::<embedded::Embedded>());
             Ok(())
         })
@@ -116,9 +146,20 @@ pub fn run() {
             unsubscribe,
             embedded::embedded_info,
             embedded::embedded_start,
-            embedded::embedded_login
+            embedded::embedded_login,
+            embedded::embedded_set_folder,
+            #[cfg(desktop)]
+            tray::set_unsaved,
+            #[cfg(desktop)]
+            tray::quit_app
         ])
         .on_window_event(|window, event| {
+            // Closing the window keeps syncing in the tray; Quit is there.
+            #[cfg(desktop)]
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 embedded::stop(&window.state::<embedded::Embedded>());
                 let tasks = window.state::<Subscriptions>().tasks.clone();

@@ -9,6 +9,16 @@ clippy -D warnings` is clean, `npm --prefix ui run tauri:build` produces
 with patched Django on PostgreSQL: it listed the vault, opened a note from the switcher,
 and an edit saved with Ctrl-S reached the server. `icons/icon.png` is a placeholder.
 
+**Tray (verified November 9 on Arch/Hyprland with a StatusNotifierItem bar):** signed
+in from the window (or pointed at a folder `vj login` set up), the app runs the sync
+engine itself and keeps it in the tray: the menu shows the sync state ("Up to date,
+synced 3 min ago", "Syncing…", "Sync paused…"), with Open, Sync now, Start at login and
+Quit. Closing the window hides it; launching the app again shows the running one
+(single instance); `--hidden`, which Start at login passes, starts in the tray. Quit
+asks the window first while notes are unsaved. The tray follows a `vj sync --daemon`
+instead when one already owns the folder. Linux needs `libayatana-appindicator` and a
+bar that hosts tray icons; GNOME needs the AppIndicator extension.
+
 **Not yet verified:** macOS and Windows builds, installers/bundling (disabled), signing,
 IME and mixed-newline editing, and close-with-unsaved-buffer behavior. CI only checks
 this crate's formatting.
@@ -27,7 +37,9 @@ this crate's formatting.
    Bundling/installers are disabled in the config; signing/updaters are not set up.
 
 `rpc` forwards typed `vj-ipc::Call`; subscribe/unsubscribe own bounded cancellable
-Channel tasks. The daemon is never spawned by the shell. No HTTP/fs/shell plugins,
+Channel tasks. The shell never spawns a daemon process; signed in here, it hosts the
+engine itself (`embedded.rs`, through `vj-daemon`) and the window still talks to it
+over vj-ipc. No HTTP/fs/shell plugins,
 OAuth storage, arbitrary HTML rendering or external resources are enabled. Runtime
 capability stays in Rust. Main-window-only core capability and restrictive CSP are
 configured; inline CSS is necessary for CodeMirror. Review native navigation/CSP and

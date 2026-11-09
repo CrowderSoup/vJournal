@@ -1,10 +1,12 @@
-//! The engine inside the app, for phones (no separate daemon process there).
+//! The engine inside the app: phones always (no separate daemon process
+//! there), computers when signed in here, so syncing continues from the tray.
 //!
-//! The vault lives in the app's private data directory. The engine runs
+//! Phones keep the vault in the app's private data directory; computers sync a
+//! folder the person picks, so other editors see the files. The engine runs
 //! `vj_daemon::run` on its own thread, exactly as `vj sync --daemon` does, and the
 //! webview still reaches it only through vj-ipc over the vault's private socket.
 //! Login runs here too: the webview sees the user code to type, never a token.
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -53,14 +55,45 @@ pub enum LoginStep {
     },
 }
 
-pub fn vault(app: &AppHandle) -> Result<PathBuf, Failure> {
-    let dir = app
+/// Computer-only: the folder picked at sign-in.
+#[derive(Default, Serialize, Deserialize)]
+struct Settings {
+    vault: Option<PathBuf>,
+}
+
+fn settings_path(app: &AppHandle) -> Result<PathBuf, Failure> {
+    Ok(app
         .path()
-        .app_local_data_dir()
-        .map_err(|_| failure(500, "No app data directory"))?
-        .join("vault");
-    std::fs::create_dir_all(&dir).map_err(|_| failure(500, "Cannot create the vault"))?;
-    Ok(dir)
+        .app_config_dir()
+        .map_err(|_| failure(500, "No app config directory"))?
+        .join("settings.json"))
+}
+
+/// Where the engine syncs. Not created until sign-in or start.
+pub fn vault(app: &AppHandle) -> Result<PathBuf, Failure> {
+    if cfg!(mobile) {
+        return Ok(app
+            .path()
+            .app_local_data_dir()
+            .map_err(|_| failure(500, "No app data directory"))?
+            .join("vault"));
+    }
+    let chosen = std::fs::read(settings_path(app)?)
+        .ok()
+        .and_then(|data| serde_json::from_slice::<Settings>(&data).ok())
+        .and_then(|settings| settings.vault);
+    match chosen {
+        Some(dir) => Ok(dir),
+        None => Ok(app
+            .path()
+            .home_dir()
+            .map_err(|_| failure(500, "No home directory"))?
+            .join("vJournal")),
+    }
+}
+
+fn create(dir: &std::path::Path) -> Result<(), Failure> {
+    std::fs::create_dir_all(dir).map_err(|_| failure(500, "Cannot create the vault folder"))
 }
 
 fn config(vault: &std::path::Path) -> Option<vj_daemon::auth::Config> {
@@ -95,6 +128,10 @@ pub fn start(app: &AppHandle, state: &Embedded) -> Result<(), Failure> {
     if config(&vault).is_none() {
         return Err(failure(401, "Sign in first"));
     }
+    create(&vault)?;
+    // The tray shows this vault even when a `vj sync --daemon` owns it instead.
+    #[cfg(desktop)]
+    crate::tray::watch(app, vault.clone());
     let mut inner = state.inner.lock().unwrap();
     if inner.running.as_ref().is_some_and(|t| !t.is_finished()) {
         return Ok(());
@@ -152,6 +189,76 @@ pub fn stop(state: &Embedded) {
     }
 }
 
+pub fn running(state: &Embedded) -> bool {
+    let inner = state.inner.lock().unwrap();
+    inner.running.as_ref().is_some_and(|t| !t.is_finished())
+}
+
+pub fn problem(state: &Embedded) -> Option<String> {
+    state.problem.lock().unwrap().clone()
+}
+
+/// Stop the engine and wait for it to let go of the vault.
+pub fn stop_and_wait(state: &Embedded) {
+    stop(state);
+    let running = state.inner.lock().unwrap().running.take();
+    if let Some(thread) = running {
+        let _ = thread.join();
+    }
+}
+
+/// Computers: sync `folder` from now on. A folder already signed in (by an
+/// earlier sign-in or `vj login`) starts syncing straight away.
+#[tauri::command]
+pub fn embedded_set_folder(
+    app: AppHandle,
+    state: State<'_, Embedded>,
+    folder: String,
+) -> Result<Info, Failure> {
+    if cfg!(mobile) {
+        return Err(failure(422, "This device keeps its notes in the app"));
+    }
+    let folder = folder.trim();
+    let dir = match folder.strip_prefix("~/") {
+        Some(rest) => app
+            .path()
+            .home_dir()
+            .map_err(|_| failure(500, "No home directory"))?
+            .join(rest),
+        None => PathBuf::from(folder),
+    };
+    if !dir.is_absolute() {
+        return Err(failure(422, "Choose a full folder path, like ~/vJournal"));
+    }
+    if dir != vault(&app)? {
+        if state
+            .inner
+            .lock()
+            .unwrap()
+            .login
+            .as_ref()
+            .is_some_and(|t| !t.is_finished())
+        {
+            return Err(failure(409, "A sign-in is already waiting for approval"));
+        }
+        stop_and_wait(&state);
+        let path = settings_path(&app)?;
+        if let Some(parent) = path.parent() {
+            create(parent)?;
+        }
+        let settings = serde_json::to_vec_pretty(&Settings {
+            vault: Some(dir.clone()),
+        })
+        .map_err(|_| failure(500, "Cannot save settings"))?;
+        std::fs::write(&path, settings).map_err(|_| failure(500, "Cannot save settings"))?;
+    }
+    create(&dir)?;
+    if config(&dir).is_some() {
+        let _ = start(&app, &state);
+    }
+    embedded_info(app, state)
+}
+
 /// Device-code login against `server`. Streams the code to show, opens the
 /// approval page in the browser, then reports done (and starts syncing) or why
 /// it failed.
@@ -170,6 +277,7 @@ pub fn embedded_login(
         return Err(failure(422, "Name this device (1-100 characters)"));
     }
     let vault = vault(&app)?;
+    create(&vault)?;
     let mut inner = state.inner.lock().unwrap();
     if inner.login.as_ref().is_some_and(|t| !t.is_finished()) {
         return Err(failure(409, "A sign-in is already waiting for approval"));

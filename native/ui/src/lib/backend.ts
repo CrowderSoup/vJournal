@@ -1,4 +1,5 @@
 import { invoke, Channel } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { createMock } from './mock';
 import type { Call, DaemonEvent } from './types';
 const demo = createMock();
@@ -38,7 +39,7 @@ export async function subscribe(
     void invoke('unsubscribe', { id }).catch(() => {});
   };
 }
-/** The sync engine built into the app (phones; optional on computers). */
+/** The sync engine built into the app (phones; computers signed in here). */
 export type EmbeddedInfo = {
   vault: string;
   signed_in: boolean;
@@ -71,4 +72,27 @@ export async function embeddedLogin(
   } catch (error) {
     throw failure(error);
   }
+}
+/** Computers: the folder to sync. Starts syncing if it is already signed in. */
+export async function embeddedSetFolder(folder: string): Promise<EmbeddedInfo> {
+  try {
+    return await invoke<EmbeddedInfo>('embedded_set_folder', { folder });
+  } catch (error) {
+    throw failure(error);
+  }
+}
+/** Computers: the tray asks the window before quitting over unsaved notes. */
+export function setUnsaved(count: number) {
+  if (native()) void invoke('set_unsaved', { count }).catch(() => {});
+}
+export async function onQuitRequested(
+  listener: (unsaved: number) => void,
+): Promise<() => void> {
+  if (!native()) return () => {};
+  return await listen<number>('quit-requested', (event) =>
+    listener(event.payload),
+  );
+}
+export function quitApp() {
+  void invoke('quit_app').catch(() => {});
 }
