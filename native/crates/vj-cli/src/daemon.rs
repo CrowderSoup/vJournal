@@ -270,17 +270,19 @@ async fn handle(engine: &mut Engine, call: &Call) -> Result<(Value, bool)> {
             return Err(RpcError::new(-32601, "subscribe is a transport operation").into())
         }
     };
-    Ok((
-        result,
-        matches!(
-            call,
-            Call::SyncNow
-                | Call::WriteNote { .. }
-                | Call::SetFolders { .. }
-                | Call::Download { .. }
-        ),
-    ))
+    Ok((result, wakes_sync(call)))
 }
+fn wakes_sync(call: &Call) -> bool {
+    matches!(
+        call,
+        Call::SyncNow
+            | Call::WriteNote { .. }
+            | Call::SetFolders { .. }
+            | Call::Download { .. }
+            | Call::Evict { .. }
+    )
+}
+
 fn text_path(raw: &str) -> Result<String> {
     let path = path::normalize(raw).map_err(|_| RpcError::new(422, "invalid note path"))?;
     if !matches!(kind_for_path(&path), Some(Kind::Note | Kind::List)) {
@@ -425,6 +427,13 @@ mod tests {
         let (_dir, mut e) = engine();
         let (_, wake) = handle(&mut e, &Call::SyncNow).await.unwrap();
         assert!(wake);
+        assert!(wakes_sync(&Call::Evict {
+            path: "N.md".into()
+        }));
+        assert!(wakes_sync(&Call::SetFolders {
+            folders: Some(vec![])
+        }));
+        assert!(!wakes_sync(&Call::Status));
         assert_eq!(
             changed_paths(
                 BTreeMap::from([("Old.md".into(), ("hash".into(), 1, "clean".into()))]),
