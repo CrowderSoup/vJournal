@@ -1,0 +1,19 @@
+[package]
+name = "vj-vault"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+vj-model.workspace = true
+notify.workspace = true
+tempfile.workspace = true
+walkdir.workspace = true
+fs2.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+tempfile.workspace = true
