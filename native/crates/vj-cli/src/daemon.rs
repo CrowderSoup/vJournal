@@ -58,7 +58,7 @@ pub async fn run(engine: &mut Engine, interval: u64) -> Result<()> {
                     }) {
                         bail!("authorization lost; run vj login again");
                     }
-                    eprintln!("Sync paused: {error}. Retrying; local changes remain queued.");
+                    eprintln!("Sync paused: {error:#}. Retrying; local changes remain queued.");
                     due = tokio::time::Instant::now() + backoff(attempts);
                     attempts = attempts.saturating_add(1);
                 }
