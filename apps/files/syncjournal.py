@@ -85,6 +85,32 @@ class SyncTrackedModel(models.Model):
             return super().delete(*args, **kwargs)
 
 
+def _display_title(file, number):
+    """Display-only metadata for selective sync; source bytes remain authoritative."""
+    from . import listfmt, notefmt, notes
+    from .models import File, NoteMeta
+    from .storage import get_store, revision_key
+
+    title = file.name
+    try:
+        if file.kind == File.Kind.NOTE:
+            fm = (
+                NoteMeta.objects.filter(file=file, revision=number)
+                .values_list("frontmatter", flat=True)
+                .first()
+            )
+            if fm is None:
+                raw = get_store().get(revision_key(file.id, number)).decode("utf-8")
+                fm = notefmt.parse(raw).frontmatter
+            title = notes.note_title(file, fm if isinstance(fm, dict) else {})
+        elif file.kind == File.Kind.LIST:
+            raw = get_store().get(revision_key(file.id, number)).decode("utf-8")
+            title = listfmt.parse(raw).title
+    except (UnicodeError, listfmt.ListFormatError):
+        pass  # Legacy invalid text remains byte-readable, with a filename hint.
+    return title[:200]
+
+
 def metadata(user, file, revision=None, role=None, version=None):
     from . import permissions
     from .models import Revision
@@ -107,6 +133,7 @@ def metadata(user, file, revision=None, role=None, version=None):
         "id": str(file.id),
         "path": unicodedata.normalize("NFC", display_path(user, file)),
         "kind": file.kind,
+        "title": _display_title(file, number),
         "revision": number,
         "content_hash": digest,
         "modified_at": int(file.updated_at.timestamp() * 1000),

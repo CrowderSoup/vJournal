@@ -451,3 +451,39 @@ def test_uninitialized_legacy_row_is_not_a_native_document(owner):
         ).status_code
         == 404
     )
+
+
+def test_snapshot_titles_and_historical_titles_are_content_specific(owner):
+    c = authenticated(owner)
+    id = uuid.uuid4()
+    first = write(c, id, text="---\ntitle: Actual titleword\n---\nbody").json()
+    assert first["meta"]["title"] == "Actual titleword"
+    next = write(
+        c,
+        id,
+        revision=1,
+        version=first["meta"]["version"],
+        text="---\ntitle: New titleword\n---\nbody",
+    ).json()
+    assert next["meta"]["title"] == "New titleword"
+    assert (
+        c.get(f"/api/files/{id}/revisions/1").json()["meta"]["title"]
+        == "Actual titleword"
+    )
+    assert c.get("/api/sync/snapshot").json()["files"][0]["title"] == "New titleword"
+
+
+def test_list_title_and_bounded_note_title(owner):
+    c = authenticated(owner)
+    list_id = uuid.uuid4()
+    response = write(
+        c,
+        list_id,
+        path="L.list",
+        kind="list",
+        text="---\ntype: list\ntitle: Groceries\n---\n- [ ] Milk ^abc123\n",
+    )
+    assert response.status_code == 200
+    assert response.json()["meta"]["title"] == "Groceries"
+    response = write(c, uuid.uuid4(), text="---\ntitle: " + "日" * 250 + "\n---\n")
+    assert len(response.json()["meta"]["title"]) == 200
