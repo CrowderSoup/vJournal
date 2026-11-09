@@ -1,10 +1,24 @@
-# Client/server contract — source reconciliation in progress
+# Native client/server contract
 
-The supplied Django snapshot was inspected on November 8, 2026 (MST).
-See [SOURCE-VERIFICATION.md](SOURCE-VERIFICATION.md) for verified facts versus additions.
-**The native sync routes and JSON envelopes below are proposed additions**, not existing
-production routes. Existing `/api/vault/{plan,push,ack,wait}` is a separate legacy protocol.
-The OAuth routes are verified against mounted django-oauth-toolkit 3.4.1.
+Reconciled November 8, 2026 (MST). Verification labels:
+
+- **SOURCE** — verified against the supplied Django snapshot and locked dependencies.
+- **PATCH** — newly implemented/tested in `server-patches/`, not a claim about the
+  currently deployed service. Clean `git am` reproduces the tested local tree.
+- **PROPOSED** — no implementation yet; do not depend on it.
+
+| Area | Verification |
+|---|---|
+| UUID file/folder IDs, kinds, immutable revisions/storage keys, ACL roles, Shared paths, flat `.list` grammar | SOURCE; Python differential fixtures in vj-model |
+| `/o/` routes, scope, refresh rotation/reuse protection, PKCE settings | SOURCE; device compatibility bridge is PATCH |
+| Existing `/api/vault/{plan,push,ack,wait}` personal-token protocol | SOURCE; separate protocol, not used by this client |
+| All native `/api/sync/*`, `/api/files/*`, `/api/devices*` routes and JSON/header/status contracts below | PATCH; real Rust CLI E2E + Django tests |
+| Commit-ordered journal, metadata CAS, recipient tombstones, UUID graveyard | PATCH; PostgreSQL concurrency test included but not run locally |
+| Device/token binding, ACK/base pins, retention GC, selective-sync settings | PROPOSED |
+
+No production server, account or real vault was changed. See
+[SOURCE-VERIFICATION](SOURCE-VERIFICATION.md), [SERVER-CHANGES](SERVER-CHANGES.md)
+and the [patch application guide](../server-patches/README.md).
 
 ## Transport and shared types
 
@@ -31,9 +45,8 @@ The OAuth routes are verified against mounted django-oauth-toolkit 3.4.1.
 ```
 
 `Document` is `{"meta": FileMeta, "content": "<standard padded base64>"}`.
-Base64 is a deliberate provisional choice to support byte-exact CRLF and binary
-attachments in one typed envelope. The spec did **not** choose JSON/base64 over raw
-HTTP bodies. If Django uses raw bytes + headers, change vj-api, not the core parsers.
+Base64 is an explicit **PATCH** design choice for byte-exact CRLF/binary content,
+not an original production API. The real Django local-store E2E exercises this envelope.
 
 ## Endpoint inventory
 
@@ -41,12 +54,12 @@ HTTP bodies. If Django uses raw bytes + headers, change vj-api, not the core par
 |---|---|---|---|
 | `GET api/sync/changes?cursor=N&limit=100` | cursor, positive limit | `{"changes":[Change],"cursor":N,"has_more":false}` | 410 expired cursor; 401 revoked/expired auth; 400 invalid cursor/limit |
 | `GET api/sync/snapshot` | none | `{"files":[FileMeta],"cursor":N}` | 401 |
-| `GET api/files/{uuid}` | none | Document (including tombstone) | 403 access removed; 404 unknown; 401 |
+| `GET api/files/{uuid}` | none | Document of currently readable live file | 403 access removed; 404 unknown; 401 |
 | `PUT api/files/{uuid}` | WriteRequest + `If-Match: "N"`, `X-VJ-Version: V` | 200 Document of committed, possibly server-normalized revision | 409 **Document directly** with current revision/content; 403 read-only; 404 invalid base; 410 deleted without restore; 422 path/list invalid or collision; 413 too large; 428 missing/invalid precondition; 401 |
 | `DELETE api/files/{uuid}` | `If-Match: "N"`, `X-VJ-Version: V` | 200 Document with `deleted:true`, unchanged content revision | same 409 Document; 403; 404; 428; 401 |
 | `GET api/files/{uuid}/revisions/{revision}` | none | Document with immutable raw revision bytes | 404 pruned/unknown revision; 403 currently revoked; 401 |
-| `POST api/devices` | `{"name":"laptop"}` | 200 Device `{"id":"uuid","name":"laptop"}` | 401 |
-| `DELETE api/devices/{uuid}` | none | any 2xx, no body required | other HTTP errors |
+| `POST api/devices` | `{"name":"laptop"}` | 200 Device `{"id":"uuid","name":"laptop"}` | 401; 422 invalid name |
+| `DELETE api/devices/{uuid}` | none | `{"revoked":true}` (registry only) | 404 unknown/not owned; 401 |
 | `GET api/sync/stream` | `Last-Event-ID: N` | `text/event-stream`, `event: change`, `id: N`, `data: N` | 401; reconnect on stream closure/error |
 | `POST o/device-authorization/` | form: `client_id=vj-cli`, `scope=vjournal`, `resource=<base>/api/sync` | DeviceCode (below) | HTTP errors |
 | `POST o/token/` | form: `grant_type=urn:ietf:params:oauth:grant-type:device_code`, `client_id=vj-cli`, `device_code=...`, `resource=<base>/api/sync` | Token (below) | 400 `{"error":"authorization_pending"}` / `slow_down`; otherwise login fails |
@@ -61,6 +74,7 @@ and one replay of the original buffered request, including writes and SSE handsh
 share a serialized session so concurrent failures rotate only once. A rotated token is persisted
 to the selected credential backend before publication/retry; omitted refresh tokens retain the
 previous value. Refresh rejection, a second 401, or credential-storage failure is terminal.
+The current CLI uses client ID `vj-cli`; `--name` is the device display name, not an OAuth client ID.
 No proactive expiry refresh yet. Browser/app PKCE is future work. Native tokens request the `/api/sync` resource audience;
 refresh inherits it. The supplied DOT/oauthlib combination needs the reviewed compatibility
 bridge in the server patch for device issuance, expiry, client binding and single-use codes.
@@ -103,7 +117,9 @@ real OAuth or production multi-user isolation. It must only listen on loopback.
 
 - New local files get client-generated UUIDs, persisted before upload. `PUT` with `If-Match:
   "0"` creates that UUID idempotently. Existing files use their exact agreed revision.
-  Verify that Django can accept caller-generated UUIDs; the spec did not define file creation.
+  **PATCH verified:** caller UUID creation is implemented. Retired native-known UUIDs are
+  rejected (422) so an old immutable storage namespace cannot be reused. Uninitialized legacy
+  revision-zero rows are not native documents (404).
 - DELETE soft-deletes without changing the content revision. Edit-vs-delete restores through PUT at the tombstone's
   revision with `restore:true` (same ID). Only the owner can move, delete or restore. Editors preserve local edits
   privately when the owner deletes; read-only/revoked shares are never restored.
@@ -133,8 +149,10 @@ real OAuth or production multi-user isolation. It must only listen on loopback.
   Case-insensitive filesystems may retain physical directory-entry casing; the client retains the
   server's logical casing instead of pushing that spelling back as a rename.
 - New local files upload only `.md`, `.list`, common image suffixes and `.pdf`; no audio/video.
-  File size cap is 25 MiB (26,214,400 bytes), currently applied to all uploads. Server/proxy JSON
-  body limit must allow base64 overhead (~35 MiB plus envelope). MIME sniffing is not implemented.
+  Client file cap is 25 MiB (26,214,400 bytes). The server preserves the existing note
+  limit of **2,000,000 bytes**; list/attachment cap is 25 MiB. A larger note gets 413.
+  Server reads JSON with a bounded 36 MiB envelope. Configure proxy limits for expansion.
+  MIME sniffing/streamed uploads are not implemented.
 - Attachment conflicts preserve exact bytes. Text/list conflicts get `conflict_of` frontmatter
   without reserializing an existing frontmatter block (comments/CRLF/quoting survive);
   binary copies use the local conflict index, not invalid frontmatter prepended to an image.
@@ -144,8 +162,37 @@ real OAuth or production multi-user isolation. It must only listen on loopback.
 
 ## Not implemented / not claimed
 
-No PATCH list-item client/route, OAuth PKCE, device cursor ACK/pin protocol,
-selective sync/lazy attachment fetch, local app-daemon IPC, Tauri/Kotlin UI, FCM or real
-Django migrations. The mock's `seed/edit/set_role/...` helpers are library-only test controls,
+No native PATCH list-item client/route, app PKCE flow, device cursor ACK/pin protocol,
+selective sync/lazy fetch, local app-daemon IPC, Tauri/Kotlin UI or FCM. Django migrations
+and endpoints **are implemented as opt-in patches**, not deployed. The mock's `seed/edit/set_role/...` helpers are library-only test controls,
 not HTTP endpoints. `pause_next_write()` is a deterministic library-only barrier for testing
 edits made while PUT is in flight. Its state and revision history disappear on restart.
+
+## PATCH-specific deployment and authorization details
+
+- `NATIVE_SYNC_ENABLED=false` by default: native endpoints return 503 until enabled.
+- Bearers require hashed-token lookup, unexpired access, active user, `vjournal`
+  scope and `NATIVE_SYNC_RESOURCE_URL` audience. OAuth refresh inherits that audience.
+- Content and historical revisions enforce **current** ACLs. Deleted/revoked files
+  cannot be GET even by an owner; owners restore using tombstone metadata from the
+  feed/snapshot and their retained local bytes. Successful DELETE/restore PUT may
+  return an owner Document; this is not a general tombstone read permission.
+- Snapshot includes persistent metadata for formerly visible IDs, even after hard
+  deletion/revocation; stale metadata is removal information, not new read access.
+- Path, extension/kind and list validation use the actual server model/formatter;
+  `Shared/<owner.username>/...` maps to the owner's namespace with existing ACL checks.
+- Native writes use clock-before-file locks and existing immutable revision storage.
+  No-op content/path/ACL writes retain both revision and metadata version.
+- Device names are trimmed, 1–100 characters. DELETE device is **advisory registry
+  revocation only**, not bearer-family revocation; do not present it as a security
+  logout. No GET device-list/ACK/settings endpoints yet.
+- SSE sends a nudge/keepalive each second, rechecks token authorization every poll
+  and closes after 30 seconds. Run under ASGI; clients reconnect. It uses a global
+  watermark nudge (no other principal's metadata), not an event/content stream.
+- Error envelopes are `{"error":"message"}` except 409's direct current Document.
+  Invalid integer/cursor/JSON: 400; auth: 401; forbidden: 403; absent/uninitialized:404;
+  expired cursor/explicit restore needed:410; large body:413; path/list/envelope,
+  collision or retired UUID:422; absent/bad CAS:428; feature disabled:503.
+- No GC is enabled: existing revision bytes, ChangeLog, recipient state and recovery
+  blobs remain retained. 410 handling is tested using an artificial retention floor;
+  safe pruning requires the proposed ACK/pin protocol first.

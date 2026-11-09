@@ -2,7 +2,9 @@
 
 A Rust 1.85+ workspace for the vJournal headless sync client. **Development preview, not
 ready for irreplaceable notes.** The Django app is not in this repository; the executable
-mock server makes the proposed contract testable now. No production endpoint is assumed.
+mock server makes the contract testable without an account. The real supplied Django
+source has been reconciled, and opt-in server implementation patches plus a passing
+actual-CLI/Django E2E are in [server-patches/](server-patches/README.md). Nothing is deployed.
 
 ## Laptop quickstart
 
@@ -30,7 +32,7 @@ cargo run -p vj-cli -- --vault ./demo-vault sync --daemon
 ```
 
 Default server is the **loopback mock** at `http://127.0.0.1:8788`. It starts with a note
-and a strict `.list`. It is in-memory: restarting it creates a different test vault. Use
+and a source-faithful `.list`. It is in-memory: restarting it creates a different test vault. Use
 a fresh demo folder after restart; never point it at your only copy of real notes.
 For two-device experiments, use two different `--vault` directories. Ctrl-C stops the daemon.
 `status` reads persisted state and works while the daemon runs; `status --scan` refreshes
@@ -47,13 +49,15 @@ OS keyring is unavailable. Tokens are never printed. macOS uses Keychain, Window
 Manager, Linux kernel keyutils (session-lifetime; persistent Secret Service is future work).
 Unix fallback permissions: `.vj` 0700, credential file 0600. Windows fallback inherits the
 vault ACL: keep it in a private user profile and review ACLs. Never sync `.vj` through another
-service or commit it. No token refresh yet; 401 stops the daemon and requires login again.
+service or commit it. A 401 refreshes/rotates credentials and replays once; refreshed
+credentials are persisted before use. A rejected refresh, second 401 or persistence
+failure stops authentication safely. Linux persistent Secret Service is still future work.
 
 To install the CLI:
 
 ```sh
 cargo install --path crates/vj-cli --locked
-# Only after adapting/validating docs/API-CONTRACT.md against Django:
+# Only against a disposable patched Django instance; see server-patches/README.md:
 vj --vault "$HOME/vJournal-test" --server https://YOUR-SERVER/ login --name laptop
 vj --vault "$HOME/vJournal-test" sync --daemon
 ```
@@ -67,7 +71,7 @@ Nothing in this repo installs a service automatically.
 
 | Crate | Responsibility |
 |---|---|
-| `vj-model` | Wire types, YAML, references, portable paths, lossless strict list parser |
+| `vj-model` | Wire types, YAML, references, portable paths, lossless Python-compatible list parser |
 | `vj-index` | SQLite migrations, agreed base bytes, queue/cursor, FTS5, links/tags, conflicts |
 | `vj-vault` | Safe relative paths, atomic durable writes, watcher/debounce, echo hashes, engine lock |
 | `vj-api` | Typed rustls HTTP, device OAuth, revisions, If-Match writes, SSE |
@@ -94,7 +98,28 @@ cargo test --workspace --locked
 CI runs the same commands plus a build on Linux, macOS and Windows at Rust 1.85.1.
 Dependencies and Cargo.lock are pinned for the MSRV. SQLite is bundled; HTTP uses rustls.
 Read [STATUS](docs/STATUS.md) for tested/stubbed/known issues, [API-CONTRACT](docs/API-CONTRACT.md)
-for assumptions, and [SERVER-CHANGES](docs/SERVER-CHANGES.md) for the Django integration plan.
+for SOURCE/PATCH/PROPOSED verification labels, and [SERVER-CHANGES](docs/SERVER-CHANGES.md)
+for the implemented Django design and its production-scale/security caveats.
 See [RECOVERY](docs/RECOVERY.md) before manually changing sync state. Recovery storage has no
 GC yet; it grows with retained revisions. The full source spec and review notes are preserved in `docs/`. No Tauri/Android UI yet:
-Phase 0 correctness takes priority over a decorative scaffold.
+The existing Django `android/` is an unchanged TWA wrapper, not an offline Rust app.
+
+## Real Django handoff
+
+Read [server-patches/README.md](server-patches/README.md) before applying. Six reviewable
+patches add migrations, serialized journal/watermark, per-recipient snapshots/tombstones,
+metadata CAS, file/revision/device/SSE routes and a narrowly scoped DOT/oauthlib device
+compatibility bridge. Sync is disabled by default. Production review, PostgreSQL lock
+validation, device-token binding and retention ACK/GC remain necessary.
+
+The patched server passed **510 tests, 31 PostgreSQL-only skips**, including a real
+`vj` subprocess against live HTTP, SQLite and local storage: device approval, refresh,
+initial pull, local/web merge, list toggle, revisions and no-op writes. Run it yourself:
+
+```sh
+cargo build -p vj-cli --locked
+# In your patched Django checkout:
+VJ_CLI=/absolute/path/to/vj/target/debug/vj uv run pytest -q apps/files/tests/test_sync_cli.py
+```
+
+No production data/accounts were used. Keep backups and pilot with disposable notes.

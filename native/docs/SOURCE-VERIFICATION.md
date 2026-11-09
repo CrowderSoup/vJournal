@@ -2,7 +2,8 @@
 
 Inspected November 8, 2026 (MST). Server source is kept local, not vendored or uploaded.
 A local-only pristine git baseline exists at `/workspace/vjournal-src/vjournal`.
-Only forthcoming implementation diffs belong in `server-patches/`.
+Six implementation commits are exported as diffs in `server-patches/`; a clean
+`git am` onto the pristine local baseline reproduces the tested tree.
 
 ## Verified against source
 
@@ -27,7 +28,7 @@ Only forthcoming implementation diffs belong in `server-patches/`.
   Stored access tokens are hashed; resource audience restrictions must be respected.
 - Web and MCP mutations delegate to `services`, `editing`, `notes`, `sharing`, `item_notes`,
   `daily`, and `vault`; imports contain queryset/bulk metadata writes. Signals alone are
-  insufficient. These paths are the target of the server patch's transaction/ORM hooks.
+  insufficient. These paths now have the server patch's transaction/ORM hooks.
 
 ## Exact list format
 
@@ -50,12 +51,19 @@ server source/test modules themselves are not included in this client repo.
 - Existing parsed item text may exceed 500 characters. Editing helpers separately enforce
   text <=500, note paths <=400, no newlines and no ambiguous trailing item ID.
 
-## Still proposed, not existing in the supplied source
+## Newly implemented, not originally present/deployed
 
 All `/api/sync/*`, `/api/files/*`, `/api/devices*` endpoints, base64 JSON envelopes,
-caller-chosen UUID create with If-Match zero, JSON 409 current Document, device ACK/base
-pins, and retention behavior. See API-CONTRACT.md and the server patch series as it lands.
-No production server or real vault has been changed or exercised.
+caller UUID create with revision/version zero, direct 409 current Document, persistent
+recipient tombstones and serialized watermark are **PATCH** additions. The actual Rust
+CLI has passed an E2E against patched Django/SQLite/local storage, including DOT device
+approval, refresh, a two-sided note merge, list toggle and immutable revision checks.
+
+The locked DOT/oauthlib device path required a narrow compatibility bridge (response
+scope extension, missing validator method, atomic single-use approved code). Existing
+PKCE/auth-code tests and refresh reuse-family invalidation still pass. See the patch
+README. Device-token binding, ACK/base pins, feed/revision GC and selective sync remain
+**PROPOSED**. No production server or real vault has been changed or exercised.
 
 ## Existing Android app
 

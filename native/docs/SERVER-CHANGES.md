@@ -1,145 +1,110 @@
-# Django implementation guide (proposed, source not available)
+# Django native sync implementation
 
-This is a concrete integration plan, **not a patch against unseen model names**. Map the
-placeholder `File`, `Revision`, actor and ACL references to the real app. First verify
-API-CONTRACT.md and the Python list grammar. Preserve existing byte-exact Spaces revisions.
+The supplied Django code is **not vendored**. Six small local-only commits after the
+pristine snapshot are exported in [server-patches](../server-patches/README.md).
+These are opt-in tested additions, not changes to a deployed service. See that README
+for `git am`, migrations, environment, device application registration and tests.
 
-## 1. Tables and the commit-order fix
+## Schema and serialized watermark (implemented)
 
-Suggested additions, all scoped/authorized by the existing tenant/user model:
+- `SyncClock`: singleton row 1 with transactional `watermark` and `retention_floor`.
+- `ChangeLog`: globally ordered recipient-specific immutable metadata events.
+- `SyncFileState`: persistent last image per user/file, including deleted/revoked IDs.
+  It survives future feed compaction; snapshots must not silently omit known IDs.
+- `SyncDevice`: user-owned UUID registry, name, last_seen, revoked_at; placeholder
+  ack_seq/pinned_bases/folders fields are **not** an implemented ACK/GC protocol.
+- `SyncFileIdentity`: UUID-only graveyard for native-known files, preventing immutable
+  object namespace reuse after hard deletion. Keep it when deleting file metadata.
 
-```python
-class SyncClock(models.Model):
-    # One singleton row initially. This deliberately serializes all write commits.
-    id = models.PositiveSmallIntegerField(primary_key=True, default=1)
-    value = models.BigIntegerField(default=0)
+Migrations `0009_native_sync_journal` and `0010_native_uuid_identity` seed the clock
+and add the graveyard. Existing source revisions remain unchanged at
+`files/<uuid>/<revision:08d>`, authored by the current user with hash/size/ops metadata.
 
-class ChangeLog(models.Model):
-    seq = models.BigIntegerField(primary_key=True)  # NOT bigserial allocation alone!
-    file_id = models.UUIDField(db_index=True)
-    op = models.CharField(max_length=24)
-    revision = models.BigIntegerField()
-    content_hash = models.CharField(max_length=64)
-    actor_id = models.UUIDField(null=True)  # adapt real auth PK type
-    device_id = models.UUIDField(null=True)
-    ts = models.DateTimeField()
-    metadata = models.JSONField()  # immutable path/kind/role/deleted image at this seq
+### Why a sequence alone is unsafe
 
-class SyncDevice(models.Model):
-    id = models.UUIDField(primary_key=True)
-    # owner FK; name; created_at; last_seen; revoked_at; acknowledged_cursor
+A allocates seq10, B allocates seq11 and commits first. A client saves cursor11;
+A's later commit10 disappears forever from that client's feed. The patch reserves
+the singleton **before** file locks: a no-op UPDATE provides SQLite write reservation,
+then SELECT FOR UPDATE supplies PostgreSQL row serialization. Watermark increments,
+file mutation, revision metadata and recipient event images share one transaction.
+Rollback rolls back the counter. No lower seq can commit after a visible watermark.
 
-class RevisionPin(models.Model):
-    # device FK, file UUID, base revision; UNIQUE(device,file)
-    pass
-```
+Nested `sync_atomic` uses a ContextVar to reconcile at the outer boundary. Ordinary
+File/Folder/Revision/Share save/delete/update/bulk paths are tracked too. Services,
+web, MCP, legacy vault imports, notes, editing, daily, sharing and item-note changes
+are covered; MCP's outer transaction acquires the clock before any file lock. Custom
+raw SQL outside these hooks is unsupported. User/ACL changes are also reconciled when
+a native request constructs its feed/snapshot.
 
-Create singleton clock row in a data migration. Retain File tombstones (`deleted_at`,
-last revision/path/hash), plus per-principal share-loss markers that survive normal ACL
-filtering. Add unique portable path keys scoped to the applicable owner/vault namespace.
+**Scaling caveat:** correctness-first reconciliation currently walks all active users
+x files, resolves inherited/list-note ACLs and reads storage under one global lock.
+This is not a production-scale design. Replace it with targeted recipient deltas and
+staged immutable uploads, preserving lock order and watermark/commit atomicity. Storage
+and SQL are not one transaction: failed uploads can leave orphan objects. No orphan GC
+runs. Never reuse an identity or overwrite an already-published revision object.
 
-**Why not just bigserial?** Transaction A obtains seq=10, B gets 11 and commits first.
-A reader sees 11 and saves cursor=11; A's later commit at 10 is then lost forever.
+## HTTP and ACL semantics (implemented)
 
-Safe initial write path:
+See [API-CONTRACT](API-CONTRACT.md) for exact envelopes/headers/statuses.
 
-```python
-# Stage/upload the immutable revision blob before this transaction where possible.
-# Recheck the optimistic precondition *under* the transaction lock.
-with transaction.atomic():
-    clock = SyncClock.objects.select_for_update().get(pk=1)
-    file = File.objects.select_for_update().get(pk=file_id)
-    check_current_acl_and_if_match(file, request)
-    # Apply actual file/revision/index/ACL mutation here.
-    # For a new file, insert it only after acquiring the same clock lock.
-    clock.value += 1
-    clock.save(update_fields=["value"])
-    ChangeLog.objects.create(seq=clock.value, ...)
-    transaction.on_commit(lambda: publish_sync_nudge(clock.value))
-```
+- changes/snapshot capture a consistent recipient view and watermark under the clock.
+  Page cursor may advance through invisible events to W, but never skips a visible row.
+- File PUT/DELETE compare quoted content `If-Match` **and** recipient metadata
+  `X-VJ-Version`. Moves/shares/deletes/restores do not increment content revision, so
+  content CAS alone is insufficient. Either mismatch returns direct current Document.
+- Create accepts caller UUID at revision/version0. Native-known retired UUIDs are 422;
+  uninitialized legacy revision0 rows are not documents (404). No-op writes stay no-op.
+- Strongest owner/edit/read role comes from the original ACL system. Owner-only
+  move/delete/restore; editors may edit shared content without escalating ownership.
+  Paths remain `Shared/<owner.username>/...`; storage is UUID/revision-based.
+- Historical reads always check current ACL. Deleted/revoked files are not readable;
+  the feed/snapshot retains removal metadata, not read permission. Dirty client bytes
+  are preserved privately before removal. Conflict copies go in the caller's own space.
+- The original Python list formatter validates/assigns draft IDs. Existing fully-ID'd
+  valid raw revisions retain exact bytes. Rust's port is fixture-tested against Python.
+- Note bytes <=2,000,000 (existing editing limit), list/attachments <=25MiB, bounded
+  36MiB JSON envelope. Proxy size configuration/MIME sniffing need deployment review.
 
-All web, MCP, admin/bulk, move, restore, delete and share changes must use this same
-transactional path, lock order clock → file(s sorted by UUID), **before** any row mutation.
-The clock lock is held until commit. The next writer cannot allocate/commit a higher seq
-until the previous transaction commits or rolls back. Rollback restores the counter too.
-One singleton is intentionally simple; per-tenant clocks are possible only with independent
-cursor namespaces. Never mix independent counters into one globally ordered cursor.
+## OAuth and events (implemented, with explicit limits)
 
-Spaces and PostgreSQL cannot share a SQL transaction. Upload to the immutable
-`files/<uuid>/<revision>` key first, verify length/hash, then reference it in the locked SQL
-transaction after rechecking revision. Concurrent writers must not overwrite the same
-revision object: use conditional object creation or stage unique temporary keys and publish
-an immutable reference. Failed/abandoned uploads become GC candidates, not visible revisions.
-Do not hold the global lock across long uploads. Document the exact existing revision
-storage strategy before implementing this (the spec alone does not settle object races).
+DOT routes and original settings are verified against source. Device issuance needed
+the compatibility bridge described in the patch README: oauthlib4 response-scope and
+validator mismatch, client/expiry checks, pending interval and atomic code consumption.
+One-hour access tokens, 30-day rotating refresh tokens, reuse-family protection,
+hashed-token storage and auth-code PKCE remain inherited from DOT.
 
-## 2. Change feed and snapshot
+Enable `NATIVE_SYNC_ENABLED`, set actual `PUBLIC_URL`, run `register_native_client`.
+Native bearer audience is `<base>/api/sync`; legacy personal-token vault API is separate.
+SSE runs under **ASGI**, polls/rechecks token authorization each second, emits only
+watermark nudges and closes after30 seconds. HTTP polling remains the correctness path.
+Device revoke currently marks registry state only: **not** security token revocation.
 
-- Capture the committed clock value W. Read append-only rows `cursor < seq <= W`, ordered
-  by seq; return immutable metadata from the event, not today's joined File state.
-- ACL filtering must not allow a cursor to skip a visible event. Track **last scanned seq**
-  (including invisible rows), scan at most to W, return that cursor when paginating, and W
-  on the final page. Empty final pages may legitimately advance the cursor.
-- Resolve current permission before returning any content, including historical revisions.
-  Send revocation events/markers to formerly authorized principals even though ordinary
-  current-file filtering would hide them. Never broadcast another user's file metadata.
-- Validate limit/cursor bounds; return 410 if cursor is below retained floor (except the
-  first-install snapshot path), not a misleading empty success.
-- Snapshot must observe manifest + W consistently. Use a repeatable-read transaction with
-  its snapshot established before reading either, or briefly acquire the writer lock for
-  both reads. Include deleted/revoked known IDs (or revise the contract to add `removed`).
-- A retained feed event's exact revision must remain downloadable. The client validates
-  hash/id/revision and will not substitute latest bytes for a missing historical version.
+## Tests and remaining production work
 
-Tests: two deliberately interleaved writer transactions; rollback; invisible rows spanning
-pages; permission grant/revoke; events arriving during snapshot; stale cursor after retention;
-more than one page; a client with unsent local edits during recovery.
+- Full SQLite/local-store suite including actual Rust CLI: **510 passed, 31 skipped**.
+- `makemigrations --check --dry-run`: clean.
+- E2E: real DOT code approval and refresh, pull existing note/list, adjacent independent
+  local/web edit merge, list toggle, immutable revision verification, no-op PUT.
+- API tests include concurrent CAS, metadata CAS, hard-delete UUID reuse prevention,
+  live SSE token revocation, read/edit ACLs, inherited/list-note shares, tombstones,
+  invalid/oversized input and expired cursors. Existing MCP/PKCE behavior passes.
+- PostgreSQL-specific search/NOTIFY/lock tests need a real PostgreSQL server. A new
+  deliberately interleaved two-writer clock test is included but **not run locally**.
+- Run on real Postgres/S3/proxy and disposable dual-device data before deployment.
+  Review schema conflicts and scalability. No production changes or collaborator edits.
 
-## 3. Optimistic file operations
+### Retention design — PROPOSED, no pruning enabled
 
-- PUT and DELETE require strong quoted revision `If-Match: "N"`. Under the lock, return
-  409 with the current Document on mismatch. Do not mutate the file on a mismatch.
-- Support caller UUID + revision 0 for create, or agree a separate idempotent-create route
-  and adapt the client. A retry must not create duplicate IDs/files.
-- Validate ownership, path normalization/collision, kind and byte limit before commit.
-  Use the canonical Python list parser; assign only missing list IDs, rejecting duplicate
-  or malformed existing IDs. Return the stored bytes and their actual SHA-256.
-- Revision GET returns byte-identical stored blobs. Deleted revisions may be read by their
-  still-authorized owner for restore/merge; revoked shares cannot read old content.
-- Restore PUT uses the tombstone's revision + `restore:true`; edit beats delete, but this
-  is never permission escalation. Return a new revision and append a restore/update event.
-- Metadata-only move and ACL operations must increment the contract's version or introduce
-  a metadata version; old-revision short-circuiting otherwise misses them.
-- Share-revert conflict copies must create private files in the caller's namespace. Do not
-  inherit the original shared folder ACL merely from `conflict_of`.
+An authenticated device ACK must atomically advance an applied cursor and publish all
+locally retained `(file UUID, base revision)` pins. Bind devices to bearer/refresh
+families, reject non-owned/revoked devices and non-monotonic/out-of-range ACKs. A safe GC
+keeps current revisions, all active-device pins, every revision referenced by retained
+feed rows and any server policy history. The ACK cannot precede durable batch apply.
 
-## 4. SSE, devices and authentication
-
-GET stream is a nudge, not a replication log. Emit `event: change`, `id: seq`, `data: seq`;
-heartbeat comments, honor proxy streaming (no buffering), reconnect safely, enforce ACL/auth
-at connection time and disconnect revoked tokens. Notifications happen after SQL commit.
-A missed nudge must be harmless because clients periodically pull.
-
-Register devices after device-code OAuth, bind issued tokens to device ID, support revocation
-in settings/API, and enforce it on every sync/revision route. Choose actual OAuth routes,
-client ID, scopes and token expiry/refresh semantics with the current OAuth provider; the
-mock's instant approval is not authentication. Long-lived CLI operation needs refresh.
-
-## 5. Retention, size and deployment
-
-- Retain current revision + all pinned device bases + revisions referenced by retained
-  feed rows. Introduce authenticated device ACK/base-pin updates before pruning. The client
-  does **not** implement this protocol yet: retain historical blobs while piloting.
-- Retention expiry does not mean dropping a device's unsent edits. Establish an inactive-device
-  policy with explicit revocation/full-recovery rules. Tombstone/share-loss identity metadata
-  must outlive any permitted offline interval (or persist per-device removal records).
-- Coalesce checkbox-tap history only after it cannot be a merge base/feed reference.
-  Never prune first and assume a snapshot can reconstruct a device's common ancestor.
-- Enforce 25 MiB decoded bytes for permitted photo/screenshot/PDF types (sniff MIME and
-  extension), reject audio/video. JSON/base64 is ~4/3 expansion; configure reverse proxy,
-  Django DATA_UPLOAD_MAX_MEMORY_SIZE/upload handling and ASGI server limits accordingly.
-  Django's default setting is not simply a universal 2.5 MB body cap for all upload styles;
-  verify whether the real endpoint reads JSON, raw request.body or streamed file uploads.
-  Do not load unbounded attachments into memory. Consider a raw streaming endpoint instead.
-- Start behind a feature flag with one test user/vault; run dual-device conflict and long-offline
-  suites. Do not retire Obsidian backups until the spec's week of zero-lost-edit daily use passes.
+Define explicit offline/inactive-device expiry with snapshot resync and local-edit
+preservation; never silently erase unsent work. Tombstone/share-loss identities and the
+UUID graveyard survive feed compaction. Retention floor changes and log deletion share
+the clock transaction; cursor below floor gets410. Only remove blobs after a committed
+reachability decision, with retry-safe deletion. Keep sufficient metadata for 404 vs
+retired-ID rejection. Device ACK/GC, app PKCE, selective folders and MIME/streaming are
+still follow-up work, not disguised stubs.
