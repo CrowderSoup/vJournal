@@ -1,6 +1,6 @@
-# vj — vJournal sync foundation
+# vj — local-first vJournal client
 
-A Rust 1.85+ workspace for the vJournal headless sync client. **Development preview, not
+A Rust 1.85+ workspace for the vJournal headless sync client, plus an optional native-app scaffold. **Development preview, not
 ready for irreplaceable notes.** The Django app is not in this repository; the executable
 mock server makes the contract testable without an account. The real supplied Django
 source has been reconciled, and opt-in server implementation patches plus a passing
@@ -67,6 +67,29 @@ credentials are only used for an exact matching normalized server URL. `--vault`
 chooses the folder. Example systemd-user and launchd jobs are in `examples/`; edit paths first.
 Nothing in this repo installs a service automatically.
 
+## UI / native scaffold (optional)
+
+Node **24**; no Tauri/system libraries needed to try the isolated browser demo:
+
+```sh
+npm --prefix ui ci
+npm --prefix ui run check
+npm --prefix ui test
+npm --prefix ui run build
+npm --prefix ui run dev
+# Open http://127.0.0.1:5173 — memory-only demo, never real files/accounts.
+```
+
+Three panes (tree / CodeMirror markdown with wikilinks / backlinks), list checkboxes,
+Cmd-K/Ctrl-K switcher, guarded saves, lazy note open and folder choices. Demo edits
+clear on refresh; unsaved native drafts are not crash-persistent either.
+
+The [Tauri2 shell](src-tauri/README.md) delegates all native commands/events to `vj-ipc`.
+It is **excluded from the default workspace and not built here**: current Tauri needs
+Rust>=1.90 and platform libraries; Linux apt was unavailable. On a prepared laptop:
+`npm --prefix ui run tauri:dev`, start the CLI daemon separately, and connect an absolute
+disposable vault path. See [ui/README](ui/README.md) for tested vs untested limits.
+
 ## Workspace
 
 | Crate | Responsibility |
@@ -102,8 +125,8 @@ Read [STATUS](docs/STATUS.md) for tested/stubbed/known issues, [API-CONTRACT](do
 for SOURCE/PATCH/PROPOSED verification labels, and [SERVER-CHANGES](docs/SERVER-CHANGES.md)
 for the implemented Django design and its production-scale/security caveats.
 See [RECOVERY](docs/RECOVERY.md) before manually changing sync state. Recovery storage has no
-GC yet; it grows with retained revisions. The full source spec and review notes are preserved in `docs/`. No Tauri/Android UI yet:
-The existing Django `android/` is an unchanged TWA wrapper, not an offline Rust app.
+GC yet; it grows with retained revisions. The full source spec/review notes are preserved
+in `docs/`. The existing Django `android/` is an unchanged TWA wrapper, not offline Rust.
 
 ## Real Django handoff
 
@@ -111,11 +134,12 @@ Read [server-patches/README.md](server-patches/README.md) before applying. Eight
 patches add migrations, serialized journal/watermark, per-recipient snapshots/tombstones,
 metadata CAS, file/revision/device/SSE routes and a narrowly scoped DOT/oauthlib device
 compatibility bridge. Sync is disabled by default. Production review, PostgreSQL lock
-validation, device-token binding and retention ACK/GC remain necessary.
+validation, device-token binding and real GC/expiry policy remain necessary. Durable
+ACK/base pins and folder preference persistence are implemented in patch0008.
 
 The patched server passed **516 tests, 31 PostgreSQL-only skips**, including a real
 `vj` subprocess against live HTTP, SQLite and local storage: device approval, refresh,
-initial pull, local/web merge, list toggle, revisions and no-op writes. Run it yourself:
+initial pull, local/web merge, list toggle, revisions, no-op writes and device ACK. Run it yourself:
 
 ```sh
 cargo build -p vj-cli --locked
@@ -136,3 +160,10 @@ eviction. Folder changes never silently drop existing or dirty bytes.
 [Device retention support](docs/RETENTION.md) publishes durable cursors/base pins and
 folder choices to patched Django. Mock GC tests protect current/feed/pinned revisions
 and prove 410/offline recovery. Real-server and local recovery GC remain disabled/unimplemented.
+
+## Validation / handoff
+
+155 Rust tests (151 on Windows), 28 UI unit tests, frontend static build and zero-warning
+svelte-check; 516 Django tests pass, 31 PostgreSQL-only skips. The real CLI/Django E2E
+passes. Native desktop build/runtime and production Postgres/S3 validation remain open.
+Start with [Aaron's morning checklist](docs/STATUS.md#aarons-morning-checklist--in-order).

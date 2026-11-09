@@ -1,111 +1,124 @@
-# Source-reconciled development handoff — November 8, 2026 (MST)
+# Overnight handoff — November 8, 2026 (MST)
 
-**Tested foundation, not production-ready.** The supplied real Django source and
-formatter were inspected and reconciled. Server additions are exported only as patches;
-no server source tree was uploaded, no deployed service/account/vault changed, no
-collaborators or existing Android code touched. Keep backups and disposable test data.
-The spec's week of zero-lost-edit daily use has **not** been satisfied by automated tests.
+**Tested development foundation, not production-ready.** Do not start with irreplaceable
+notes. Supplied Django source was reconciled and changed **locally only**; this repo
+contains implementation format-patches, never the complete server tree. No deployment,
+real vault, collaborator or existing Android code was changed. The spec's week of
+zero-lost-edit daily use has **not** been satisfied by automated tests.
 
-## Crates / done
+## Aaron's morning checklist — in order
+
+1. **Review/apply the eight server patches on a clean branch first.** Back up database
+   and immutable storage; follow [server-patches/README](../server-patches/README.md).
+   Resolve migration-number/context conflicts deliberately, run migrations0009–0011,
+   register default public client `vj-cli`, configure actual `PUBLIC_URL`. Keep native
+   sync disabled except in isolated staging until the remaining checks pass.
+2. **Run the real PostgreSQL + staging storage/proxy tests.** All31 local skips need
+   Postgres, including the deliberately interleaved commit-watermark lock test. Use an
+   isolated test `DATABASE_URL`, not production. Review full-user×file reconciliation
+   and storage under the global clock: correctness-first, not production-scale. Exercise
+   ASGI SSE/current ACLs and local/S3 immutable storage failures before rollout.
+3. **Verify OAuth policy/security.** DOT3.4.1/oauthlib4.0.1 device compatibility bridge,
+   PKCE settings, rotating refresh/reuse protection, exact deployment-prefix audience.
+   DOT accepts legacy empty resource lists as unrestricted. Device registry revocation
+   stops this client at ACK but **does not revoke bearer/refresh families**; implement
+   token/device binding before claiming lost-device logout. Keep real GC disabled.
+4. **Run a disposable two-device CLI pilot with backups.** Start with the mock, then
+   patched Django; test offline edits, 410/snapshot, move/share/revoke, list-ID and
+   cross-section merges, conflicts, selective folders/lazy open and process-kill
+   recovery. Inspect `.vj/recovery`; do not delete it. The actual CLI/Django E2E passes,
+   but this is not a substitute for the week-of-daily-use gate.
+5. **Try UI, then build the native shell on the laptop.** Node24: `npm --prefix ui ci`
+   and `npm --prefix ui run dev` opens the memory-only demo. Native Tauri2.12 requires
+   Rust>=1.90 and platform libraries; follow [src-tauri/README](../src-tauri/README.md).
+   Start the daemon separately and connect an absolute test vault. Verify native
+   commands/events/CSP, keyboard/IME/mixed-newline behavior, dirty-buffer races/close
+   behavior and visual layout. Native runtime/browser UI E2E are not yet validated.
+
+## Done, crate by crate
 
 | Component | Implemented | Rust tests (Linux) |
 |---|---|---:|
-| vj-model | Typed wire models; YAML note frontmatter/per-key merge; wikilinks/tags; exact Python flat-list grammar and canonical fixtures; byte-identical raw roundtrip; NFC/case portable paths; bounded display titles | 32 |
-| vj-index | SQLite migration v2 (lossless v1 upgrade), per-file base/path/revision/metadata version/state/cursor; working FTS5; backlinks/tags; conflict records; rollback/future-version checks, metadata-only/title search and folder-policy foundation | 9 |
-| vj-vault | Symlink/traversal containment, NFC/NFD resolution, durable atomic writes/preimages/staged recovery, hash echoes, notify debounce, engine lock | 6 |
-| vj-api | rustls reqwest, native changes/snapshot/files/revisions/devices/SSE; two-part CAS; DOT device flow; serialized rotating refresh + one 401 replay; persist-before-use; device ACK/state APIs | 6 |
-| vj-sync | Note diff3 + safe adjacent-line fallback; per-key/list-ID field/section/order merge; full conflict copies; pull/push/410/snapshot; dirty/read-only/revocation handling; durable restart intents; metadata-only/lazy fetch/eviction engine | 20 unit + 55 protocol |
-| vj-ipc | Typed bounded authenticated local JSON-RPC, Unix socket / Windows pipe, subscriptions, backpressure/private lifecycle; selective commands | 12 |
-| vj-cli | login/keyring/explicit fallback, daemon + IPC note CAS/query/events, status/search/conflicts, watcher/SSE/backoff/Ctrl-C; folders/download/evict and lazy read | 8 unit + 7 subprocess |
-| vj-mockserver | Executable/in-process axum, serialized watermark, source-faithful no-op revisions and metadata CAS, roles/moves/tombstones, fake rotating OAuth/devices/SSE, deterministic paused writes | Covered by protocol/CLI tests |
+| vj-model | Typed wire models/ACK state; note YAML/per-key merge; wikilinks/tags; exact Python flat-list grammar/fixtures/raw roundtrip; NFC/case portable paths, display titles | 32 |
+| vj-index | SQLite schema2/lossless v1 migration; base/path/revision/metadata version/state/cursor; FTS5, links/tags/conflicts; metadata-only/title search and folder policy | 9 |
+| vj-vault | Containment/symlink/NFC-NFD checks; atomic durable writes/preimages/staged recovery; watcher/debounce/hash echoes; engine lock | 6 |
+| vj-api | rustls native HTTP, dual CAS, revisions/devices/SSE, DOT device login; serialized rotating refresh/persist/replay once on401; device state/ACK | 6 |
+| vj-sync | diff3/adjacent-line safe fallback; list ID/field/section/order merges + full conflict copies; pull/push/410/snapshot; durable restart intents; selective/lazy/eviction; durable cursor/base-pin ACK | 20 unit + 55 protocol |
+| vj-ipc | Typed bounded authenticated local JSON-RPC, Unix sockets/Windows pipe; subscriptions/backpressure/private lifecycle; queries, hash-CAS notes, selective commands | 12 |
+| vj-cli | Login/keyring/explicit fallback; single-engine daemon/IPC, status/search/conflicts, watcher/SSE/backoff/Ctrl-C; folders/download/evict/lazy read | 8 unit + 7 subprocess |
+| vj-mockserver | Executable/in-process axum; serialized watermark/metadata CAS/roles/moves/tombstones; fake rotating auth/devices/SSE; validated ACK/base pins and library-only reachability-preserving GC | Covered above |
 
-**155 Rust tests pass**; Windows excludes four Unix-only tests. Fmt, clippy
-all-targets `-D warnings`, locked workspace tests/build are clean. Rust/cargo 1.85.1;
-MSRV/pinned lockfile, bundled SQLite and rustls. CI builds/tests on Linux/macOS/Windows.
-CI exposed macOS canonical temp-path socket length limits; endpoint names were
-shortened without weakening the random auth capability and a regression added.
-See Actions for exact latest head status; source/refresh/CAS changes already passed all
-three. Ten property tests also ran with `PROPTEST_CASES=4096` (40,960 accepted generated
-cases plus fixed regressions); useful coverage, not a proof against all lost edits.
+## Tested
 
-## Real Django / completed
+- **155 Rust tests pass** on system Rust/cargo1.85.1; Windows excludes four Unix-only
+  tests (151). Fmt, locked workspace build/test and clippy all-targets `-D warnings`
+  pass. CI runs Linux/macOS/Windows. A macOS canonical temp-path IPC issue was found
+  in CI and fixed without weakening endpoint authentication.
+- Ten properties additionally ran at `PROPTEST_CASES=4096`: **40,960 accepted generated
+  cases**, plus fixed regressions. Coverage is not a proof against all lost edits.
+- **516 Django tests pass, 31 PostgreSQL-only skipped**, re-run with actual `VJ_CLI`.
+  Migration dry-run/check is clean. **Real CLI E2E passes** against live patched Django,
+  SQLite/local storage: real device approval/refresh, byte-exact note/list pull,
+  independent adjacent local/web merge, list toggle, immutable revisions/no-op PUT and
+  registered-device ACK. No production users/credentials/storage used.
+- All **eight commits after pristine52e4f24 through e7bc7d7** are uniformly exported as
+  patch0001–0008. Clean `git am` on the pristine snapshot reproduces the exact tested
+  server tree; source checkout is clean and has no remote.
+- **28 UI unit tests pass** (15 real Python list fixtures, checkbox-byte preservation,
+  CRLF CodeMirror, tree, demo CAS/ACL/search/lazy/events). `svelte-check`: zero errors
+  and warnings. Prettier and static `npm run build` pass. Separate UI CI added.
+- Native Tauri dependency resolution/manifest/rustfmt checked, **not native compilation
+  or launch**. Root workspace explicitly excludes src-tauri; independent lockfile kept.
 
-- Eight local-only implementation commits after pristine `52e4f24`, exported under
-  `server-patches/`. Clean `git am` reproduces the exact tested tree. No server remote.
-- Migrations0009/0010: transactional singleton clock, recipient journal/state,
-  device registry and UUID graveyard. Hooks span service/web/MCP/legacy API/ORM/bulk
-  paths, with clock-before-file lock ordering and metadata independent of content rev.
-- Native changes/snapshot, file GET/PUT/DELETE, revisions, devices, bounded async SSE.
-  Current ACLs on every historical read, persistent removed-ID snapshot state, exact
-  raw revision bytes, 409 current Document, dual content/metadata optimistic CAS.
-- Actual source model: UUIDs, owner/edit/read, `Shared/<owner.username>/...`, object key
-  `files/<uuid>/<revision:08d>`, metadata-only mutations retain content revision.
-- DOT3.4.1/oauthlib4.0.1 device bridge fixes response scope/type mismatch and missing
-  validator support; enforces expiry/client binding, pending interval and single use.
-  Original PKCE and rotating/reuse-protected refresh remain inherited/tested.
-- **516 Django tests passed, 31 PostgreSQL-only skipped**, with `VJ_CLI` enabled.
-  `makemigrations --check --dry-run` clean. A PostgreSQL interleaved-writer clock test
-  exists but could not run locally (no PostgreSQL server).
-- Actual CLI E2E against live patched Django/SQLite/local storage passed: real device
-  approval, refresh, initial note/list pull, non-overlapping local/web edits, list
-  toggle, immutable revisions and no-op PUT. It exposed conservative adjacent-line
-  diff3 conflicts; the Rust fix preserves independent slots without merging same-line
-  disagreements or weakening full local conflict copies.
+## Frontend scaffold
 
-Apply/settings/OAuth details: [server-patches/README](../server-patches/README.md).
-[API-CONTRACT](API-CONTRACT.md) marks SOURCE vs implemented PATCH vs PROPOSED.
-[SOURCE-VERIFICATION](SOURCE-VERIFICATION.md) records exact formatter/auth/Android facts.
+`ui/`: Svelte5 **runes only**, SvelteKit3 static adapter, TypeScript6, CodeMirror6.
+Three-pane tree/editor/backlinks, `[[wikilink]]` completion, checkbox list view,
+Cmd-K/Ctrl-K switcher, explicit Cmd-S/Ctrl-S hash-CAS save, cloud-only lazy open,
+folder picks, conflict filter and event hints. Dirty buffers survive note switches
+within the open window; failures/events never silently overwrite them. Browser demo
+is isolated memory only, cleared on refresh. Native commands/Channels delegate to
+`vj-ipc`; no filesystem/HTTP/OAuth credentials in the webview. See [ui/README](../ui/README.md).
 
-## Not implemented / explicit limits
+## Stubbed / known limits / next development
 
-- Selective engine/index, CLI and IPC are implemented/tested: local per-device folder
-  picks, metadata-only title search, lazy open and clean crash-safe eviction. Server ACK now persists per-device
-  folder choices and durable cursor/base pins (patch0008). Mock-only GC is tested. Still
-  missing: real-server/local-recovery GC, native app PKCE, device-token binding, persistent Linux Secret
-  Service backend, streaming uploads/MIME sniffing and conflict-resolution UX.
-- Device DELETE marks registry state and the stock client stops on revoked ACK; it
-  does **not** revoke OAuth token families.
-  Mock auth is fake, instant and single-user; loopback only, never production.
-- No Tauri/Svelte/CodeMirror UI yet. Current Tauri2.12 requires Rust1.90; Linux apt
-  repositories failed through the box network (HTTP500), so desktop system dependencies
-  were not installed. A separate UI can still build with Node24; excluded Tauri shell
-  would need newer laptop Rust/system libraries.
-- Existing server Android app is a **TWA/Chrome wrapper**, app links/share sheet only,
-  not offline sync/WorkManager/DocumentsProvider. Future Tauri Android is a separate
-  implementation/migration; no signing configuration or Android source changed.
-- Server full-user×file reconciliation/storage under a global lock is deliberately
-  correctness-first, inefficient and not production-scale. Raw SQL bypass is unsupported.
-- Feed/blobs/persistent recipient identities and client `.vj/recovery` have no GC and
-  grow. Never prune before the device ACK/pin protocol and offline expiry policy exist.
-- External rename+edit may appear delete/create; no inode journal. Insensitive filesystems
-  may retain physical case while logical server spelling remains stable. Filesystem
-  writers have a narrow compare/rename race; interrupted changed targets fail closed
-  with staged bytes. Read [RECOVERY](RECOVERY.md), do not manually erase sync state.
-- Client cap25MiB; source server note limit2,000,000 bytes, list/attachment25MiB. Proxy
-  JSON expansion, real S3 immutability/durability, filesystem ACLs and SSE require review.
+- **Native shell unbuilt:** pinned Tauri2.12 needs Rust1.90; box is1.85.1. Apt proxy
+  returnedHTTP500, so GTK/WebKit dev libraries were not installed. Do not infer a
+  successful native build from frontend CI. Review platform CSP/navigation/packaging.
+- UI has no durable draft persistence, creation/rename/delete, attachment preview,
+  native login, settings persistence or conflict-resolution UX. Unsaved buffers can be
+  lost on crash/reload; beforeunload is best effort. Remote-rename draft discoverability,
+  editor races, IME and mixed line endings need UI E2E. Bundle ~637kB minified.
+- npm audit reports four **low** paths from one unfixed build-time deepmerge advisory
+  (GHSA-gcqx-w48m-w2h4); no moderate/high/critical at validation. Do not force the
+  suggested downgrade to ancient SvelteKit. Recheck before shipping.
+- **Real-server/local-recovery GC not implemented.** ACK/base pins/folder persistence
+  and mock GC are implemented ([RETENTION](RETENTION.md)); real FileStore has no delete
+  method. Add tested storage deletion + durable postcommit queue/reachability recheck,
+  explicit expiry/history policy and token-device binding before pruning. Recipient
+  state/UUID graveyard survive compaction. Recovery storage currently grows unbounded.
+- Linux keyutils credentials are session-lifetime; persistent Secret Service backend is
+  future work. Mock OAuth is fake/single-user/loopback, never production authentication.
+- Selective policy restore UX remains; changing picks never silently evicts dirty or
+  cached bytes. Lazy download/clean eviction are crash-safe with durable intents.
+- IPC queries queue behind active sync batches; large pulls can delay app responses.
+- External rename+edit can appear delete/create; no inode journal. Noncooperating
+  writers have narrow compare/rename races; staged changed targets fail closed.
+  See [RECOVERY](RECOVERY.md). MIME sniffing/streamed uploads remain future work.
+- Existing server `android/` is an untouched **TWA/Chrome wrapper**, not offline
+  Rust/WorkManager/DocumentsProvider. Tauri Android is future separate integration;
+  iOS out of scope. No signing changes made.
 
-## Prioritized next steps
+After the morning checks: target large-vault journal performance, durable UI drafts/
+conflict recovery, persistent credentials/device security, safe retention lifecycle,
+installer/service packaging, then Android background prototype. Nothing automatically
+installs a user service or changes a deployed server.
 
-1. Review/apply patches on a branch; run Postgres concurrency/search/NOTIFY tests and
-   staging S3/ASGI/proxy, dual-device ACL and long-offline tests before enabling sync.
-2. IPC is implemented/tested ([IPC.md](IPC.md)); wire the Tauri app to it. Queries
-   queue behind active sync batches; improve responsiveness for large pulls.
-3. Selective sync is implemented ([SELECTIVE-SYNC.md](SELECTIVE-SYNC.md)); add
-   preference restore UX and recovery cleanup, preserving dirty data.
-4. Bind devices to credentials and implement real-server GC; ACK/base pins and
-   per-device preference persistence are implemented ([RETENTION.md](RETENTION.md));
-   persistent Linux credentials and local recovery lifecycle/UX.
-5. Svelte5 runes/SvelteKit-static/TS/CodeMirror/Tauri scaffold; then Android background
-   Rust early prototype. iOS remains out of scope. Keep the web/TWA distinction clear.
-6. Disposable week-of-daily-use pilot, more process-kill/editor fault injection, user
-   recovery/conflict resolution, performance, installer/service packaging and observability.
+## Reference / box notes
 
-Nothing installs a user service automatically. Laptop commands are in README.md.
-
-## Box/toolchain notes
-
-Ordinary builds/tests used system Rust1.85.1 (no rustup). Missing rustfmt/clippy were
-installed as matching official components; lint-only isolated sysroot avoids Debian
-metadata differences. Laptop/CI use normal documented Cargo commands; no box paths are
-required. A transient box-tool outage interrupted earlier work; all recovered changes
-were tested/committed. Apt/PostgreSQL/Tauri limitations are not hidden as passed tests.
+[API verification labels](API-CONTRACT.md), [source findings](SOURCE-VERIFICATION.md),
+[server design](SERVER-CHANGES.md), [IPC](IPC.md), [selective sync](SELECTIVE-SYNC.md).
+System builds/tests use Rust1.85.1 without rustup. Matching official rustfmt/clippy were
+installed; lint-only isolated sysroot avoids Debian metadata differences. Laptop/CI
+use normal documented commands, no box paths. Earlier box-tool interruption recovered;
+all work is committed/pushed. The original spec/review files remain preserved verbatim.

@@ -1,8 +1,8 @@
 From dec70be989cb7a94678c03296777996657466816 Mon Sep 17 00:00:00 2001
 From: CrowderSoupBot <CrowderSoupBot@users.noreply.github.com>
 Date: Sun, 8 Nov 2026 22:16:27 -0700
-Subject: [PATCH] feat(sync): expose bounded source-derived display titles for
- selective metadata search
+Subject: [PATCH 7/8] feat(sync): expose bounded source-derived display titles
+ for selective metadata search
 
 ---
  apps/files/syncjournal.py        | 27 ++++++++++++++++++++++++

@@ -68,7 +68,7 @@ anywhere. No deployed server was changed.
   bearer/refresh family (stock client honors revoked ACK). Authorized ACK/base pins
   and per-device folder preferences are implemented. Device-token binding, retention
   expiry and real garbage collection remain follow-up work. Do not enable feed or blob
-  GC until those protocols exist. Persistent recipient state and UUID identities
+  GC until storage deletion, expiry and reachability/rollback safety are implemented. Persistent recipient state and UUID identities
   must survive any eventual log compaction.
 
 ## DOT / oauthlib findings (verified against supplied source and lockfile)
@@ -85,7 +85,9 @@ bridge, not an alternate token service:
   approved device code once and enforces the pending poll interval.
 - Keeps inherited authorization-code PKCE (S256), one-hour access tokens,
   30-day refresh tokens, refresh rotation, reuse protection and hashed storage.
-- Native API requires a valid scoped bearer with the `/api/sync` resource audience.
+- Native API requires a valid scoped bearer and DOT audience validation; native
+  issuance explicitly requests `/api/sync`. DOT accepts legacy empty resource lists
+  as unrestricted, so this does not strictly reject all unbound scoped tokens.
   Personal `vj_` tokens for `/api/vault/*` are a different legacy mechanism.
 - Refresh-family replay, wrong-client, expired/inactive grants, pending/approved
   flow, single-use code replay, live SSE token revocation and existing MCP
@@ -102,7 +104,8 @@ VJ_CLI=/absolute/path/to/vj/target/debug/vj uv run pytest -q apps/files/tests/te
 
 The optional E2E approves a real device code, rotates a refresh token, pulls an
 existing note and `.list`, merges adjacent local/web edits, toggles a list item,
-checks immutable revisions, and verifies a content-identical PUT is a no-op.
+checks immutable revisions, verifies a content-identical PUT is a no-op and publishes
+registered-device cursor/base pins/folder ACK.
 It uses an ephemeral HTTP server, test users, isolated credentials and storage;
 never production credentials.
 
@@ -119,3 +122,26 @@ It changes no source bytes or schema.
 DOT `allows_audience` accepts empty resource lists as unrestricted/backward-compatible;
 the native client explicitly requests `/api/sync` and nonempty audiences are checked.
 Strict rejection of legacy unbound scoped tokens would be a separate server policy change.
+
+## Exact exported series
+
+All eight commits after local pristine52e4f24 through e7bc7d7 are included, uniformly
+re-exported together. Clean `git am` reproduced the **exact server HEAD tree**. Header
+series numbering is1/8–8/8; earlier partial exports had identical diffs but older
+series numbering. These local snapshot SHAs are audit references, not upstream refs:
+
+| Patch | Local commit | Purpose |
+|---|---|---|
+|0001|2566c61|Clock/journal/recipient state and hooks|
+|0002|ab89ea3|UUID identity and serialization regressions|
+|0003|f1443ea|DOT/oauthlib device compatibility bridge|
+|0004|eec2c89|Native API/CAS/ACL/SSE|
+|0005|558a159|Actual Rust CLI/Django HTTP E2E|
+|0006|a53e820|Legacy revision-zero guard|
+|0007|dec70be|Selective-sync display titles|
+|0008|e7bc7d7|Authorized monotonic ACK/base pins/folder persistence, migration0011|
+
+For PostgreSQL tests configure `DATABASE_URL` privately for an **isolated test server**
+(the original Forgejo CI shows the convention). Without it config.test_settings uses
+SQLite and skips31 PostgreSQL tests. Do not use a production database for the test run.
+The E2E uses test_settings/temporary local storage regardless of your production backend.

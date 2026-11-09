@@ -1,7 +1,7 @@
 From f1443eaa4de8104aa01895990dcc5cfb8cefc7cf Mon Sep 17 00:00:00 2001
 From: CrowderSoupBot <CrowderSoupBot@users.noreply.github.com>
 Date: Sun, 8 Nov 2026 21:56:56 -0700
-Subject: [PATCH 3/6] feat(auth): secure native device grants with DOT oauthlib
+Subject: [PATCH 3/8] feat(auth): secure native device grants with DOT oauthlib
  compatibility bridge
 
 ---

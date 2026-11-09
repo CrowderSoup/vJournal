@@ -1,7 +1,7 @@
 From 2566c6124635fb91009abb8985f5bc4900576eed Mon Sep 17 00:00:00 2001
 From: CrowderSoupBot <CrowderSoupBot@users.noreply.github.com>
 Date: Sun, 8 Nov 2026 21:40:40 -0700
-Subject: [PATCH 1/6] feat(sync): serialized journal, per-recipient tombstones
+Subject: [PATCH 1/8] feat(sync): serialized journal, per-recipient tombstones
  and complete ORM write hooks
 
 ---

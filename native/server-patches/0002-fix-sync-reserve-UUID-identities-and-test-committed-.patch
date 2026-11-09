@@ -1,7 +1,7 @@
 From ab89ea38c25b217c408b5d1f90aa1bc841ed476c Mon Sep 17 00:00:00 2001
 From: CrowderSoupBot <CrowderSoupBot@users.noreply.github.com>
 Date: Sun, 8 Nov 2026 21:56:50 -0700
-Subject: [PATCH 2/6] fix(sync): reserve UUID identities and test
+Subject: [PATCH 2/8] fix(sync): reserve UUID identities and test
  committed-watermark serialization
 
 ---

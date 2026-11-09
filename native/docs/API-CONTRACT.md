@@ -166,8 +166,9 @@ real OAuth or production multi-user isolation. It must only listen on loopback.
 
 ## Not implemented / not claimed
 
-No native PATCH list-item client/route, app PKCE flow, real-server GC, Tauri/Kotlin UI
-or FCM. Device ACK/base pins and selective sync/lazy fetch are implemented
+No native PATCH list-item client/route, app PKCE flow, real-server GC, offline Android
+implementation or FCM. A Svelte/Tauri scaffold exists, but native compilation/runtime
+are unverified (Rust1.90/platform-library prerequisite); frontend build/tests pass. Device ACK/base pins and selective sync/lazy fetch are implemented
 ([RETENTION.md](RETENTION.md), [SELECTIVE-SYNC.md](SELECTIVE-SYNC.md)). Local IPC is implemented separately
 ([IPC.md](IPC.md)); it is not an HTTP/Django endpoint. Django migrations
 and endpoints **are implemented as opt-in patches**, not deployed. The mock's `seed/edit/set_role/...` helpers are library-only test controls,
@@ -198,11 +199,20 @@ edits made while PUT is in flight. Its state and revision history disappear on r
 - SSE sends a nudge/keepalive each second, rechecks token authorization every poll
   and closes after 30 seconds. Run under ASGI; clients reconnect. It uses a global
   watermark nudge (no other principal's metadata), not an event/content stream.
-- Error envelopes are `{"error":"message"}` except 409's direct current Document.
+- Error envelopes are `{"error":"message"}` except file PUT/DELETE409's direct current
+  Document. Device ACK409 is an ordinary error envelope.
   Invalid integer/cursor/JSON: 400; auth: 401; forbidden: 403; absent/uninitialized:404;
   expired cursor/explicit restore needed:410; large body:413; path/list/envelope,
   collision or retired UUID:422; absent/bad CAS:428; feature disabled:503.
 - No GC is enabled: existing revision bytes, ChangeLog, recipient state and recovery
-  blobs remain retained. 410 handling is tested using an artificial retention floor;
+  blobs remain retained. 410 handling is tested using both explicit floors and actual mock GC;
   ACK/pins are implemented, but real pruning still requires deletion queue/storage,
   device binding, explicit expiry policy and deployment review. Mock GC is test-only.
+
+## App boundary (client-only, not Django)
+
+`ui/` calls Tauri Rust commands which use `vj-ipc`; no HTTP, SQLite, filesystem or
+OAuth API is exposed to the webview. IPC status/files/search/backlinks/conflicts,
+read/write with exact `if_hash`, selection and events are documented in [IPC](IPC.md).
+The browser fallback is memory-only demo state, not a new server protocol. UI checkbox
+helpers never replace the authoritative verified list parser/validator in vj-model.

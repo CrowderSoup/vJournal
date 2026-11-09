@@ -11,14 +11,15 @@ for `git am`, migrations, environment, device application registration and tests
 - `ChangeLog`: globally ordered recipient-specific immutable metadata events.
 - `SyncFileState`: persistent last image per user/file, including deleted/revoked IDs.
   It survives future feed compaction; snapshots must not silently omit known IDs.
-- `SyncDevice`: user-owned UUID registry, name, last_seen, revoked_at; placeholder
+- `SyncDevice`: user-owned UUID registry, name, last_seen, revoked_at. Its
   ACK endpoint validates monotonic cursor, complete stored base pins and normalized
   nullable folder choices; migration0011 replaces the unused placeholder default.
 - `SyncFileIdentity`: UUID-only graveyard for native-known files, preventing immutable
   object namespace reuse after hard deletion. Keep it when deleting file metadata.
 
 Migrations `0009_native_sync_journal` and `0010_native_uuid_identity` seed the clock
-and add the graveyard. Existing source revisions remain unchanged at
+and add the graveyard; `0011_native_device_folder_policy` enables nullable choices.
+Existing source revisions remain unchanged at
 `files/<uuid>/<revision:08d>`, authored by the current user with hash/size/ops metadata.
 
 ### Why a sequence alone is unsafe
