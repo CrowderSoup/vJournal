@@ -335,6 +335,9 @@ async fn put_file(
         return error(StatusCode::FORBIDDEN);
     }
     if let Some(old) = &old {
+        if old.meta.kind != body.kind {
+            return error(StatusCode::UNPROCESSABLE_ENTITY);
+        }
         if old.meta.path != path && old.meta.role != Role::Owner {
             return error(StatusCode::FORBIDDEN);
         }
@@ -357,6 +360,11 @@ async fn put_file(
             && path::collision_key(&d.meta.path).ok().as_ref() == Some(&key)
     }) {
         return error(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    if let Some(old) = &old {
+        if !old.meta.deleted && old.meta.path == path && old.content == body.content {
+            return Json(old).into_response();
+        }
     }
     let op = match &old {
         None => Operation::Create,

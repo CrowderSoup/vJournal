@@ -48,8 +48,8 @@ HTTP bodies. If Django uses raw bytes + headers, change vj-api, not the core par
 | `POST api/devices` | `{"name":"laptop"}` | 200 Device `{"id":"uuid","name":"laptop"}` | 401 |
 | `DELETE api/devices/{uuid}` | none | any 2xx, no body required | other HTTP errors |
 | `GET api/sync/stream` | `Last-Event-ID: N` | `text/event-stream`, `event: change`, `id: N`, `data: N` | 401; reconnect on stream closure/error |
-| `POST o/device-authorization/` | form: `client_id=vj-cli`, `scope=vjournal` | DeviceCode (below) | HTTP errors |
-| `POST o/token/` | form: `grant_type=urn:ietf:params:oauth:grant-type:device_code`, `client_id=vj-cli`, `device_code=...` | Token (below) | 400 `{"error":"authorization_pending"}` / `slow_down`; otherwise login fails |
+| `POST o/device-authorization/` | form: `client_id=vj-cli`, `scope=vjournal`, `resource=<base>/api/sync` | DeviceCode (below) | HTTP errors |
+| `POST o/token/` | form: `grant_type=urn:ietf:params:oauth:grant-type:device_code`, `client_id=vj-cli`, `device_code=...`, `resource=<base>/api/sync` | Token (below) | 400 `{"error":"authorization_pending"}` / `slow_down`; otherwise login fails |
 
 `Change` = `{"seq":N,"op":"create|update|move|delete|share_change","file":FileMeta}`.
 `WriteRequest` = `{"path":"...","kind":"note|list|attachment","content":"base64","restore":false}`.
@@ -61,7 +61,9 @@ and one replay of the original buffered request, including writes and SSE handsh
 share a serialized session so concurrent failures rotate only once. A rotated token is persisted
 to the selected credential backend before publication/retry; omitted refresh tokens retain the
 previous value. Refresh rejection, a second 401, or credential-storage failure is terminal.
-No proactive expiry refresh yet. Browser/app PKCE is future work.
+No proactive expiry refresh yet. Browser/app PKCE is future work. Native tokens request the `/api/sync` resource audience;
+refresh inherits it. The supplied DOT/oauthlib combination needs the reviewed compatibility
+bridge in the server patch for device issuance, expiry, client binding and single-use codes.
 
 Unexpected statuses become a status-only error; response bodies and credentials are not
 logged. Transport errors are displayed generically. The mock uses optional synthetic bearer enforcement with refresh rotation; it is not

@@ -292,7 +292,11 @@ impl Client {
         Self::decode(
             self.http
                 .post(self.base.join("o/device-authorization/").unwrap())
-                .form(&[("client_id", "vj-cli"), ("scope", "vjournal")])
+                .form(&[
+                    ("client_id", "vj-cli"),
+                    ("scope", "vjournal"),
+                    ("resource", self.base.join("api/sync").unwrap().as_str()),
+                ])
                 .send()
                 .await?,
         )
@@ -306,6 +310,7 @@ impl Client {
                 ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
                 ("device_code", code),
                 ("client_id", "vj-cli"),
+                ("resource", self.base.join("api/sync").unwrap().as_str()),
             ])
             .send()
             .await?;
