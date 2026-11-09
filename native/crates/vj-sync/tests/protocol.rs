@@ -905,3 +905,268 @@ async fn eviction_recovers_after_unlink_before_index_and_refuses_changed_targets
         }
     }
 }
+
+#[tokio::test]
+async fn device_ack_is_monotonic_validated_and_revoke_is_honored() {
+    use vj_model::{DeviceAck, RevisionPin};
+    let h = Harness::new().await;
+    let doc = h.server.seed("N.md", Kind::Note, b"one");
+    let api = h.client();
+    let device = api.register_device("laptop").await.unwrap();
+    let mut ack = DeviceAck {
+        cursor: doc.meta.version,
+        bases: vec![RevisionPin {
+            id: doc.meta.id,
+            revision: 1,
+        }],
+        folders: Some(vec!["Notes/".into()]),
+    };
+    let state = api.acknowledge(&device.id.to_string(), &ack).await.unwrap();
+    assert_eq!(state.ack_seq, doc.meta.version);
+    assert_eq!(state.folders, Some(vec!["Notes".into()]));
+    ack.cursor = 0;
+    assert!(
+        matches!(api.acknowledge(&device.id.to_string(),&ack).await,Err(ApiError::Status(s)) if s.as_u16()==409)
+    );
+    ack.cursor = doc.meta.version + 1;
+    assert!(
+        matches!(api.acknowledge(&device.id.to_string(),&ack).await,Err(ApiError::Status(s)) if s.as_u16()==400)
+    );
+    ack.cursor = doc.meta.version;
+    ack.bases[0].revision = 99;
+    assert!(
+        matches!(api.acknowledge(&device.id.to_string(),&ack).await,Err(ApiError::Status(s)) if s.as_u16()==422)
+    );
+    ack.bases[0].revision = 1;
+    ack.bases.push(ack.bases[0].clone());
+    assert!(api.acknowledge(&device.id.to_string(), &ack).await.is_err());
+    ack.bases.pop();
+    api.revoke_device(&device.id.to_string()).await.unwrap();
+    assert!(
+        api.device_state(&device.id.to_string())
+            .await
+            .unwrap()
+            .revoked
+    );
+    assert!(matches!(
+        api.acknowledge(&device.id.to_string(), &ack).await,
+        Err(ApiError::Unauthorized)
+    ));
+}
+#[tokio::test]
+async fn mock_gc_keeps_current_pins_and_retained_feed_revisions() {
+    use vj_model::{DeviceAck, RevisionPin};
+    let h = Harness::new().await;
+    let doc = h.server.seed("N.md", Kind::Note, b"one");
+    h.server.edit(doc.meta.id, b"two");
+    h.server.edit(doc.meta.id, b"three");
+    let api = h.client();
+    let a = api.register_device("a").await.unwrap();
+    let b = api.register_device("b").await.unwrap();
+    let cursor = api.snapshot().await.unwrap().cursor;
+    let ack = |cursor, revision| DeviceAck {
+        cursor,
+        bases: vec![RevisionPin {
+            id: doc.meta.id,
+            revision,
+        }],
+        folders: None,
+    };
+    api.acknowledge(&a.id.to_string(), &ack(cursor, 1))
+        .await
+        .unwrap();
+    api.acknowledge(&b.id.to_string(), &ack(1, 1))
+        .await
+        .unwrap();
+    let gc = h.server.gc();
+    assert_eq!(gc.floor, 1);
+    assert_eq!(gc.revisions_removed, 0);
+    api.acknowledge(&b.id.to_string(), &ack(cursor, 3))
+        .await
+        .unwrap();
+    let gc = h.server.gc();
+    assert_eq!(gc.floor, cursor);
+    assert_eq!(gc.revisions_removed, 1);
+    assert_eq!(
+        api.revision(&doc.meta.id.to_string(), 1)
+            .await
+            .unwrap()
+            .content,
+        b"one"
+    );
+    assert!(
+        matches!(api.revision(&doc.meta.id.to_string(),2).await,Err(ApiError::Status(s)) if s.as_u16()==404)
+    );
+    api.acknowledge(&a.id.to_string(), &ack(cursor, 3))
+        .await
+        .unwrap();
+    assert_eq!(h.server.gc().revisions_removed, 1);
+    assert!(api.revision(&doc.meta.id.to_string(), 1).await.is_err());
+    assert_eq!(
+        api.file(&doc.meta.id.to_string()).await.unwrap().content,
+        b"three"
+    );
+    assert!(matches!(api.changes(0, 100).await, Err(ApiError::Gone)));
+    assert_eq!(api.snapshot().await.unwrap().files.len(), 1);
+}
+#[tokio::test]
+async fn engine_ack_pins_only_durable_bases_and_publishes_device_folders() {
+    let h = Harness::new().await;
+    let a = h.server.seed("Notes/A.md", Kind::Note, b"a");
+    let b = h.server.seed("Other/B.md", Kind::Note, b"b");
+    let device = h.client().register_device("laptop").await.unwrap();
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    e.set_device(device.id);
+    e.index
+        .set_folder_picks(Some(vec!["Notes".into()]))
+        .unwrap();
+    e.sync_once().await.unwrap();
+    let state = h
+        .client()
+        .device_state(&device.id.to_string())
+        .await
+        .unwrap();
+    assert_eq!(state.ack_seq, e.index.cursor().unwrap());
+    assert_eq!(state.folders, Some(vec!["Notes".into()]));
+    assert_eq!(
+        state.bases,
+        vec![vj_model::RevisionPin {
+            id: a.meta.id,
+            revision: 1
+        }]
+    );
+    e.download("Other/B.md").await.unwrap();
+    assert_eq!(
+        h.client()
+            .device_state(&device.id.to_string())
+            .await
+            .unwrap()
+            .bases
+            .len(),
+        2
+    );
+    e.evict("Other/B.md").unwrap();
+    e.sync_once().await.unwrap();
+    let state = h
+        .client()
+        .device_state(&device.id.to_string())
+        .await
+        .unwrap();
+    assert_eq!(state.bases.len(), 1);
+    assert!(state.bases.iter().all(|p| p.id != b.meta.id));
+}
+#[tokio::test]
+async fn failed_pull_never_acknowledges_an_unapplied_batch() {
+    let h = Harness::new().await;
+    let doc = h.server.seed("N.md", Kind::Note, b"base");
+    let device = h.client().register_device("laptop").await.unwrap();
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    e.set_device(device.id);
+    e.sync_once().await.unwrap();
+    let cursor = e.index.cursor().unwrap();
+    h.server.move_file(doc.meta.id, "../escape.md");
+    assert!(e.sync_once().await.is_err());
+    assert_eq!(e.index.cursor().unwrap(), cursor);
+    assert_eq!(
+        h.client()
+            .device_state(&device.id.to_string())
+            .await
+            .unwrap()
+            .ack_seq,
+        cursor
+    );
+    assert_eq!(fs::read(d.path().join("N.md")).unwrap(), b"base");
+}
+#[tokio::test]
+async fn offline_edits_survive_real_mock_gc_and_expired_cursor_snapshot() {
+    let h = Harness::new().await;
+    let doc = h.server.seed("N.md", Kind::Note, b"one\ntwo\nthree\n");
+    let api = h.client();
+    let device = api.register_device("offline").await.unwrap();
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    e.set_device(device.id);
+    e.sync_once().await.unwrap();
+    fs::write(d.path().join("N.md"), b"LOCAL\ntwo\nthree\n").unwrap();
+    h.server.edit(doc.meta.id, b"one\ntwo\nREMOTE\n");
+    let current = api.snapshot().await.unwrap().cursor;
+    // Simulate an explicitly expired/revoked device. Its locally persisted ancestor
+    // still merges safely, even though its server pin is no longer retained.
+    api.revoke_device(&device.id.to_string()).await.unwrap();
+    let live = api.register_device("live").await.unwrap();
+    api.acknowledge(
+        &live.id.to_string(),
+        &vj_model::DeviceAck {
+            cursor: current,
+            bases: vec![vj_model::RevisionPin {
+                id: doc.meta.id,
+                revision: 2,
+            }],
+            folders: None,
+        },
+    )
+    .await
+    .unwrap();
+    h.server.gc();
+    let replacement = api.register_device("reconnected").await.unwrap();
+    e.set_device(replacement.id);
+    assert!(e.sync_once().await.unwrap().snapshot);
+    assert_eq!(
+        h.server.document(doc.meta.id).content,
+        b"LOCAL\ntwo\nREMOTE\n"
+    );
+}
+#[tokio::test]
+async fn device_ack_401_refreshes_and_retries_exactly_once() {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    let h = Harness::new().await;
+    h.server.require_auth(true);
+    let api = h.client();
+    let code = api.device_code().await.unwrap();
+    let token = api.poll_token(&code.device_code).await.unwrap();
+    let saved = Arc::new(AtomicUsize::new(0));
+    let writes = saved.clone();
+    let api = api.with_session(
+        token,
+        Arc::new(move |_| {
+            writes.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }),
+    );
+    let device = api.register_device("laptop").await.unwrap();
+    h.server.expire_access();
+    api.acknowledge(
+        &device.id.to_string(),
+        &vj_model::DeviceAck {
+            cursor: 0,
+            bases: vec![],
+            folders: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(h.server.refresh_count(), 1);
+    assert_eq!(saved.load(Ordering::SeqCst), 1);
+}
+#[tokio::test]
+async fn stock_engine_stops_on_device_ack_revocation_without_erasing_local_bytes() {
+    let h = Harness::new().await;
+    h.server.seed("N.md", Kind::Note, b"safe");
+    let api = h.client();
+    let device = api.register_device("laptop").await.unwrap();
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    e.set_device(device.id);
+    e.sync_once().await.unwrap();
+    api.revoke_device(&device.id.to_string()).await.unwrap();
+    assert!(matches!(
+        e.sync_once().await.unwrap_err().downcast_ref::<ApiError>(),
+        Some(ApiError::Unauthorized)
+    ));
+    assert_eq!(fs::read(d.path().join("N.md")).unwrap(), b"safe");
+}

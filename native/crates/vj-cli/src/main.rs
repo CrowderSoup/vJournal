@@ -132,6 +132,9 @@ async fn run() -> Result<()> {
                 .map(|c| c.device.name.as_str())
                 .unwrap_or("device");
             let mut engine = Engine::open(&args.vault, api, name)?;
+            if let Some(config) = config.as_ref().filter(|c| c.server == engine.api.server()) {
+                engine.set_device(config.device.id);
+            }
             if !daemon {
                 print_report(engine.sync_once().await?);
                 return Ok(());
@@ -171,10 +174,14 @@ async fn run() -> Result<()> {
             } else {
                 let api = session_client(&server, &state, config.as_ref())?;
                 let mut e = Engine::open(&args.vault, api, "cache")?;
+                if let Some(config) = config.as_ref().filter(|c| c.server == e.api.server()) {
+                    e.set_device(config.device.id);
+                }
                 if download {
                     e.download(&path).await?;
                 } else {
                     e.evict(&path)?;
+                    e.acknowledge().await?;
                 }
             }
             println!(

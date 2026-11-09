@@ -94,6 +94,26 @@ pub struct Device {
     pub id: Uuid,
     pub name: String,
 }
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct RevisionPin {
+    pub id: Uuid,
+    pub revision: u64,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceAck {
+    pub cursor: u64,
+    pub bases: Vec<RevisionPin>,
+    pub folders: Option<Vec<String>>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceState {
+    pub id: Uuid,
+    pub name: String,
+    pub ack_seq: u64,
+    pub bases: Vec<RevisionPin>,
+    pub folders: Option<Vec<String>>,
+    pub revoked: bool,
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeviceCode {
     pub device_code: String,

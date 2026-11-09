@@ -1,6 +1,6 @@
 # Django native sync implementation
 
-The supplied Django code is **not vendored**. Seven small local-only commits after the
+The supplied Django code is **not vendored**. Eight small local-only commits after the
 pristine snapshot are exported in [server-patches](../server-patches/README.md).
 These are opt-in tested additions, not changes to a deployed service. See that README
 for `git am`, migrations, environment, device application registration and tests.
@@ -12,7 +12,8 @@ for `git am`, migrations, environment, device application registration and tests
 - `SyncFileState`: persistent last image per user/file, including deleted/revoked IDs.
   It survives future feed compaction; snapshots must not silently omit known IDs.
 - `SyncDevice`: user-owned UUID registry, name, last_seen, revoked_at; placeholder
-  ack_seq/pinned_bases/folders fields are **not** an implemented ACK/GC protocol.
+  ACK endpoint validates monotonic cursor, complete stored base pins and normalized
+  nullable folder choices; migration0011 replaces the unused placeholder default.
 - `SyncFileIdentity`: UUID-only graveyard for native-known files, preventing immutable
   object namespace reuse after hard deletion. Keep it when deleting file metadata.
 
@@ -74,14 +75,16 @@ One-hour access tokens, 30-day rotating refresh tokens, reuse-family protection,
 hashed-token storage and auth-code PKCE remain inherited from DOT.
 
 Enable `NATIVE_SYNC_ENABLED`, set actual `PUBLIC_URL`, run `register_native_client`.
-Native bearer audience is `<base>/api/sync`; legacy personal-token vault API is separate.
+Native tokens explicitly request `<base>/api/sync`; DOT permits legacy empty-resource
+tokens as unrestricted and checks configured nonempty audiences. Personal-token vault
+API is separate. Tightening legacy unbound tokens is a separate policy decision.
 SSE runs under **ASGI**, polls/rechecks token authorization each second, emits only
 watermark nudges and closes after30 seconds. HTTP polling remains the correctness path.
 Device revoke currently marks registry state only: **not** security token revocation.
 
 ## Tests and remaining production work
 
-- Full SQLite/local-store suite including actual Rust CLI: **512 passed, 31 skipped**.
+- Full SQLite/local-store suite including actual Rust CLI: **516 passed, 31 skipped**.
 - `makemigrations --check --dry-run`: clean.
 - E2E: real DOT code approval and refresh, pull existing note/list, adjacent independent
   local/web edit merge, list toggle, immutable revision verification, no-op PUT.
@@ -93,18 +96,18 @@ Device revoke currently marks registry state only: **not** security token revoca
 - Run on real Postgres/S3/proxy and disposable dual-device data before deployment.
   Review schema conflicts and scalability. No production changes or collaborator edits.
 
-### Retention design — PROPOSED, no pruning enabled
+### Retention — client/Django ACK + mock GC implemented; real pruning PROPOSED
 
-An authenticated device ACK must atomically advance an applied cursor and publish all
-locally retained `(file UUID, base revision)` pins. Bind devices to bearer/refresh
-families, reject non-owned/revoked devices and non-monotonic/out-of-range ACKs. A safe GC
-keeps current revisions, all active-device pins, every revision referenced by retained
-feed rows and any server policy history. The ACK cannot precede durable batch apply.
+An authenticated owned-device ACK atomically publishes applied cursor, complete base
+pins and nullable folder picks. It rejects revoked devices, invalid/unavailable/unseen
+pins and regressing/ahead cursors. The stock client sends it only after durable apply,
+and after lazy download. ACK409 is not a file conflict Document. Details and tested
+mock GC invariants are in [RETENTION.md](RETENTION.md).
 
-Define explicit offline/inactive-device expiry with snapshot resync and local-edit
-preservation; never silently erase unsent work. Tombstone/share-loss identities and the
-UUID graveyard survive feed compaction. Retention floor changes and log deletion share
-the clock transaction; cursor below floor gets410. Only remove blobs after a committed
-reachability decision, with retry-safe deletion. Keep sufficient metadata for 404 vs
-retired-ID rejection. Device ACK/GC, app PKCE, selective folders and MIME/streaming are
-still follow-up work, not disguised stubs.
+Real Django GC is **not implemented/enabled**. Keep current revisions, all active-device
+pins and retained feed references. Preserve recipient state/UUID graveyard after feed
+compaction; publish floor + delete log rows under the clock. The original FileStore
+has no delete method: add tested local/S3 deletion and durable post-commit work queue,
+with locked reachability recheck and retry safety. Define explicit device expiry and
+history policy, never assume offline unsent work may be erased. Device-token binding,
+Postgres/S3 fault tests and backed-up staging review precede production pruning.

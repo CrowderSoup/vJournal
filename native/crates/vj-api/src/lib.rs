@@ -6,7 +6,10 @@ use serde::{de::DeserializeOwned, Serialize};
 use std::{sync::Arc, time::Duration};
 use thiserror::Error;
 use url::Url;
-use vj_model::{ChangeBatch, Device, DeviceCode, Document, Snapshot, Token, WriteRequest};
+use vj_model::{
+    ChangeBatch, Device, DeviceAck, DeviceCode, DeviceState, Document, Snapshot, Token,
+    WriteRequest,
+};
 #[derive(Debug, Error)]
 pub enum ApiError {
     #[error("HTTP transport failed")]
@@ -195,12 +198,36 @@ impl Client {
         match response.status() {
             StatusCode::UNAUTHORIZED => Err(ApiError::Unauthorized),
             StatusCode::GONE => Err(ApiError::Gone),
-            StatusCode::CONFLICT => Err(ApiError::Conflict(Box::new(
-                Self::json_limited(response).await?,
-            ))),
             s if s.is_success() => Self::json_limited(response).await,
             s => Err(ApiError::Status(s)),
         }
+    }
+    async fn decode_write(response: Response) -> Result<Document, ApiError> {
+        if response.status() == StatusCode::CONFLICT {
+            return Err(ApiError::Conflict(Box::new(
+                Self::json_limited(response).await?,
+            )));
+        }
+        Self::decode(response).await
+    }
+    pub async fn device_state(&self, id: &str) -> Result<DeviceState, ApiError> {
+        Self::decode(
+            self.send(self.request(Method::GET, &format!("api/devices/{id}"))?)
+                .await?,
+        )
+        .await
+    }
+    pub async fn acknowledge(&self, id: &str, ack: &DeviceAck) -> Result<DeviceState, ApiError> {
+        let response = self
+            .send(
+                self.request(Method::POST, &format!("api/devices/{id}/ack"))?
+                    .json(ack),
+            )
+            .await?;
+        if response.status() == StatusCode::FORBIDDEN {
+            return Err(ApiError::Unauthorized);
+        }
+        Self::decode(response).await
     }
     pub async fn changes(&self, cursor: u64, limit: u32) -> Result<ChangeBatch, ApiError> {
         Self::decode(
@@ -240,7 +267,7 @@ impl Client {
         version: u64,
         body: &WriteRequest,
     ) -> Result<Document, ApiError> {
-        Self::decode(
+        Self::decode_write(
             self.send(
                 self.request(Method::PUT, &format!("api/files/{id}"))?
                     .header("If-Match", format!("\"{base}\""))
@@ -252,7 +279,7 @@ impl Client {
         .await
     }
     pub async fn delete(&self, id: &str, base: u64, version: u64) -> Result<Document, ApiError> {
-        Self::decode(
+        Self::decode_write(
             self.send(
                 self.request(Method::DELETE, &format!("api/files/{id}"))?
                     .header("If-Match", format!("\"{base}\""))

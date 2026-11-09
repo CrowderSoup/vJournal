@@ -6,7 +6,7 @@ use axum::{
         sse::{Event, KeepAlive, Sse},
         IntoResponse, Response,
     },
-    routing::{delete, get, post},
+    routing::{get, post},
     Json, Router,
 };
 use serde::Deserialize;
@@ -33,7 +33,7 @@ struct Store {
     content_reads: usize,
     access: BTreeSet<String>,
     refresh: BTreeMap<String, String>,
-    devices: Vec<Device>,
+    devices: Vec<DeviceState>,
     codes: BTreeMap<String, String>,
     next_write_gate: Option<Arc<WriteGate>>,
 }
@@ -48,6 +48,12 @@ pub struct MockServer {
     store: Arc<Mutex<Store>>,
     events: broadcast::Sender<u64>,
 }
+#[derive(Debug)]
+pub struct GcReport {
+    pub floor: u64,
+    pub events_removed: usize,
+    pub revisions_removed: usize,
+}
 impl Default for MockServer {
     fn default() -> Self {
         Self::new()
@@ -59,6 +65,41 @@ impl MockServer {
         Self {
             store: Arc::new(Mutex::new(Store::default())),
             events,
+        }
+    }
+    /// Library-only test GC: serialized with writers; no automatic or HTTP trigger.
+    pub fn gc(&self) -> GcReport {
+        let mut s = self.store.lock().unwrap();
+        let floor = s
+            .devices
+            .iter()
+            .filter(|d| !d.revoked)
+            .map(|d| d.ack_seq)
+            .min()
+            .unwrap_or(s.retained_after)
+            .max(s.retained_after);
+        let before = s.changes.len();
+        s.changes.retain(|event| event.seq > floor);
+        let events_removed = before - s.changes.len();
+        s.retained_after = floor;
+        let mut keep: BTreeSet<_> = s
+            .files
+            .values()
+            .map(|d| (d.meta.id, d.meta.revision))
+            .collect();
+        keep.extend(s.changes.iter().map(|c| (c.file.id, c.file.revision)));
+        keep.extend(
+            s.devices
+                .iter()
+                .filter(|d| !d.revoked)
+                .flat_map(|d| d.bases.iter().map(|p| (p.id, p.revision))),
+        );
+        let before = s.revisions.len();
+        s.revisions.retain(|key, _| keep.contains(key));
+        GcReport {
+            floor,
+            events_removed,
+            revisions_removed: before - s.revisions.len(),
         }
     }
     pub fn content_reads(&self) -> usize {
@@ -92,7 +133,8 @@ impl MockServer {
             )
             .route("/api/files/:id/revisions/:rev", get(revision))
             .route("/api/devices", post(register_device))
-            .route("/api/devices/:id", delete(revoke_device))
+            .route("/api/devices/:id", get(device_state).delete(revoke_device))
+            .route("/api/devices/:id/ack", post(acknowledge))
             .route("/o/device-authorization/", post(device_code))
             .route("/o/token/", post(poll_token))
             .layer(axum::middleware::from_fn_with_state(
@@ -444,12 +486,91 @@ async fn register_device(State(server): State<MockServer>, Json(body): Json<Regi
         id: Uuid::new_v4(),
         name: body.name,
     };
-    s.devices.push(device.clone());
+    s.devices.push(DeviceState {
+        id: device.id,
+        name: device.name.clone(),
+        ack_seq: 0,
+        bases: Vec::new(),
+        folders: None,
+        revoked: false,
+    });
     Json(device).into_response()
 }
+async fn device_state(State(server): State<MockServer>, Path(id): Path<Uuid>) -> Response {
+    let s = server.store.lock().unwrap();
+    if !permitted(&s) {
+        return error(StatusCode::UNAUTHORIZED);
+    }
+    match s.devices.iter().find(|d| d.id == id) {
+        Some(device) => Json(device).into_response(),
+        None => error(StatusCode::NOT_FOUND),
+    }
+}
 async fn revoke_device(State(server): State<MockServer>, Path(id): Path<Uuid>) -> StatusCode {
-    server.store.lock().unwrap().devices.retain(|d| d.id != id);
-    StatusCode::NO_CONTENT
+    let mut s = server.store.lock().unwrap();
+    if !permitted(&s) {
+        return StatusCode::UNAUTHORIZED;
+    }
+    match s.devices.iter_mut().find(|d| d.id == id) {
+        Some(d) => {
+            d.revoked = true;
+            StatusCode::NO_CONTENT
+        }
+        None => StatusCode::NOT_FOUND,
+    }
+}
+async fn acknowledge(
+    State(server): State<MockServer>,
+    Path(id): Path<Uuid>,
+    Json(mut body): Json<DeviceAck>,
+) -> Response {
+    let mut s = server.store.lock().unwrap();
+    if !permitted(&s) {
+        return error(StatusCode::UNAUTHORIZED);
+    }
+    let Some(index) = s.devices.iter().position(|d| d.id == id) else {
+        return error(StatusCode::NOT_FOUND);
+    };
+    if s.devices[index].revoked {
+        return error(StatusCode::FORBIDDEN);
+    }
+    if body.cursor > s.seq {
+        return error(StatusCode::BAD_REQUEST);
+    }
+    if body.cursor < s.devices[index].ack_seq {
+        return error(StatusCode::CONFLICT);
+    }
+    let mut ids = BTreeSet::new();
+    if body.bases.len() > 100_000
+        || body.bases.iter().any(|pin| {
+            !ids.insert(pin.id)
+                || pin.revision == 0
+                || !s.revisions.contains_key(&(pin.id, pin.revision))
+        })
+    {
+        return error(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    if let Some(picks) = &mut body.folders {
+        if picks.len() > 256 {
+            return error(StatusCode::UNPROCESSABLE_ENTITY);
+        }
+        let mut folders = BTreeMap::new();
+        for folder in picks.iter() {
+            let Ok(folder) = path::normalize(folder.trim_end_matches('/')) else {
+                return error(StatusCode::UNPROCESSABLE_ENTITY);
+            };
+            folders
+                .entry(path::collision_key(&folder).unwrap())
+                .or_insert(folder);
+        }
+        *picks = folders.into_values().collect();
+    }
+    body.bases.sort();
+    let device = &mut s.devices[index];
+    device.ack_seq = body.cursor;
+    device.bases = body.bases;
+    device.folders = body.folders;
+    Json(device).into_response()
 }
 async fn device_code(State(server): State<MockServer>) -> Json<DeviceCode> {
     let code = Uuid::new_v4().to_string();

@@ -27,6 +27,7 @@ pub struct Engine {
     pub vault: Vault,
     pub api: Client,
     device: String,
+    device_id: Option<Uuid>,
     _lock: EngineLock,
 }
 #[derive(Default, Debug)]
@@ -65,6 +66,7 @@ impl Engine {
             vault,
             api,
             device,
+            device_id: None,
             _lock: lock,
         };
         engine.recover_pending()?;
@@ -222,7 +224,43 @@ impl Engine {
             }
         }
         report.cursor = self.index.cursor()?;
+        self.acknowledge().await?;
         Ok(report)
+    }
+    pub fn set_device(&mut self, id: Uuid) {
+        self.device_id = Some(id);
+    }
+    /// ACK only durable cursor/base state. Metadata-only files have no base pins.
+    pub async fn acknowledge(&self) -> Result<()> {
+        let Some(id) = self.device_id else {
+            return Ok(());
+        };
+        let mut bases: Vec<_> = self
+            .index
+            .all()?
+            .into_iter()
+            .filter(|f| f.meta.revision > 0 && f.state != State::MetadataOnly)
+            .map(|f| vj_model::RevisionPin {
+                id: f.meta.id,
+                revision: f.meta.revision,
+            })
+            .collect();
+        bases.sort();
+        let ack = vj_model::DeviceAck {
+            cursor: self.index.cursor()?,
+            bases,
+            folders: self.index.folder_picks()?,
+        };
+        let state = self.api.acknowledge(&id.to_string(), &ack).await?;
+        if state.id != id
+            || state.revoked
+            || state.ack_seq != ack.cursor
+            || state.bases != ack.bases
+            || state.folders != ack.folders
+        {
+            bail!("device ACK did not retain the exact durable cursor/base pins");
+        }
+        Ok(())
     }
     fn selected(&self, path: &str) -> Result<bool> {
         Ok(!vj_vault::ignored(Path::new(path)) && self.index.selected(path)?)
@@ -237,6 +275,7 @@ impl Engine {
         if file.state == State::MetadataOnly {
             self.materialize(&file.meta.id.to_string()).await?;
         }
+        self.acknowledge().await?;
         Ok(self
             .index
             .get(&file.meta.id.to_string())?

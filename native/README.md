@@ -107,13 +107,13 @@ The existing Django `android/` is an unchanged TWA wrapper, not an offline Rust 
 
 ## Real Django handoff
 
-Read [server-patches/README.md](server-patches/README.md) before applying. Seven reviewable
+Read [server-patches/README.md](server-patches/README.md) before applying. Eight reviewable
 patches add migrations, serialized journal/watermark, per-recipient snapshots/tombstones,
 metadata CAS, file/revision/device/SSE routes and a narrowly scoped DOT/oauthlib device
 compatibility bridge. Sync is disabled by default. Production review, PostgreSQL lock
 validation, device-token binding and retention ACK/GC remain necessary.
 
-The patched server passed **512 tests, 31 PostgreSQL-only skips**, including a real
+The patched server passed **516 tests, 31 PostgreSQL-only skips**, including a real
 `vj` subprocess against live HTTP, SQLite and local storage: device approval, refresh,
 initial pull, local/web merge, list toggle, revisions and no-op writes. Run it yourself:
 
@@ -132,3 +132,7 @@ Only the daemon owns the sync engine; no OAuth credential is sent to the UI.
 [Selective sync](docs/SELECTIVE-SYNC.md) now supports per-device/vault folder picks,
 title-searchable metadata-only entries, download-on-open and clean-only crash-safe cache
 eviction. Folder changes never silently drop existing or dirty bytes.
+
+[Device retention support](docs/RETENTION.md) publishes durable cursors/base pins and
+folder choices to patched Django. Mock GC tests protect current/feed/pinned revisions
+and prove 410/offline recovery. Real-server and local recovery GC remain disabled/unimplemented.

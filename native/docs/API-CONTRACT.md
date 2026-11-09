@@ -14,7 +14,8 @@ Reconciled November 8, 2026 (MST). Verification labels:
 | Existing `/api/vault/{plan,push,ack,wait}` personal-token protocol | SOURCE; separate protocol, not used by this client |
 | All native `/api/sync/*`, `/api/files/*`, `/api/devices*` routes and JSON/header/status contracts below | PATCH; real Rust CLI E2E + Django tests |
 | Commit-ordered journal, metadata CAS, recipient tombstones, UUID graveyard | PATCH; PostgreSQL concurrency test included but not run locally |
-| Device/token binding, ACK/base pins, retention GC, selective-sync settings | PROPOSED |
+| Device ACK/base pins and folder preference persistence | PATCH0008; typed client/mock tests |
+| Device/token binding and real-server retention GC | PROPOSED |
 
 No production server, account or real vault was changed. See
 [SOURCE-VERIFICATION](SOURCE-VERIFICATION.md), [SERVER-CHANGES](SERVER-CHANGES.md)
@@ -60,6 +61,8 @@ not an original production API. The real Django local-store E2E exercises this e
 | `DELETE api/files/{uuid}` | `If-Match: "N"`, `X-VJ-Version: V` | 200 Document with `deleted:true`, unchanged content revision | same 409 Document; 403; 404; 428; 401 |
 | `GET api/files/{uuid}/revisions/{revision}` | none | Document with immutable raw revision bytes | 404 pruned/unknown revision; 403 currently revoked; 401 |
 | `POST api/devices` | `{"name":"laptop"}` | 200 Device `{"id":"uuid","name":"laptop"}` | 401; 422 invalid name |
+| `GET api/devices/{uuid}` | none | DeviceState (RETENTION.md) | 404 non-owned/unknown; 401 |
+| `POST api/devices/{uuid}/ack` | DeviceAck (RETENTION.md) | 200 DeviceState | 400 ahead; 409 regression (error, not Document); 422 pins/folders; 403 revoked; 404; 401 |
 | `DELETE api/devices/{uuid}` | none | `{"revoked":true}` (registry only) | 404 unknown/not owned; 401 |
 | `GET api/sync/stream` | `Last-Event-ID: N` | `text/event-stream`, `event: change`, `id: N`, `data: N` | 401; reconnect on stream closure/error |
 | `POST o/device-authorization/` | form: `client_id=vj-cli`, `scope=vjournal`, `resource=<base>/api/sync` | DeviceCode (below) | HTTP errors |
@@ -163,8 +166,9 @@ real OAuth or production multi-user isolation. It must only listen on loopback.
 
 ## Not implemented / not claimed
 
-No native PATCH list-item client/route, app PKCE flow, device cursor ACK/pin protocol,
-selective sync/lazy fetch, Tauri/Kotlin UI or FCM. Local IPC is implemented separately
+No native PATCH list-item client/route, app PKCE flow, real-server GC, Tauri/Kotlin UI
+or FCM. Device ACK/base pins and selective sync/lazy fetch are implemented
+([RETENTION.md](RETENTION.md), [SELECTIVE-SYNC.md](SELECTIVE-SYNC.md)). Local IPC is implemented separately
 ([IPC.md](IPC.md)); it is not an HTTP/Django endpoint. Django migrations
 and endpoints **are implemented as opt-in patches**, not deployed. The mock's `seed/edit/set_role/...` helpers are library-only test controls,
 not HTTP endpoints. `pause_next_write()` is a deterministic library-only barrier for testing
@@ -174,7 +178,10 @@ edits made while PUT is in flight. Its state and revision history disappear on r
 
 - `NATIVE_SYNC_ENABLED=false` by default: native endpoints return 503 until enabled.
 - Bearers require hashed-token lookup, unexpired access, active user, `vjournal`
-  scope and `NATIVE_SYNC_RESOURCE_URL` audience. OAuth refresh inherits that audience.
+  scope and DOT `allows_audience(NATIVE_SYNC_RESOURCE_URL)`. **Verified DOT behavior:**
+  empty resource lists are unrestricted/backward-compatible; scoped nonempty audiences
+  are checked by the original configured validator. The native client explicitly requests
+  `/api/sync`; strict rejection of legacy unbound tokens would be a separate policy change. OAuth refresh inherits that audience.
 - Content and historical revisions enforce **current** ACLs. Deleted/revoked files
   cannot be GET even by an owner; owners restore using tombstone metadata from the
   feed/snapshot and their retained local bytes. Successful DELETE/restore PUT may
@@ -187,7 +194,7 @@ edits made while PUT is in flight. Its state and revision history disappear on r
   No-op content/path/ACL writes retain both revision and metadata version.
 - Device names are trimmed, 1–100 characters. DELETE device is **advisory registry
   revocation only**, not bearer-family revocation; do not present it as a security
-  logout. No GET device-list/ACK/settings endpoints yet.
+  logout. GET-by-ID and ACK/pin/folder snapshot are implemented; no GET device-list yet.
 - SSE sends a nudge/keepalive each second, rechecks token authorization every poll
   and closes after 30 seconds. Run under ASGI; clients reconnect. It uses a global
   watermark nudge (no other principal's metadata), not an event/content stream.
@@ -197,4 +204,5 @@ edits made while PUT is in flight. Its state and revision history disappear on r
   collision or retired UUID:422; absent/bad CAS:428; feature disabled:503.
 - No GC is enabled: existing revision bytes, ChangeLog, recipient state and recovery
   blobs remain retained. 410 handling is tested using an artificial retention floor;
-  safe pruning requires the proposed ACK/pin protocol first.
+  ACK/pins are implemented, but real pruning still requires deletion queue/storage,
+  device binding, explicit expiry policy and deployment review. Mock GC is test-only.

@@ -49,7 +49,10 @@ anywhere. No deployed server was changed.
 - `0010_native_uuid_identity`: UUID-only graveyard prevents reusing native-known
   file IDs and overwriting immutable `files/<uuid>/<revision:08d>` objects after
   hard deletion. Reconciliation lazily seeds existing file identities/state.
-- If upstream already used migration numbers 0009/0010, rename and adjust their
+- `0011_native_device_folder_policy`: nullable folder choices (`null` all, `[]` none),
+  converting the previously unused empty-list placeholders to all. ACK atomically saves
+  complete base pins, cursor and preferences for an owned, non-revoked device.
+- If upstream already used migration numbers 0009–0011, rename and adjust their
   dependency chain before applying; do not run two competing migrations.
 - The clock row is acquired **before** file locks. State, recipient events and
   watermark commit together. A plain PostgreSQL `BIGSERIAL`/`MAX(seq)` cursor is
@@ -62,8 +65,9 @@ anywhere. No deployed server was changed.
   production-scale**: replace full fanout with targeted ACL-aware reconciliation
   without weakening transactional sequencing.
 - Device revoke currently marks registry state only; it does **not** revoke the
-  bearer/refresh family. Device-token binding, ACK/base-pin endpoints, retention
-  expiry and garbage collection remain follow-up work. Do not enable feed or blob
+  bearer/refresh family (stock client honors revoked ACK). Authorized ACK/base pins
+  and per-device folder preferences are implemented. Device-token binding, retention
+  expiry and real garbage collection remain follow-up work. Do not enable feed or blob
   GC until those protocols exist. Persistent recipient state and UUID identities
   must survive any eventual log compaction.
 
@@ -105,9 +109,13 @@ never production credentials.
 See [API-CONTRACT](../docs/API-CONTRACT.md),
 [SERVER-CHANGES](../docs/SERVER-CHANGES.md) and [STATUS](../docs/STATUS.md).
 
-Validation on the box: **512 passed, 31 skipped**, including the actual CLI E2E;
+Validation on the box: **516 passed, 31 skipped**, including the actual CLI E2E;
 31 skips require PostgreSQL. `makemigrations --check --dry-run` is clean.
 
 Patch0007 adds optional <=200-character display titles derived from the original note/
 list formatter metadata (including historical revisions), for metadata-only client search.
 It changes no source bytes or schema.
+
+DOT `allows_audience` accepts empty resource lists as unrestricted/backward-compatible;
+the native client explicitly requests `/api/sync` and nonempty audiences are checked.
+Strict rejection of legacy unbound scoped tokens would be a separate server policy change.
