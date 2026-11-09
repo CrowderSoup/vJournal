@@ -57,8 +57,10 @@ env:
     FILE_STORE_S3_BUCKET: crowdersoup-vjournal
     FILE_STORE_S3_ENDPOINT: https://sfo3.digitaloceanspaces.com
     FILE_STORE_S3_REGION: sfo3
-    # NATIVE_SYNC_ENABLED stays off until reconcile is incremental: while on, every
-    # write site-wide reconciles all users x files under one lock (#41).
+    # The native sync API for the vj desktop/CLI client (/api/sync, /api/files,
+    # /api/devices). Writes reconcile only what they touch (#42); the deploy's
+    # reconcile_native_sync step catches up the rest.
+    NATIVE_SYNC_ENABLED: "true"
   secret:
     - SECRET_KEY
     # postgres://vjournal:<url-encoded pw>@<cluster>:25060/vjournal?sslmode=require
