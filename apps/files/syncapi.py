@@ -26,7 +26,7 @@ from django.db import IntegrityError, close_old_connections, transaction
 from django.http import HttpResponseNotAllowed, JsonResponse, StreamingHttpResponse
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
-from oauth2_provider.models import get_access_token_model
+from oauth2_provider.models import get_access_token_model, get_refresh_token_model
 
 from . import editing, events, listfmt, notes, permissions
 from .models import (
@@ -54,14 +54,14 @@ class ApiProblem(Exception):
         self.status, self.message = status, message
 
 
-def oauth_user(request):
+def oauth_token(request):
     scheme, _, token = request.headers.get("Authorization", "").partition(" ")
     if scheme.lower() != "bearer" or not token:
         return None
     checksum = hashlib.sha256(token.encode()).hexdigest()
     found = (
         get_access_token_model()
-        .objects.select_related("user")
+        .objects.select_related("user", "source_refresh_token")
         .filter(token_checksum=checksum)
         .first()
     )
@@ -75,7 +75,36 @@ def oauth_user(request):
     audience = settings.NATIVE_SYNC_RESOURCE_URL
     if not found.allows_audience(audience):
         return None
-    return found.user
+    family = token_family(found)
+    if (
+        family is not None
+        and SyncDevice.objects.filter(
+            token_family=family, revoked_at__isnull=False
+        ).exists()
+    ):
+        # Covers a registry revoke made outside DELETE (admin, shell) and any
+        # token minted in the family while DELETE was revoking it.
+        return None
+    return found
+
+
+def oauth_user(request):
+    found = oauth_token(request)
+    return None if found is None else found.user
+
+
+def token_family(access_token):
+    """The refresh-token family an access token was issued in, if any."""
+    paired = (
+        get_refresh_token_model()
+        .objects.filter(access_token=access_token)
+        .values_list("token_family", flat=True)
+        .first()
+    )
+    if paired is not None:
+        return paired
+    source = access_token.source_refresh_token
+    return None if source is None else source.token_family
 
 
 def api(view):
@@ -428,7 +457,9 @@ def devices(request, user):
     name = _json(request).get("name")
     if not isinstance(name, str) or not name.strip() or len(name) > 100:
         raise ApiProblem(422, "device name must be 1..100 characters")
-    d = SyncDevice.objects.create(user=user, name=name.strip())
+    found = oauth_token(request)
+    family = None if found is None else token_family(found)
+    d = SyncDevice.objects.create(user=user, name=name.strip(), token_family=family)
     return JsonResponse({"id": str(d.id), "name": d.name})
 
 
@@ -458,6 +489,15 @@ def device(request, user, device_id):
         if request.method == "DELETE":
             device.revoked_at = timezone.now()
             device.save(update_fields=["revoked_at"])
+            if device.token_family is not None:
+                # Lost-device logout: the refresh token and every access token in
+                # the device's family stop working, not just its ACKs. Devices
+                # registered before binding have no family and keep registry-only
+                # revocation.
+                family = device.token_family
+                transaction.on_commit(
+                    lambda: get_refresh_token_model().revoke_family(family), robust=True
+                )
             return JsonResponse({"revoked": True})
         return JsonResponse(_device_image(device))
 

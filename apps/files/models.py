@@ -307,6 +307,9 @@ class SyncDevice(models.Model):
     folders = models.JSONField(default=None, null=True)
     last_seen = models.DateTimeField(default=timezone.now)
     revoked_at = models.DateTimeField(null=True, blank=True)
+    # The DOT refresh-token family the device registered with. Rotation keeps the
+    # family, so revoking the device can end its tokens, not only its registry row.
+    token_family = models.UUIDField(null=True, blank=True, db_index=True)
 
 
 class SyncFileIdentity(models.Model):

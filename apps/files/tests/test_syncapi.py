@@ -16,7 +16,14 @@ from oauth2_provider.models import (
 )
 
 from apps.files import editing, services
-from apps.files.models import ChangeLog, File, Share, SyncClock, SyncFileState
+from apps.files.models import (
+    ChangeLog,
+    File,
+    Share,
+    SyncClock,
+    SyncDevice,
+    SyncFileState,
+)
 from apps.files.storage import get_store, revision_key
 from apps.users.models import User
 
@@ -551,7 +558,82 @@ def test_device_ack_is_user_owned_and_registry_revocation_is_enforced(owner, rea
     assert ack_device(c, device, 0, []).status_code == 403
     assert (
         c.get("/api/sync/snapshot").status_code == 200
-    )  # registry revocation is not bearer-family revocation
+    )  # a synthetic token has no refresh family, so revocation stays registry-only
+
+
+def device_tokens(owner):
+    """Run the real DOT device grant for owner; returns the token response."""
+    call_command("register_native_client", verbosity=0)
+    browser = Client()
+
+    def form(data):
+        return browser.post(
+            "/o/token/" if "grant_type" in data else "/o/device-authorization/",
+            urlencode(data),
+            content_type="application/x-www-form-urlencoded",
+        )
+
+    code = form({"client_id": "vj-cli", "scope": "vjournal"}).json()
+    grant = get_device_grant_model().objects.get(device_code=code["device_code"])
+    grant.user, grant.status = owner, grant.AUTHORIZED
+    grant.save()
+    tokens = form(
+        {
+            "client_id": "vj-cli",
+            "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+            "device_code": code["device_code"],
+        }
+    ).json()
+
+    def refresh(refresh_token):
+        return form(
+            {
+                "client_id": "vj-cli",
+                "grant_type": "refresh_token",
+                "refresh_token": refresh_token,
+            }
+        )
+
+    return tokens, refresh
+
+
+def bearer(access_token):
+    return Client(headers={"Authorization": "Bearer " + access_token})
+
+
+def register(client, name):
+    return client.post(
+        "/api/devices", json.dumps({"name": name}), content_type="application/json"
+    ).json()["id"]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_revoking_a_device_ends_its_token_family_and_only_its(owner):
+    lost, refresh = device_tokens(owner)
+    kept, _ = device_tokens(owner)
+    lost_device = register(bearer(lost["access_token"]), "lost laptop")
+    register(bearer(kept["access_token"]), "phone")
+    # Rotation keeps the family, so the binding survives refreshes.
+    rotated = refresh(lost["refresh_token"]).json()
+    assert bearer(rotated["access_token"]).get("/api/sync/changes").status_code == 200
+
+    phone = bearer(kept["access_token"])
+    assert phone.delete(f"/api/devices/{lost_device}").status_code == 200
+
+    assert bearer(rotated["access_token"]).get("/api/sync/changes").status_code == 401
+    assert bearer(lost["access_token"]).get("/api/sync/changes").status_code == 401
+    assert refresh(rotated["refresh_token"]).status_code == 400
+    assert phone.get("/api/sync/changes").status_code == 200
+
+
+def test_registry_revocation_alone_rejects_the_bound_family(owner):
+    tokens, refresh = device_tokens(owner)
+    device = register(bearer(tokens["access_token"]), "laptop")
+    SyncDevice.objects.filter(pk=device).update(revoked_at=timezone.now())
+    assert bearer(tokens["access_token"]).get("/api/sync/changes").status_code == 401
+    # A refresh still mints a token in the family, which is rejected too.
+    again = refresh(tokens["refresh_token"]).json()
+    assert bearer(again["access_token"]).get("/api/sync/changes").status_code == 401
 
 
 def test_ack_validation_does_not_accept_fake_empty_bases_or_invalid_folders(owner):
