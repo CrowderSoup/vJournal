@@ -21,6 +21,8 @@ that spelled out the old folder stops resolving.
 
 from __future__ import annotations
 
+from .syncjournal import sync_atomic
+
 import re
 from dataclasses import dataclass
 
@@ -63,7 +65,7 @@ def create_note(user, path: str, text: str = "") -> NoteState:
     .md is added if it's missing."""
     data = _encode(text)
     owner, folder_names, name = _split(user, path)
-    with transaction.atomic():
+    with sync_atomic():
         folder = _make_folders(user, owner, folder_names)
         if owner.pk != user.pk:
             role = permissions.folder_role(user, folder)
@@ -73,7 +75,7 @@ def create_note(user, path: str, text: str = "") -> NoteState:
                 raise PermissionDenied("you can't add notes there")
         _require_free(owner, folder, name)
         try:
-            with transaction.atomic():
+            with sync_atomic():
                 file = notes.create_file(owner, folder, name, data, author=user, ops=[CREATE_OP])
         except IntegrityError:
             raise ValidationError("There's already a file with that name there.") from None
@@ -85,7 +87,7 @@ def create_note(user, path: str, text: str = "") -> NoteState:
 def update_note(user, file_id, text: str, *, base_revision: int) -> NoteState:
     """Replace the note's text. Raises Conflict if it moved past base_revision."""
     data = _encode(text)
-    with transaction.atomic():
+    with sync_atomic():
         file = _get(file_id, lock=True)
         _require_edit(user, file)
         if base_revision != file.revision:
@@ -103,7 +105,7 @@ def append_to_note(user, file_id, text: str, *, heading: str | None = None) -> N
     at the end of the note, as a level-2 heading unless `heading` gives one."""
     if not text.strip():
         raise ValidationError("There's nothing to add.")
-    with transaction.atomic():
+    with sync_atomic():
         file = _get(file_id, lock=True)
         _require_edit(user, file)
         current = get_store().get(file.storage_key).decode("utf-8", errors="replace")
@@ -118,7 +120,7 @@ def append_to_note(user, file_id, text: str, *, heading: str | None = None) -> N
 def move_note(user, file_id, new_path: str) -> NoteState:
     """Rename a note or move it to another of the owner's folders."""
     owner, folder_names, name = _split(user, new_path)
-    with transaction.atomic():
+    with sync_atomic():
         file = _get(file_id, lock=True)
         _require_owner(user, file, "move")
         if owner.pk != user.pk:
@@ -128,7 +130,7 @@ def move_note(user, file_id, new_path: str) -> NoteState:
             _require_free(owner, folder, name, exclude=file)
             file.folder, file.name = folder, name
             try:
-                with transaction.atomic():
+                with sync_atomic():
                     file.save(update_fields=["folder", "name", "updated_at"])
             except IntegrityError:
                 raise ValidationError("There's already a file with that name there.") from None
@@ -139,7 +141,7 @@ def move_note(user, file_id, new_path: str) -> NoteState:
 
 def delete_note(user, file_id) -> dict:
     """Hide a note, like a deleted list: the row, revisions, and objects stay."""
-    with transaction.atomic():
+    with sync_atomic():
         file = _get(file_id, lock=True)
         _require_owner(user, file, "delete")
         result = {"id": str(file.id), "path": display_path(user, file), "revision": file.revision}
@@ -151,7 +153,7 @@ def delete_note(user, file_id) -> dict:
 
 def restore_note(user, file_id) -> NoteState:
     """Bring back a note its owner deleted. Others get not-found."""
-    with transaction.atomic():
+    with sync_atomic():
         file = _get(file_id, lock=True, deleted=True)
         if file.owner_id != user.pk:
             if permissions.grant_role(user, file) is not None:
@@ -159,7 +161,7 @@ def restore_note(user, file_id) -> NoteState:
             raise File.DoesNotExist
         file.deleted_at = None
         try:
-            with transaction.atomic():
+            with sync_atomic():
                 file.save(update_fields=["deleted_at", "updated_at"])
         except IntegrityError:
             raise ValidationError("There's already a file with that name there.") from None
@@ -271,7 +273,7 @@ def _make_folders(user, owner, names: list[str]) -> Folder | None:
                 if role == permissions.READ:
                     raise PermissionDenied("you can't add notes there")
             try:
-                with transaction.atomic():
+                with sync_atomic():
                     existing = Folder.objects.create(owner=owner, parent=folder, name=name)
             except IntegrityError:
                 existing = Folder.objects.get(owner=owner, parent=folder, name=name)

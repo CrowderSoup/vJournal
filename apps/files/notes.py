@@ -26,6 +26,8 @@ and resolve_links() picks it up once the file exists.
 
 from __future__ import annotations
 
+from .syncjournal import sync_atomic
+
 import mimetypes
 import posixpath
 import re
@@ -73,7 +75,7 @@ def content_type_for(file: File) -> str:
 def create_file(owner, folder: Folder | None, name: str, data: bytes, *, author=None, ops: list) -> File:
     """A new note or attachment (by its name), at revision 1."""
     validate_name(name)
-    with transaction.atomic():
+    with sync_atomic():
         file = File.objects.create(owner=owner, folder=folder, name=name, kind=kind_for(name), revision=1)
         _put_revision(file, 1, data, author, ops)
         if file.kind == File.Kind.NOTE:
@@ -92,7 +94,7 @@ def write_file(
     taken its path). With base_revision, raises services.Conflict if the
     file has moved past it.
     """
-    with transaction.atomic():
+    with sync_atomic():
         file = File.objects.select_for_update(of=("self",)).select_related("folder").get(pk=file_id, kind__in=KINDS)
         if base_revision is not None and file.revision != base_revision:
             raise Conflict(file.revision)
@@ -143,7 +145,7 @@ def index_note(file: File, data: bytes, resolver: LinkResolver | None = None) ->
     resolve_links() runs."""
     text = data.decode("utf-8", errors="replace")
     parsed = notefmt.parse(text)
-    with transaction.atomic():
+    with sync_atomic():
         NoteMeta.objects.update_or_create(
             file=file,
             defaults={

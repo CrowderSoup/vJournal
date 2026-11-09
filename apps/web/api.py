@@ -44,6 +44,7 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 
 from apps.files import events
+from apps.files.syncjournal import sync_atomic
 from apps.files.vault import VaultError, acknowledge, change_cursor, cursor_after, import_pushed, plan_push
 from apps.users.models import ApiToken, User
 
@@ -113,7 +114,7 @@ def push(request, user):
         except (tarfile.TarError, OSError, EOFError, ValueError) as exc:
             return JsonResponse({"error": f"the body must be a tar.gz with manifest.json: {exc}"}, status=400)
 
-        with transaction.atomic():
+        with sync_atomic():
             # One push at a time per person.
             User.objects.select_for_update().filter(pk=user.pk).first()
             # Read before the sync looks at anything, so a change made while
@@ -133,7 +134,7 @@ def ack(request, user):
         return JsonResponse({"error": "the body must be JSON"}, status=400)
     if not isinstance(body, dict):
         return JsonResponse({"error": "the body must be a JSON object"}, status=400)
-    with transaction.atomic():
+    with sync_atomic():
         User.objects.select_for_update().filter(pk=user.pk).first()
         recorded = acknowledge(user, body.get("done"))
     return JsonResponse({"recorded": recorded})

@@ -221,3 +221,6 @@ OAUTH2_PROVIDER = {
     # Store only a hash of each token, never the token itself.
     "COMPLIANT_BCP_RFC9700_TOKEN_STORAGE": True,
 }
+
+# Enable only after applying native-sync migrations and reviewing the API contract.
+NATIVE_SYNC_ENABLED = env.bool("NATIVE_SYNC_ENABLED", default=False)

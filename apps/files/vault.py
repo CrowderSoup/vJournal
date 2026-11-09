@@ -52,6 +52,8 @@ unmounted vault doesn't delete everything.
 
 from __future__ import annotations
 
+from .syncjournal import sync_atomic
+
 import base64
 import os
 import re
@@ -228,6 +230,7 @@ class _State:
         return digest not in known
 
 
+@sync_atomic()
 def import_vault(root, owner, *, dry_run: bool = False, allow_empty: bool = False) -> Report:
     """Sync from a folder on disk, one way. Files changed in vJournal are
     left alone (and reported as skipped) for the push, which can write them
@@ -247,6 +250,7 @@ def plan_push(manifest: dict, owner) -> list[str]:
     return [path for path in sorted(source.files) if state.needs(path, source.digest(path))]
 
 
+@sync_atomic()
 def import_pushed(manifest: dict, upload_dir: Path | None, owner, *, dry_run: bool = False) -> Report:
     """Sync a pushed manifest. Files it lists but that weren't uploaded
     are fine when vJournal has their bytes; one it needed but didn't get is
@@ -270,6 +274,7 @@ def cursor_after(cursor: str, current: str) -> bool:
         return True  # a cursor we didn't make: sync, to be safe
 
 
+@sync_atomic()
 def acknowledge(owner, done: list) -> int:
     """Record what the caller did with the actions: [{"file_id", "path",
     "sha256"}] for a write, {"file_id", "path": null} for a move to .trash.

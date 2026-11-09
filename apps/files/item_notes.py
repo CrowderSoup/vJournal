@@ -17,6 +17,8 @@ link any path, but only notes in the list's notes folder follow the list.
 
 from __future__ import annotations
 
+from .syncjournal import sync_atomic
+
 from dataclasses import dataclass
 
 from django.core.exceptions import PermissionDenied
@@ -42,7 +44,7 @@ def note_for_item(user, list_id, item_id) -> File:
     """The item's note, made now if it has none. Needs edit access to the
     list. The new note belongs to the list's owner, like anything added to
     a shared folder."""
-    with transaction.atomic():
+    with sync_atomic():
         state = services.get_list(user, list_id)
         lst = state.file
         if not permissions.can_edit(user, lst):
@@ -73,7 +75,7 @@ def notes_folder(lst: File) -> Folder:
         if Folder.objects.filter(owner=lst.owner_id, parent=lst.folder_id, name=name).exists():
             continue
         try:
-            with transaction.atomic():
+            with sync_atomic():
                 return Folder.objects.create(owner=lst.owner, parent=lst.folder, name=name, notes_for=lst)
         except IntegrityError:
             continue
@@ -139,7 +141,7 @@ def _create(owner, folder: Folder, text: str, *, author) -> File:
         if File.objects.filter(owner=owner, folder=folder, name=name, deleted_at__isnull=True).exists():
             continue
         try:
-            with transaction.atomic():
+            with sync_atomic():
                 return notes.create_file(owner, folder, name, b"", author=author, ops=[CREATE_OP])
         except IntegrityError:
             continue

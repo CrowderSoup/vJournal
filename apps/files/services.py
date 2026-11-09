@@ -19,6 +19,8 @@ two people editing different items of a list both win.
 
 from __future__ import annotations
 
+from .syncjournal import sync_atomic
+
 import hashlib
 from dataclasses import dataclass
 
@@ -87,7 +89,7 @@ def create_list(user, title: str, *, folder: Folder | None = None, name: str | N
     validate_name(name)
     data = listfmt.serialize(doc).encode()
 
-    with transaction.atomic():
+    with sync_atomic():
         file = File.objects.create(owner=owner, folder=folder, name=name, kind=File.Kind.LIST, revision=1)
         get_store().put(revision_key(file.id, 1), data)
         Revision.objects.create(
@@ -111,7 +113,7 @@ def delete_list(user, file_id) -> dict:
     and direct links, for the owner and for anyone it was shared with.
     Revision objects stay in the store. Nothing is purged.
     """
-    with transaction.atomic():
+    with sync_atomic():
         file = _get_list_file(file_id, lock=True)
         if not can_read(user, file):
             raise File.DoesNotExist
@@ -143,7 +145,7 @@ def restore_list(user, file_id) -> ListState:
     Editors and other people it was shared with are refused. Everyone else
     gets not-found, the same as a list that isn't there.
     """
-    with transaction.atomic():
+    with sync_atomic():
         file = (
             File.objects.select_for_update(of=("self",))
             .select_related("folder", "owner")
@@ -159,7 +161,7 @@ def restore_list(user, file_id) -> ListState:
         file.deleted_at = None
         try:
             # Savepoint: a name clash must not abort the caller's transaction.
-            with transaction.atomic():
+            with sync_atomic():
                 file.save(update_fields=["deleted_at", "updated_at"])
         except IntegrityError:
             file.deleted_at = previous
@@ -174,7 +176,7 @@ def edit_list(user, file_id, ops: list[dict], *, base_revision: int | None = Non
     if len(ops) > MAX_OPS_PER_EDIT:
         raise listfmt.ListFormatError(f"send at most {MAX_OPS_PER_EDIT} edits at once")
 
-    with transaction.atomic():
+    with sync_atomic():
         file = _get_list_file(file_id, lock=True)
         if not can_read(user, file):
             raise File.DoesNotExist
