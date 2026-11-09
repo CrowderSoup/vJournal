@@ -16,6 +16,8 @@ written. Dates are in TIME_ZONE.
 
 from __future__ import annotations
 
+from .syncjournal import sync_atomic
+
 import posixpath
 import re
 from datetime import date, datetime, time

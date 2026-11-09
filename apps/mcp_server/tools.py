@@ -25,6 +25,7 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import close_old_connections, transaction
+from apps.files.syncjournal import sync_atomic
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver import MCPServer
@@ -124,7 +125,7 @@ def _run(fn, args, kwargs):
     try:
         # One transaction per tool call: a tool that does two things (create a
         # folder, then share it) does both or neither.
-        with transaction.atomic():
+        with sync_atomic():
             return fn(user, *args, **kwargs)
     except services.Conflict as exc:
         raise ToolError(

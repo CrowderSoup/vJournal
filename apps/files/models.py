@@ -11,6 +11,9 @@ from django.conf import settings
 from django.contrib.postgres.search import SearchVectorField
 from django.core.exceptions import ValidationError
 from django.db import models
+from django.utils import timezone
+
+from .syncjournal import SyncTrackedModel
 from django.db.models import Q
 from pgvector.django import VectorField
 
@@ -26,7 +29,7 @@ def validate_name(name: str) -> None:
         raise ValidationError("A name can't contain control characters.")
 
 
-class Folder(models.Model):
+class Folder(SyncTrackedModel):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="folders")
     parent = models.ForeignKey("self", null=True, blank=True, on_delete=models.CASCADE, related_name="children")
@@ -61,7 +64,7 @@ class Folder(models.Model):
         return "/".join(reversed(parts))
 
 
-class File(models.Model):
+class File(SyncTrackedModel):
     class Kind(models.TextChoices):
         LIST = "list"
         # Markdown, stored byte-for-byte. Links, tags, and frontmatter are
@@ -118,7 +121,7 @@ class File(models.Model):
         return revision_key(self.id, self.revision)
 
 
-class Revision(models.Model):
+class Revision(SyncTrackedModel):
     file = models.ForeignKey(File, on_delete=models.CASCADE, related_name="revisions")
     number = models.PositiveIntegerField()
     author = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+")
@@ -232,7 +235,7 @@ class Tag(models.Model):
         ordering = ["file", "key"]
 
 
-class Share(models.Model):
+class Share(SyncTrackedModel):
     """Access for one person to one file, or to a folder and everything in it.
 
     Only the owner shares. A share grants access, never ownership: removing
@@ -263,3 +266,52 @@ class Share(models.Model):
     @property
     def target(self):
         return self.file if self.file_id else self.folder
+
+
+class SyncClock(models.Model):
+    """Singleton transactional counter; never an independently allocated sequence."""
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1)
+    watermark = models.PositiveBigIntegerField(default=0)
+    retention_floor = models.PositiveBigIntegerField(default=0)
+
+
+class ChangeLog(models.Model):
+    seq = models.PositiveBigIntegerField(primary_key=True)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    file_id = models.UUIDField()
+    op = models.CharField(max_length=20)
+    metadata = models.JSONField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["user", "seq"], name="sync_change_user_seq")]
+        ordering = ["seq"]
+
+
+class SyncFileState(models.Model):
+    """Last recipient image survives feed GC and file/share deletion."""
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    file_id = models.UUIDField()
+    metadata = models.JSONField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["user", "file_id"], name="sync_state_user_file")]
+
+
+class SyncDevice(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    name = models.CharField(max_length=100)
+    ack_seq = models.PositiveBigIntegerField(default=0)
+    pinned_bases = models.JSONField(default=list)
+    folders = models.JSONField(default=None, null=True)
+    last_seen = models.DateTimeField(default=timezone.now)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+    # The DOT refresh-token family the device registered with. Rotation keeps the
+    # family, so revoking the device can end its tokens, not only its registry row.
+    token_family = models.UUIDField(null=True, blank=True, db_index=True)
+
+
+class SyncFileIdentity(models.Model):
+    """UUID graveyard: a deleted user's/file's immutable storage key is never reused."""
+    id = models.UUIDField(primary_key=True)

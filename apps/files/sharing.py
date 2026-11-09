@@ -10,6 +10,8 @@ Shared/<owner>/<path>, the owner's own path for it.
 
 from __future__ import annotations
 
+from .syncjournal import sync_atomic
+
 from dataclasses import dataclass
 
 from django.contrib.auth import get_user_model
@@ -46,7 +48,7 @@ def create_folder(user, name: str, *, parent: Folder | None = None) -> Folder:
     owner = parent.owner if parent is not None else user
     # Its own savepoint, so a name clash (IntegrityError) doesn't poison the
     # caller's transaction.
-    with transaction.atomic():
+    with sync_atomic():
         return Folder.objects.create(owner=owner, parent=parent, name=name)
 
 
@@ -59,7 +61,7 @@ def share(user, target: File | Folder, username: str, role: str) -> Share:
     if other.pk == target.owner_id:
         raise ValidationError("that's the owner")
     field = "file" if isinstance(target, File) else "folder"
-    with transaction.atomic():
+    with sync_atomic():
         existing, _ = Share.objects.update_or_create(**{field: target, "user": other}, defaults={"role": role})
     return existing
 
