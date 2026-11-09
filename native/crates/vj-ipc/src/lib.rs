@@ -221,7 +221,7 @@ fn load_endpoint(state: &Path) -> Result<Endpoint> {
         serde_json::from_slice(&fs::read(path)?).context("invalid IPC endpoint")?;
     if value.version != 1
         || !value.address.starts_with("vj-")
-        || value.address.len() != 35
+        || !matches!(value.address.len(), 23 | 35)
         || !value.address[3..].bytes().all(|b| b.is_ascii_hexdigit())
         || Uuid::parse_str(&value.capability).is_err()
     {
@@ -454,7 +454,7 @@ impl Server {
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
                 if name.starts_with("vj-")
-                    && name.len() == 35
+                    && matches!(name.len(), 23 | 35)
                     && name[3..].bytes().all(|b| b.is_ascii_hexdigit())
                     && entry.file_type()?.is_socket()
                 {
@@ -464,7 +464,7 @@ impl Server {
         }
         let endpoint = Endpoint {
             version: 1,
-            address: format!("vj-{}", Uuid::new_v4().simple()),
+            address: format!("vj-{}", &Uuid::new_v4().simple().to_string()[..20]),
             capability: Uuid::new_v4().to_string(),
         };
         #[cfg(unix)]
@@ -813,6 +813,19 @@ mod tests {
         drop(receiver);
         assert!(incoming.is_cancelled());
     }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn mac_style_canonical_temp_vault_path_fits_socket_limit() {
+        use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
+        let base = state();
+        let root = fs::canonicalize(base.path()).unwrap();
+        let length = root.as_os_str().as_bytes().len();
+        let nested = root.join("x".repeat(75 - length - 1));
+        fs::create_dir(&nested).unwrap();
+        fs::set_permissions(&nested, fs::Permissions::from_mode(0o700)).unwrap();
+        let server = Server::bind(&nested).unwrap();
+        assert!(nested.join(&server.address).as_os_str().as_bytes().len() < 104);
+    }
     #[test]
     fn endpoint_validation_rejects_arbitrary_addresses() {
         let state = state();
@@ -837,7 +850,7 @@ mod tests {
         symlink(&target, state.path().join(CONFIG)).unwrap();
         let endpoint = Endpoint {
             version: 1,
-            address: format!("vj-{}", Uuid::new_v4().simple()),
+            address: format!("vj-{}", &Uuid::new_v4().simple().to_string()[..20]),
             capability: Uuid::new_v4().to_string(),
         };
         assert!(save_endpoint(state.path(), &endpoint).is_err());
