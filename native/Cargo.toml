@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/*"]
+exclude = ["src-tauri"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,7 +12,7 @@ publish = false
 [workspace.dependencies]
 anyhow = "=1.0.95"
 thiserror = "=2.0.11"
-serde = { version = "=1.0.217", features = ["derive"] }
+serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = "=1.0.137"
 serde_yaml = "=0.9.34"
 sha2 = "=0.10.8"
