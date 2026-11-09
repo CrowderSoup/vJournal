@@ -3,6 +3,7 @@ from django.urls import path
 from . import syncapi
 
 urlpatterns = [
+    path("api/devices/<uuid:device_id>/ack", syncapi.acknowledge),
     path("api/sync/changes", syncapi.changes),
     path("api/sync/snapshot", syncapi.snapshot),
     path("api/sync/stream", syncapi.stream),

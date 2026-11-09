@@ -432,15 +432,113 @@ def devices(request, user):
     return JsonResponse({"id": str(d.id), "name": d.name})
 
 
+def _device_image(device):
+    return {
+        "id": str(device.id),
+        "name": device.name,
+        "ack_seq": device.ack_seq,
+        "bases": device.pinned_bases,
+        "folders": device.folders,
+        "revoked": device.revoked_at is not None,
+    }
+
+
 @api
 def device(request, user, device_id):
-    if request.method != "DELETE":
-        return HttpResponseNotAllowed(["DELETE"])
-    if not SyncDevice.objects.filter(user=user, id=device_id).update(
-        revoked_at=timezone.now()
-    ):
-        raise File.DoesNotExist
-    return JsonResponse({"revoked": True})
+    if request.method not in ("GET", "DELETE"):
+        return HttpResponseNotAllowed(["GET", "DELETE"])
+    with sync_atomic():
+        device = (
+            SyncDevice.objects.select_for_update()
+            .filter(user=user, id=device_id)
+            .first()
+        )
+        if device is None:
+            raise File.DoesNotExist
+        if request.method == "DELETE":
+            device.revoked_at = timezone.now()
+            device.save(update_fields=["revoked_at"])
+            return JsonResponse({"revoked": True})
+        return JsonResponse(_device_image(device))
+
+
+@api
+def acknowledge(request, user, device_id):
+    from itertools import batched
+    from uuid import UUID
+    from .models import Revision
+
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    body = _json(request)
+    cursor = _counter(str(body.get("cursor")))
+    bases = body.get("bases")
+    if not isinstance(bases, list) or len(bases) > 100_000:
+        raise ApiProblem(422, "bases must be a bounded complete list")
+    pins = {}
+    for pin in bases:
+        if not isinstance(pin, dict):
+            raise ApiProblem(422, "invalid base pin")
+        try:
+            id = UUID(str(pin.get("id")))
+        except ValueError:
+            raise ApiProblem(422, "invalid pin UUID") from None
+        number = _counter(str(pin.get("revision")), 422)
+        if not 1 <= number <= 2_147_483_647 or id in pins:
+            raise ApiProblem(422, "invalid/duplicate base pin")
+        pins[id] = number
+    folders = body.get("folders")
+    if folders is not None:
+        if not isinstance(folders, list) or len(folders) > 256:
+            raise ApiProblem(422, "invalid folder picks")
+        normalized = {}
+        for folder in folders:
+            if not isinstance(folder, str):
+                raise ApiProblem(422, "invalid folder pick")
+            folder = _portable_path(folder.rstrip("/"))
+            normalized.setdefault(folder.lower(), folder)
+        folders = [normalized[key] for key in sorted(normalized)]
+    with sync_atomic() as clock:
+        reconcile(clock)
+        device = (
+            SyncDevice.objects.select_for_update()
+            .filter(user=user, id=device_id)
+            .first()
+        )
+        if device is None:
+            raise File.DoesNotExist
+        if device.revoked_at is not None:
+            raise PermissionDenied
+        if cursor > clock.watermark:
+            raise ApiProblem(400, "ACK is ahead of watermark")
+        if cursor < device.ack_seq:
+            raise ApiProblem(409, "ACK cannot regress")
+        known = set()
+        for batch in batched(pins, 500):
+            known.update(
+                SyncFileState.objects.filter(user=user, file_id__in=batch).values_list(
+                    "file_id", flat=True
+                )
+            )
+        if known != set(pins):
+            raise ApiProblem(422, "pin is not a previously visible file")
+        groups = {}
+        for id, number in pins.items():
+            groups.setdefault(number, []).append(id)
+        for number, ids in groups.items():
+            for batch in batched(ids, 500):
+                if Revision.objects.filter(
+                    file_id__in=batch, number=number
+                ).count() != len(batch):
+                    raise ApiProblem(422, "pin revision is unavailable")
+        device.ack_seq = cursor
+        device.pinned_bases = [
+            {"id": str(id), "revision": pins[id]} for id in sorted(pins)
+        ]
+        device.folders = folders
+        device.last_seen = timezone.now()
+        device.save(update_fields=["ack_seq", "pinned_bases", "folders", "last_seen"])
+        return JsonResponse(_device_image(device))
 
 
 async def _stream(user_id, cursor, request):

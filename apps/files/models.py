@@ -304,7 +304,7 @@ class SyncDevice(models.Model):
     name = models.CharField(max_length=100)
     ack_seq = models.PositiveBigIntegerField(default=0)
     pinned_bases = models.JSONField(default=list)
-    folders = models.JSONField(default=list)
+    folders = models.JSONField(default=None, null=True)
     last_seen = models.DateTimeField(default=timezone.now)
     revoked_at = models.DateTimeField(null=True, blank=True)
 

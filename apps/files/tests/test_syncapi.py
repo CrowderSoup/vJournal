@@ -487,3 +487,79 @@ def test_list_title_and_bounded_note_title(owner):
     assert response.json()["meta"]["title"] == "Groceries"
     response = write(c, uuid.uuid4(), text="---\ntitle: " + "日" * 250 + "\n---\n")
     assert len(response.json()["meta"]["title"]) == 200
+
+
+def ack_device(c, device, cursor, bases, folders=None):
+    return c.post(
+        f"/api/devices/{device}/ack",
+        json.dumps({"cursor": cursor, "bases": bases, "folders": folders}),
+        content_type="application/json",
+    )
+
+
+def test_device_ack_pins_folders_and_monotonic_cursors(owner):
+    c = authenticated(owner)
+    id = uuid.uuid4()
+    doc = write(c, id).json()
+    device = c.post(
+        "/api/devices", json.dumps({"name": "laptop"}), content_type="application/json"
+    ).json()["id"]
+    assert c.get(f"/api/devices/{device}").json()["folders"] is None
+    pins = [{"id": str(id), "revision": 1}]
+    response = ack_device(
+        c, device, doc["meta"]["version"], pins, ["Notes/", "notes", "Cafe\u0301"]
+    )
+    assert response.status_code == 200
+    state = response.json()
+    assert state["bases"] == pins and state["folders"] == ["Café", "Notes"]
+    assert ack_device(c, device, 0, pins).status_code == 409
+    assert ack_device(c, device, state["ack_seq"] + 1, pins).status_code == 400
+    assert ack_device(c, device, state["ack_seq"], pins, []).json()["folders"] == []
+    assert c.get(f"/api/devices/{device}").json()["ack_seq"] == state["ack_seq"]
+
+
+def test_ack_rejects_unknown_unavailable_duplicate_and_unseen_pins(owner, reader):
+    c = authenticated(owner)
+    own = editing.create_note(owner, "Own.md", "own")
+    unseen = editing.create_note(reader, "Other.md", "private")
+    device = c.post(
+        "/api/devices", json.dumps({"name": "laptop"}), content_type="application/json"
+    ).json()["id"]
+    cursor = c.get("/api/sync/snapshot").json()["cursor"]
+    for bases in [
+        [{"id": str(uuid.uuid4()), "revision": 1}],
+        [{"id": str(own.file.id), "revision": 99}],
+        [{"id": str(unseen.file.id), "revision": 1}],
+        [{"id": str(own.file.id), "revision": 1}] * 2,
+        [{"id": str(own.file.id), "revision": True}],
+    ]:
+        assert ack_device(c, device, cursor, bases).status_code == 422
+    assert c.get(f"/api/devices/{device}").json()["ack_seq"] == 0
+
+
+def test_device_ack_is_user_owned_and_registry_revocation_is_enforced(owner, reader):
+    c = authenticated(owner)
+    device = c.post(
+        "/api/devices", json.dumps({"name": "laptop"}), content_type="application/json"
+    ).json()["id"]
+    stranger = authenticated(reader)
+    assert stranger.get(f"/api/devices/{device}").status_code == 404
+    assert ack_device(stranger, device, 0, []).status_code == 404
+    assert stranger.delete(f"/api/devices/{device}").status_code == 404
+    assert c.delete(f"/api/devices/{device}").status_code == 200
+    assert c.get(f"/api/devices/{device}").json()["revoked"]
+    assert ack_device(c, device, 0, []).status_code == 403
+    assert (
+        c.get("/api/sync/snapshot").status_code == 200
+    )  # registry revocation is not bearer-family revocation
+
+
+def test_ack_validation_does_not_accept_fake_empty_bases_or_invalid_folders(owner):
+    c = authenticated(owner)
+    device = c.post(
+        "/api/devices", json.dumps({"name": "laptop"}), content_type="application/json"
+    ).json()["id"]
+    assert ack_device(c, device, 0, None).status_code == 422
+    for folders in ["Notes", ["../bad"], [True]]:
+        assert ack_device(c, device, 0, [], folders).status_code == 422
+    assert ack_device(c, device, True, []).status_code == 400
