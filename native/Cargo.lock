@@ -1914,6 +1914,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "vj-ipc"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "fs2",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "uuid",
+ "vj-model",
+]
+
+[[package]]
 name = "vj-mockserver"
 version = "0.1.0"
 dependencies = [

@@ -41,3 +41,4 @@ vj-vault = { path = "crates/vj-vault" }
 vj-api = { path = "crates/vj-api" }
 vj-sync = { path = "crates/vj-sync" }
 vj-mockserver = { path = "crates/vj-mockserver" }
+vj-ipc = { path = "crates/vj-ipc" }
