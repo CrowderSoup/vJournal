@@ -1,0 +1,151 @@
+//! Exercises the actual built CLI executable, not an alternate test-only API.
+use std::{
+    fs,
+    process::{Command, Output, Stdio},
+    time::{Duration, Instant},
+};
+use tempfile::TempDir;
+use vj_mockserver::{spawn, MockServer};
+use vj_model::Kind;
+struct ChildGuard(Option<std::process::Child>);
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if let Some(child) = self.0.as_mut() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+struct Harness {
+    server: MockServer,
+    url: String,
+    vault: TempDir,
+    task: tokio::task::JoinHandle<()>,
+}
+impl Harness {
+    async fn new() -> Self {
+        let server = MockServer::new();
+        let (url, task) = spawn(server.clone()).await.unwrap();
+        Self {
+            server,
+            url,
+            vault: TempDir::new().unwrap(),
+            task,
+        }
+    }
+    fn command(&self) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_vj"));
+        c.args([
+            "--vault",
+            self.vault.path().to_str().unwrap(),
+            "--server",
+            &self.url,
+        ]);
+        c
+    }
+    fn run(&self, args: &[&str]) -> Output {
+        let o = self.command().args(args).output().unwrap();
+        assert!(
+            o.status.success(),
+            "CLI failed: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        o
+    }
+}
+impl Drop for Harness {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn quickstart_pull_edit_push_status_search_and_conflicts() {
+    let h = Harness::new().await;
+    let doc = h.server.seed("Welcome.md", Kind::Note, b"welcome\n");
+    h.run(&["sync"]);
+    assert_eq!(
+        fs::read(h.vault.path().join("Welcome.md")).unwrap(),
+        b"welcome\n"
+    );
+    fs::write(
+        h.vault.path().join("Welcome.md"),
+        b"workingword [[Backlink]]\n",
+    )
+    .unwrap();
+    let status = h.run(&["status", "--scan"]);
+    assert!(String::from_utf8_lossy(&status.stdout).contains("queued=1"));
+    let search = h.run(&["search", "workingword"]);
+    assert!(String::from_utf8_lossy(&search.stdout).contains("Welcome.md"));
+    h.run(&["sync"]);
+    assert_eq!(
+        h.server.document(doc.meta.id).content,
+        b"workingword [[Backlink]]\n"
+    );
+    assert!(h.run(&["conflicts"]).stdout.is_empty());
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mock_login_persists_config_without_printing_credentials() {
+    let h = Harness::new().await;
+    let output = h.run(&["login", "--name", "test-laptop", "--allow-file-storage"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Logged in"));
+    assert!(!stdout.contains("access_token"));
+    assert!(!stdout.contains("refresh_token"));
+    let config = fs::read_to_string(h.vault.path().join(".vj/config.json")).unwrap();
+    assert!(config.contains("test-laptop"));
+    assert!(!config.contains("access_token"));
+    h.run(&["sync"]);
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn daemon_pushes_watcher_edits_without_self_wake_storm() {
+    let h = Harness::new().await;
+    let doc = h.server.seed("N.md", Kind::Note, b"base");
+    let child = h
+        .command()
+        .args(["sync", "--daemon", "--interval", "10"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut guard = ChildGuard(Some(child));
+    let start = Instant::now();
+    while !h.vault.path().join("N.md").exists() {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // The watcher starts before initial sync, so the first file event is safe too.
+    fs::write(h.vault.path().join("N.md"), b"watcher edit").unwrap();
+    let start = Instant::now();
+    while h.server.document(doc.meta.id).content != b"watcher edit" {
+        assert!(start.elapsed() < Duration::from_secs(8));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let status = h.run(&["status"]);
+    assert!(String::from_utf8_lossy(&status.stdout).contains("files=1"));
+    std::thread::sleep(Duration::from_millis(1300));
+    let mut child = guard.0.take().unwrap();
+    child.kill().unwrap();
+    let output = child.wait_with_output().unwrap();
+    let lines = String::from_utf8_lossy(&output.stdout).lines().count();
+    assert!(
+        lines < 8,
+        "internal .vj writes caused a wake storm ({lines} syncs)"
+    );
+    // OS-released advisory lock permits a new engine after abrupt termination.
+    h.run(&["sync"]);
+}
+#[test]
+fn help_and_invalid_interval() {
+    assert!(Command::new(env!("CARGO_BIN_EXE_vj"))
+        .arg("--help")
+        .output()
+        .unwrap()
+        .status
+        .success());
+    assert!(!Command::new(env!("CARGO_BIN_EXE_vj"))
+        .args(["sync", "--daemon", "--interval", "0"])
+        .output()
+        .unwrap()
+        .status
+        .success());
+}

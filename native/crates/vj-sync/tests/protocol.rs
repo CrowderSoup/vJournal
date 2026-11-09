@@ -434,3 +434,60 @@ async fn revision_403_at_a_page_boundary_is_treated_as_revocation() {
     assert!(!d.path().join("Shared/N.md").exists());
     assert_eq!(e.index.cursor().unwrap(), 103);
 }
+
+#[tokio::test]
+async fn decomposed_unicode_local_name_uploads_to_nfc_without_losing_bytes() {
+    let h = Harness::new().await;
+    let d = TempDir::new().unwrap();
+    fs::write(d.path().join("Cafe\u{301}.md"), b"unicode content").unwrap();
+    let mut e = h.engine(&d);
+    e.sync_once().await.unwrap();
+    let docs = h.server.documents();
+    assert_eq!(docs[0].meta.path, "Café.md");
+    assert_eq!(docs[0].content, b"unicode content");
+    assert_eq!(e.vault.scan().unwrap().len(), 1);
+    e.sync_once().await.unwrap();
+}
+#[tokio::test]
+async fn concurrent_if_match_writers_cannot_both_commit() {
+    let h = Harness::new().await;
+    let doc = h.server.seed("N.md", Kind::Note, b"base");
+    let c = h.client();
+    let id = doc.meta.id.to_string();
+    let body = |text: &[u8]| WriteRequest {
+        path: "N.md".into(),
+        kind: Kind::Note,
+        content: text.to_vec(),
+        restore: false,
+    };
+    let a = body(b"A");
+    let b = body(b"B");
+    let (a, b) = tokio::join!(c.put(&id, 1, &a), c.put(&id, 1, &b));
+    assert_ne!(a.is_ok(), b.is_ok());
+    assert_eq!(h.server.document(doc.meta.id).meta.revision, 2);
+    let changes = c.changes(0, 100).await.unwrap();
+    assert_eq!(changes.changes.len(), 2);
+    assert_eq!(changes.cursor, 2);
+}
+#[tokio::test]
+async fn oversized_local_attachment_is_not_loaded_or_uploaded() {
+    let h = Harness::new().await;
+    let d = TempDir::new().unwrap();
+    let file = fs::File::create(d.path().join("big.pdf")).unwrap();
+    file.set_len(vj_model::MAX_ATTACHMENT_BYTES as u64 + 1)
+        .unwrap();
+    let mut e = h.engine(&d);
+    assert!(e.sync_once().await.is_err());
+    assert!(h.server.documents().is_empty());
+    assert_eq!(e.index.cursor().unwrap(), 0);
+}
+#[tokio::test]
+async fn traversal_from_remote_never_escapes_vault() {
+    let h = Harness::new().await;
+    h.server.seed("../escape.md", Kind::Note, b"no");
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    assert!(e.sync_once().await.is_err());
+    assert!(e.vault.scan().unwrap().is_empty());
+    assert_eq!(e.index.cursor().unwrap(), 0);
+}

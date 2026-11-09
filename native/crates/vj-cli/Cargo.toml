@@ -24,6 +24,7 @@ name = "vj"
 path = "src/main.rs"
 
 [dev-dependencies]
+vj-mockserver.workspace = true
 proptest.workspace = true
 tempfile.workspace = true
 
