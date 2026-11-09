@@ -1,10 +1,10 @@
-# Proposed client/server contract — NOT verified against Django
+# Client/server contract — source reconciliation in progress
 
-This repo did not have access to the vJournal Django source. **Every wire shape below
-is an explicit proposal**, exercised by the in-memory mock, not a claim about the live
-app. Verify/adjust these before pointing the client at real notes. The spec's endpoint
-names are retained; response envelopes, UUID creation, auth routes, deletes and restore
-semantics are assumptions. No server internals have been reverse-engineered.
+The supplied Django snapshot was inspected on November 8, 2026 (MST).
+See [SOURCE-VERIFICATION.md](SOURCE-VERIFICATION.md) for verified facts versus additions.
+**The native sync routes and JSON envelopes below are proposed additions**, not existing
+production routes. Existing `/api/vault/{plan,push,ack,wait}` is a separate legacy protocol.
+The OAuth routes are verified against mounted django-oauth-toolkit 3.4.1.
 
 ## Transport and shared types
 
@@ -17,13 +17,13 @@ semantics are assumptions. No server internals have been reverse-engineered.
 - JSON responses are capped at 36 MiB (including streamed bodies); local file reads at 25 MiB.
 - IDs: UUID strings. Revisions/cursors: nonnegative integers. `modified_at`: server-issued
   Unix **milliseconds** (not a client clock). `content_hash`: lowercase SHA-256 of exact raw bytes.
-- `kind`: `note`, `list`, `attachment`; `role`: `read`, `write`, `revoked`.
+- `kind`: `note`, `list`, `attachment`; `role`: `owner`, `edit`, `read`, `revoked`.
 - `FileMeta` (all fields required):
 
 ```json
 {"id":"00000000-0000-4000-8000-000000000001","path":"Notes/Hello.md",
  "kind":"note","revision":1,"content_hash":"<64 lowercase hex chars>",
- "modified_at":1794196800000,"role":"write","deleted":false}
+ "modified_at":1794196800000,"role":"owner","deleted":false}
 ```
 
 `Document` is `{"meta": FileMeta, "content": "<standard padded base64>"}`.
@@ -39,13 +39,13 @@ HTTP bodies. If Django uses raw bytes + headers, change vj-api, not the core par
 | `GET api/sync/snapshot` | none | `{"files":[FileMeta],"cursor":N}` | 401 |
 | `GET api/files/{uuid}` | none | Document (including tombstone) | 403 access removed; 404 unknown; 401 |
 | `PUT api/files/{uuid}` | WriteRequest + `If-Match: "N"` | 200 Document of committed, possibly server-normalized revision | 409 **Document directly** with current revision/content; 403 read-only; 404 invalid base; 410 deleted without restore; 422 path/list invalid or collision; 413 too large; 428 missing/invalid precondition; 401 |
-| `DELETE api/files/{uuid}` | `If-Match: "N"` | 200 Document with `deleted:true`, incremented revision | same 409 Document; 403; 404; 428; 401 |
+| `DELETE api/files/{uuid}` | `If-Match: "N"` | 200 Document with `deleted:true`, unchanged content revision | same 409 Document; 403; 404; 428; 401 |
 | `GET api/files/{uuid}/revisions/{revision}` | none | Document with immutable raw revision bytes | 404 pruned/unknown revision; 403 currently revoked; 401 |
 | `POST api/devices` | `{"name":"laptop"}` | 200 Device `{"id":"uuid","name":"laptop"}` | 401 |
 | `DELETE api/devices/{uuid}` | none | any 2xx, no body required | other HTTP errors |
 | `GET api/sync/stream` | `Last-Event-ID: N` | `text/event-stream`, `event: change`, `id: N`, `data: N` | 401; reconnect on stream closure/error |
-| `POST oauth/device/code` | form: `client_id=vj-cli` | DeviceCode (below) | HTTP errors |
-| `POST oauth/token` | form: `grant_type=urn:ietf:params:oauth:grant-type:device_code`, `client_id=vj-cli`, `device_code=...` | Token (below) | 400 `{"error":"authorization_pending"}` / `slow_down`; otherwise login fails |
+| `POST o/device-authorization/` | form: `client_id=vj-cli`, `scope=vjournal` | DeviceCode (below) | HTTP errors |
+| `POST o/token/` | form: `grant_type=urn:ietf:params:oauth:grant-type:device_code`, `client_id=vj-cli`, `device_code=...` | Token (below) | 400 `{"error":"authorization_pending"}` / `slow_down`; otherwise login fails |
 
 `Change` = `{"seq":N,"op":"create|update|move|delete|share_change","file":FileMeta}`.
 `WriteRequest` = `{"path":"...","kind":"note|list|attachment","content":"base64","restore":false}`.
@@ -60,8 +60,8 @@ previous value. Refresh rejection, a second 401, or credential-storage failure i
 No proactive expiry refresh yet. Browser/app PKCE is future work.
 
 Unexpected statuses become a status-only error; response bodies and credentials are not
-logged. Transport errors are displayed generically. The mock intentionally does not enforce
-real bearer auth; its test control can force 401. It must only listen on loopback.
+logged. Transport errors are displayed generically. The mock uses optional synthetic bearer enforcement with refresh rotation; it is not
+real OAuth or production multi-user isolation. It must only listen on loopback.
 
 ## Ordering, snapshots and recovery
 
@@ -89,20 +89,25 @@ real bearer auth; its test control can force 401. It must only listen on loopbac
    403 is treated as loss of access: preserve dirty local work privately, remove the shared copy,
    continue toward the revocation event (even if it is on a later page). Revocation entries need
    only enough already-known identity metadata to remove the local copy without fetching content.
-8. This prototype treats metadata-only moves/shares as revision increments. Verify whether
-   Django currently does that; otherwise introduce a separate metadata version.
+8. **Verified:** Django metadata-only moves/deletes/restores/shares do not increment content
+   revisions. Feed seq orders those events independently. Repeated content revisions must
+   still apply path/role/tombstone changes. A same-revision PUT is valid for a no-op or move.
 
 ## Writes, lists and collisions
 
 - New local files get client-generated UUIDs, persisted before upload. `PUT` with `If-Match:
   "0"` creates that UUID idempotently. Existing files use their exact agreed revision.
   Verify that Django can accept caller-generated UUIDs; the spec did not define file creation.
-- DELETE creates a revisioned tombstone. Edit-vs-delete restores through PUT at the tombstone's
+- DELETE soft-deletes without changing the content revision. Edit-vs-delete restores through PUT at the tombstone's
   revision with `restore:true` (same ID). Read-only or revoked shares are never restored.
-- List validation is isolated in `vj-model/src/list.rs`. **Verify with `apps/files/listfmt.py`:**
-  YAML frontmatter required, nonempty unique `## ` section headings, only `- [ ] ` / `- [x] `
-  items, trailing ` ^id` with exactly six lowercase ASCII letters/digits, globally unique per
-  file, no item before first section. Blank lines allowed, arbitrary prose rejected.
+- **Verified against listfmt.py and Python-generated fixtures:** required flat `type: list`
+  and title frontmatter (not general YAML); duplicate keys use last value; unsectioned items
+  and repeated sections are allowed; `[ ]`, `[x]`, `[X]`; existing IDs are any nonempty
+  `[a-z0-9]+`, newly generated IDs have six characters; duplicate IDs rejected.
+  Trailing `[[path|alias]]` is a separate note reference when preceded by item text.
+  Parsing preserves raw bytes; explicit canonical serialization matches Python, including
+  title quoting, extra-key order, empty-section removal and unsectioned items first.
+  Parser limits differ from edit-helper limits; see SOURCE-VERIFICATION.md.
 - Draft uploads may omit IDs; server assigns permanent IDs and returns the normalized file.
   Existing clean revisions are written byte-for-byte. Newly merged/draft revisions are
   serialized once; this is not a promise that edited lists preserve all whitespace.
@@ -132,7 +137,7 @@ real bearer auth; its test control can force 401. It must only listen on loopbac
 
 ## Not implemented / not claimed
 
-No PATCH list-item client/route, OAuth PKCE, refresh, device cursor ACK/pin protocol,
+No PATCH list-item client/route, OAuth PKCE, device cursor ACK/pin protocol,
 selective sync/lazy attachment fetch, local app-daemon IPC, Tauri/Kotlin UI, FCM or real
 Django migrations. The mock's `seed/edit/set_role/...` helpers are library-only test controls,
 not HTTP endpoints. `pause_next_write()` is a deterministic library-only barrier for testing

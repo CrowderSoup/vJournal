@@ -281,6 +281,16 @@ impl Engine {
             return Ok(());
         }
         if meta.deleted {
+            if edited && meta.role != Role::Owner {
+                if let Some(bytes) = &local {
+                    self.save_conflict(&meta, bytes, report)?;
+                }
+                if let Some(f) = old {
+                    self.vault.remove(&f.meta.path)?;
+                    self.index.remove(&meta.id.to_string())?;
+                }
+                return Ok(());
+            }
             if edited {
                 if let (Some(bytes), Some(f)) = (local, old) {
                     let body = WriteRequest {
@@ -574,7 +584,10 @@ impl Engine {
     async fn push(&mut self, mut file: FileState, report: &mut SyncReport) -> Result<()> {
         for _ in 0..4 {
             let bytes = self.vault.read(&file.meta.path)?;
-            if file.meta.role != Role::Write {
+            if !file.meta.role.can_write()
+                || (file.meta.role != Role::Owner
+                    && (file.state == State::PendingDelete || file.meta.path != file.base_path))
+            {
                 if let Some(bytes) = bytes {
                     if hash(&bytes) != file.meta.content_hash {
                         self.save_conflict(&file.meta, &bytes, report)?;
@@ -617,7 +630,7 @@ impl Engine {
                 Ok(doc) => {
                     if doc.meta.id != file.meta.id
                         || doc.meta.kind != file.meta.kind
-                        || doc.meta.revision <= file.meta.revision
+                        || doc.meta.revision < file.meta.revision
                     {
                         bail!("invalid write response identity/version; local state retained");
                     }

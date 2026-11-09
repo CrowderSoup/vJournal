@@ -21,8 +21,15 @@ pub enum Kind {
 #[serde(rename_all = "snake_case")]
 pub enum Role {
     Read,
+    #[serde(rename = "edit", alias = "write")]
     Write,
+    Owner,
     Revoked,
+}
+impl Role {
+    pub fn can_write(self) -> bool {
+        matches!(self, Self::Owner | Self::Write)
+    }
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileMeta {

@@ -89,8 +89,8 @@ impl MockServer {
             .route("/api/files/:id/revisions/:rev", get(revision))
             .route("/api/devices", post(register_device))
             .route("/api/devices/:id", delete(revoke_device))
-            .route("/oauth/device/code", post(device_code))
-            .route("/oauth/token", post(poll_token))
+            .route("/o/device-authorization/", post(device_code))
+            .route("/o/token/", post(poll_token))
             .layer(axum::middleware::from_fn_with_state(
                 self.clone(),
                 authorize_request,
@@ -107,7 +107,7 @@ impl MockServer {
             revision: 1,
             content_hash: hash(content),
             modified_at: now(),
-            role: Role::Write,
+            role: Role::Owner,
             deleted: false,
         };
         let doc = Document {
@@ -131,21 +131,21 @@ impl MockServer {
         let mut s = self.store.lock().unwrap();
         let mut d = s.files[&id].clone();
         d.meta.path = path.into();
-        d.meta.revision += 1;
+        d.meta.modified_at = now();
         self.commit(&mut s, d, Operation::Move);
     }
     pub fn remove(&self, id: Uuid) {
         let mut s = self.store.lock().unwrap();
         let mut d = s.files[&id].clone();
         d.meta.deleted = true;
-        d.meta.revision += 1;
+        d.meta.modified_at = now();
         self.commit(&mut s, d, Operation::Delete);
     }
     pub fn set_role(&self, id: Uuid, role: Role) {
         let mut s = self.store.lock().unwrap();
         let mut d = s.files[&id].clone();
         d.meta.role = role;
-        d.meta.revision += 1;
+        d.meta.modified_at = now();
         self.commit(&mut s, d, Operation::ShareChange);
     }
     pub fn expire_before(&self, cursor: u64) {
@@ -306,7 +306,7 @@ async fn put_file(
                     item.id = Uuid::new_v4().simple().to_string()[..6].into();
                 }
             }
-            let Ok(rendered) = list::render(&list.frontmatter, &list.sections, &list.items) else {
+            let Ok(rendered) = list.serialize() else {
                 return error(StatusCode::UNPROCESSABLE_ENTITY);
             };
             body.content = rendered.into_bytes();
@@ -322,12 +322,18 @@ async fn put_file(
         return error(StatusCode::UNAUTHORIZED);
     }
     let old = s.files.get(&id).cloned();
-    if old.as_ref().is_some_and(|d| d.meta.role != Role::Write) {
+    if old.as_ref().is_some_and(|d| !d.meta.role.can_write()) {
         return error(StatusCode::FORBIDDEN);
     }
     if let Some(old) = &old {
+        if old.meta.path != path && old.meta.role != Role::Owner {
+            return error(StatusCode::FORBIDDEN);
+        }
         if old.meta.revision != base {
             return (StatusCode::CONFLICT, Json(old)).into_response();
+        }
+        if old.meta.deleted && old.meta.role != Role::Owner {
+            return error(StatusCode::FORBIDDEN);
         }
         if old.meta.deleted && !body.restore {
             return error(StatusCode::GONE);
@@ -352,10 +358,10 @@ async fn put_file(
         id,
         path,
         kind: body.kind,
-        revision: base + 1,
+        revision: base + u64::from(old.as_ref().is_none_or(|d| d.content != body.content)),
         content_hash: hash(&body.content),
         modified_at: now(),
-        role: Role::Write,
+        role: old.as_ref().map_or(Role::Owner, |d| d.meta.role),
         deleted: false,
     };
     let doc = Document {
@@ -380,14 +386,13 @@ async fn delete_file(
     let Some(mut doc) = s.files.get(&id).cloned() else {
         return error(StatusCode::NOT_FOUND);
     };
-    if doc.meta.role != Role::Write {
+    if doc.meta.role != Role::Owner {
         return error(StatusCode::FORBIDDEN);
     }
     if base != doc.meta.revision {
         return (StatusCode::CONFLICT, Json(doc)).into_response();
     }
     doc.meta.deleted = true;
-    doc.meta.revision += 1;
     doc.meta.modified_at = now();
     server.commit(&mut s, doc.clone(), Operation::Delete);
     Json(doc).into_response()
@@ -473,7 +478,7 @@ async fn authorize_request(
     let authorized = {
         let s = server.store.lock().unwrap();
         !s.require_auth
-            || request.uri().path().starts_with("/oauth/")
+            || request.uri().path().starts_with("/o/")
             || request
                 .headers()
                 .get("Authorization")

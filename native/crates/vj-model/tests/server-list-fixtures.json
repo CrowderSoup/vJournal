@@ -1,0 +1,308 @@
+[
+  {
+    "source": "---\ntype: list\ntitle: Groceries\n---\n- [ ] Paper towels ^k3m9qa\n## Produce\n- [ ] Bananas ^a1b2c3\n- [x] Spinach ^c3d4e5\n## Dairy\n- [ ] Milk ^e5f6g7\n",
+    "valid": true,
+    "title": "Groceries",
+    "items": [
+      {
+        "id": "k3m9qa",
+        "text": "Paper towels",
+        "checked": false,
+        "section": null,
+        "note": null
+      },
+      {
+        "id": "a1b2c3",
+        "text": "Bananas",
+        "checked": false,
+        "section": "Produce",
+        "note": null
+      },
+      {
+        "id": "c3d4e5",
+        "text": "Spinach",
+        "checked": true,
+        "section": "Produce",
+        "note": null
+      },
+      {
+        "id": "e5f6g7",
+        "text": "Milk",
+        "checked": false,
+        "section": "Dairy",
+        "note": null
+      }
+    ],
+    "canonical": "---\ntype: list\ntitle: Groceries\n---\n- [ ] Paper towels ^k3m9qa\n## Produce\n- [ ] Bananas ^a1b2c3\n- [x] Spinach ^c3d4e5\n## Dairy\n- [ ] Milk ^e5f6g7\n"
+  },
+  {
+    "source": "---\r\ntype: list\r\ntitle: Groceries\r\n---\r\n- [ ] Paper towels ^k3m9qa\r\n## Produce\r\n- [ ] Bananas ^a1b2c3\r\n- [x] Spinach ^c3d4e5\r\n## Dairy\r\n- [ ] Milk ^e5f6g7\r\n",
+    "valid": true,
+    "title": "Groceries",
+    "items": [
+      {
+        "id": "k3m9qa",
+        "text": "Paper towels",
+        "checked": false,
+        "section": null,
+        "note": null
+      },
+      {
+        "id": "a1b2c3",
+        "text": "Bananas",
+        "checked": false,
+        "section": "Produce",
+        "note": null
+      },
+      {
+        "id": "c3d4e5",
+        "text": "Spinach",
+        "checked": true,
+        "section": "Produce",
+        "note": null
+      },
+      {
+        "id": "e5f6g7",
+        "text": "Milk",
+        "checked": false,
+        "section": "Dairy",
+        "note": null
+      }
+    ],
+    "canonical": "---\ntype: list\ntitle: Groceries\n---\n- [ ] Paper towels ^k3m9qa\n## Produce\n- [ ] Bananas ^a1b2c3\n- [x] Spinach ^c3d4e5\n## Dairy\n- [ ] Milk ^e5f6g7\n"
+  },
+  {
+    "source": "---\ntype: list\ntitle: T\ncreated: 2026-11-05\ntags:\n---\n",
+    "valid": true,
+    "title": "T",
+    "items": [],
+    "canonical": "---\ntype: list\ntitle: T\ncreated: 2026-11-05\ntags:\n---\n"
+  },
+  {
+    "source": "---\ntype: list\ntitle: 'It''s a list'\n---\n- [X] One ^a\n",
+    "valid": true,
+    "title": "It's a list",
+    "items": [
+      {
+        "id": "a",
+        "text": "One",
+        "checked": true,
+        "section": null,
+        "note": null
+      }
+    ],
+    "canonical": "---\ntype: list\ntitle: \"It's a list\"\n---\n- [x] One ^a\n"
+  },
+  {
+    "source": "---\ntype: list\ntitle: T\n---\n- [ ] Tent [[Trips/Plan|alias]] ^longexistingid123\n",
+    "valid": true,
+    "title": "T",
+    "items": [
+      {
+        "id": "longexistingid123",
+        "text": "Tent",
+        "checked": false,
+        "section": null,
+        "note": "Trips/Plan"
+      }
+    ],
+    "canonical": "---\ntype: list\ntitle: T\n---\n- [ ] Tent [[Trips/Plan]] ^longexistingid123\n"
+  },
+  {
+    "source": " --- \ntype: list\ntitle: T\n --- \n- [ ] Item ^abc\n",
+    "valid": true,
+    "title": "T",
+    "items": [
+      {
+        "id": "abc",
+        "text": "Item",
+        "checked": false,
+        "section": null,
+        "note": null
+      }
+    ],
+    "canonical": "---\ntype: list\ntitle: T\n---\n- [ ] Item ^abc\n"
+  },
+  {
+    "source": "---\ntype: list\ntitle: A\ntitle: B\n---\n## Empty\n## A\n- [ ] A ^a\n## A\n- [ ] B ^b\n",
+    "valid": true,
+    "title": "B",
+    "items": [
+      {
+        "id": "a",
+        "text": "A",
+        "checked": false,
+        "section": "A",
+        "note": null
+      },
+      {
+        "id": "b",
+        "text": "B",
+        "checked": false,
+        "section": "A",
+        "note": null
+      }
+    ],
+    "canonical": "---\ntype: list\ntitle: B\n---\n## A\n- [ ] A ^a\n- [ ] B ^b\n"
+  },
+  {
+    "source": "---\ntype: list\ntitle: \"Costco: \\\"the big one\\\"\"\n---\n- [ ] One [[Trips/Note]] ^abc\n",
+    "valid": true,
+    "title": "Costco: \"the big one\"",
+    "items": [
+      {
+        "id": "abc",
+        "text": "One",
+        "checked": false,
+        "section": null,
+        "note": "Trips/Note"
+      }
+    ],
+    "canonical": "---\ntype: list\ntitle: \"Costco: \\\"the big one\\\"\"\n---\n- [ ] One [[Trips/Note]] ^abc\n"
+  },
+  {
+    "source": "---\ntype: list\ntitle: true\n---\n- [ ] One [[Trips/Note]] ^abc\n",
+    "valid": true,
+    "title": "true",
+    "items": [
+      {
+        "id": "abc",
+        "text": "One",
+        "checked": false,
+        "section": null,
+        "note": "Trips/Note"
+      }
+    ],
+    "canonical": "---\ntype: list\ntitle: true\n---\n- [ ] One [[Trips/Note]] ^abc\n"
+  },
+  {
+    "source": "---\ntype: list\ntitle: 123\n---\n- [ ] One [[Trips/Note]] ^abc\n",
+    "valid": true,
+    "title": "123",
+    "items": [
+      {
+        "id": "abc",
+        "text": "One",
+        "checked": false,
+        "section": null,
+        "note": "Trips/Note"
+      }
+    ],
+    "canonical": "---\ntype: list\ntitle: 123\n---\n- [ ] One [[Trips/Note]] ^abc\n"
+  },
+  {
+    "source": "---\ntype: list\ntitle: \"--- tricky: title #1\"\n---\n- [ ] One [[Trips/Note]] ^abc\n",
+    "valid": true,
+    "title": "--- tricky: title #1",
+    "items": [
+      {
+        "id": "abc",
+        "text": "One",
+        "checked": false,
+        "section": null,
+        "note": "Trips/Note"
+      }
+    ],
+    "canonical": "---\ntype: list\ntitle: \"--- tricky: title #1\"\n---\n- [ ] One [[Trips/Note]] ^abc\n"
+  },
+  {
+    "source": "---\ntype: list\ntitle: emoji 🏕️\n---\n- [ ] One [[Trips/Note]] ^abc\n",
+    "valid": true,
+    "title": "emoji 🏕️",
+    "items": [
+      {
+        "id": "abc",
+        "text": "One",
+        "checked": false,
+        "section": null,
+        "note": "Trips/Note"
+      }
+    ],
+    "canonical": "---\ntype: list\ntitle: emoji 🏕️\n---\n- [ ] One [[Trips/Note]] ^abc\n"
+  },
+  {
+    "source": "---\ntype: list\ntitle: back\\slash\n---\n- [ ] One [[Trips/Note]] ^abc\n",
+    "valid": true,
+    "title": "back\\slash",
+    "items": [
+      {
+        "id": "abc",
+        "text": "One",
+        "checked": false,
+        "section": null,
+        "note": "Trips/Note"
+      }
+    ],
+    "canonical": "---\ntype: list\ntitle: back\\slash\n---\n- [ ] One [[Trips/Note]] ^abc\n"
+  },
+  {
+    "source": "---\ntype: list\ntitle: \"a|b\"\n---\n- [ ] One [[Trips/Note]] ^abc\n",
+    "valid": true,
+    "title": "a|b",
+    "items": [
+      {
+        "id": "abc",
+        "text": "One",
+        "checked": false,
+        "section": null,
+        "note": "Trips/Note"
+      }
+    ],
+    "canonical": "---\ntype: list\ntitle: \"a|b\"\n---\n- [ ] One [[Trips/Note]] ^abc\n"
+  },
+  {
+    "source": "---\ntype: list\ntitle: T\n---\n- [ ] xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx ^a\n",
+    "valid": true,
+    "title": "T",
+    "items": [
+      {
+        "id": "a",
+        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "checked": false,
+        "section": null,
+        "note": null
+      }
+    ],
+    "canonical": "---\ntype: list\ntitle: T\n---\n- [ ] xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx ^a\n"
+  },
+  {
+    "source": "- [ ] no frontmatter",
+    "valid": false
+  },
+  {
+    "source": "---\ntype: list\ntitle: T\n",
+    "valid": false
+  },
+  {
+    "source": "---\ntype: note\ntitle: T\n---\n",
+    "valid": false
+  },
+  {
+    "source": "---\ntype: list\n---\n",
+    "valid": false
+  },
+  {
+    "source": "---\ntype:list\ntitle: T\n---\n",
+    "valid": false
+  },
+  {
+    "source": "---\ntype: list\ntitle: T\n---\nSome prose\n",
+    "valid": false
+  },
+  {
+    "source": "---\ntype: list\ntitle: T\n---\n# Heading\n",
+    "valid": false
+  },
+  {
+    "source": "---\ntype: list\ntitle: T\n---\n  - [ ] Nested\n",
+    "valid": false
+  },
+  {
+    "source": "---\ntype: list\ntitle: T\n---\n- [ ]\n",
+    "valid": false
+  },
+  {
+    "source": "---\ntype: list\ntitle: T\n---\n- [ ] A ^abc123\n- [ ] B ^abc123\n",
+    "valid": false
+  }
+]

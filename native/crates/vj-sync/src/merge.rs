@@ -109,6 +109,13 @@ fn merge_list(b: &str, l: &str, r: &str, lt: i64, rt: i64) -> Option<Merge> {
         let item = match (bm.get(&id), lm.get(&id), rm.get(&id)) {
             (Some(base), Some(local), Some(remote)) => Some(Item {
                 id: id.clone(),
+                note: field(
+                    &base.note,
+                    &local.note,
+                    &remote.note,
+                    prefer_local,
+                    &mut clash,
+                ),
                 text: field(
                     &base.text,
                     &local.text,
@@ -157,7 +164,8 @@ fn merge_list(b: &str, l: &str, r: &str, lt: i64, rt: i64) -> Option<Merge> {
             out.push(item);
         }
     }
-    let mut sections = r.sections.clone();
+    let mut sections = vec![String::new()];
+    sections.extend(r.sections.clone());
     for section in l.sections.iter().chain(out.iter().map(|i| &i.section)) {
         if !sections.contains(section) {
             sections.push(section.clone());
@@ -192,7 +200,9 @@ fn merge_list(b: &str, l: &str, r: &str, lt: i64, rt: i64) -> Option<Merge> {
         }
     }
     let fm = note::merge_frontmatter(&b.frontmatter, &l.frontmatter, &r.frontmatter);
-    let text = list::render(&fm, &sections, &sorted).ok()?;
+    let mut extras = r.extra_order.clone();
+    extras.extend(l.extra_order.clone());
+    let text = list::render_ordered(&fm, &extras, &sections, &sorted).ok()?;
     Some(Merge {
         content: text.into_bytes(),
         local_conflict: clash.then(|| l.to_source().as_bytes().to_vec()),
@@ -260,7 +270,7 @@ fn merge_order(
 mod tests {
     use super::*;
     fn list(s: &str) -> String {
-        format!("---\ntitle: List\n---\n## One\n{s}")
+        format!("---\ntype: list\ntitle: List\n---\n## One\n{s}")
     }
     fn txt(m: Merge) -> String {
         String::from_utf8(m.content).unwrap()

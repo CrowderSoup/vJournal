@@ -139,7 +139,7 @@ impl Client {
                     .ok_or(ApiError::Unauthorized)?;
                 let response = self
                     .http
-                    .post(self.base.join("oauth/token").unwrap())
+                    .post(self.base.join("o/token/").unwrap())
                     .form(&[
                         ("grant_type", "refresh_token"),
                         ("refresh_token", refresh.as_str()),
@@ -288,8 +288,8 @@ impl Client {
     pub async fn device_code(&self) -> Result<DeviceCode, ApiError> {
         Self::decode(
             self.http
-                .post(self.base.join("oauth/device/code").unwrap())
-                .form(&[("client_id", "vj-cli")])
+                .post(self.base.join("o/device-authorization/").unwrap())
+                .form(&[("client_id", "vj-cli"), ("scope", "vjournal")])
                 .send()
                 .await?,
         )
@@ -298,7 +298,7 @@ impl Client {
     pub async fn poll_token(&self, code: &str) -> Result<Token, ApiError> {
         let response = self
             .http
-            .post(self.base.join("oauth/token").unwrap())
+            .post(self.base.join("o/token/").unwrap())
             .form(&[
                 ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
                 ("device_code", code),

@@ -1,7 +1,7 @@
-# Phase 0 handoff — November 8, 2026 (MST)
+# Source-reconciliation handoff — November 8, 2026 (MST)
 
 **A working, tested development foundation, not a production sync client.** The Django
-source/API and Python list formatter were unavailable. No real vJournal account or vault
+source and Python formatter are now supplied and inspected; sync endpoints remain new additions. No real vJournal account or vault
 was used. Do not retire Obsidian/backups or point this at irreplaceable notes yet. The spec's
 week-of-daily-use acceptance criterion is not satisfied by an automated test suite.
 
@@ -56,10 +56,10 @@ normal documented commands, with no box-specific paths required by the repositor
 
 - No Django code, migrations or live-server validation. SERVER-CHANGES.md is a concrete
   integration guide, not a patch against invented model names.
-- `.list` grammar is assumed, isolated in one module, and still needs comparison with
-  `apps/files/listfmt.py` and real fixtures.
+- `.list` grammar has now been ported against `apps/files/listfmt.py`, including
+  Python-generated differential fixtures. See SOURCE-VERIFICATION.md.
 - Mock auth is intentionally fake/instant, not production OAuth or multi-user isolation.
-- No refresh-token lifecycle, app PKCE, durable Linux Secret Service backend, Android
+- Refresh rotation and one-time 401 replay implemented/tested; no app PKCE, durable Linux Secret Service backend, Android
   Keystore, token/device binding, device cursor/base-pin ACK protocol or server revision GC.
 - No selective folders/lazy attachment download/keep-offline policy; supported attachments
   currently download eagerly. No streaming upload or MIME sniffing.
@@ -110,3 +110,11 @@ Every endpoint, JSON shape, header, status and related caveat is in API-CONTRACT
    Android background Rust invocation early; iOS remains out of scope.
 
 Start on a laptop with README.md. Nothing installed a user service or touched collaborators.
+
+## Round 2 / source steering in progress
+
+Refresh was pushed in 3603416 (five new integration tests). Actual DOT routes, flat list
+grammar, item-note references, variable-length existing IDs and owner/edit/read roles
+are reconciled. Local Django baseline: **481 passed, 30 skipped** on SQLite; Postgres-only
+search/semantic/row-lock/NOTIFY tests require PostgreSQL. Server patch work is next.
+The existing Android wrapper is a TWA, not native offline sync; it remains unchanged.

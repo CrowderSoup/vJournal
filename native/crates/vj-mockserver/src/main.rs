@@ -14,7 +14,7 @@ async fn main() -> Result<()> {
     server.seed(
         "Shopping.list",
         Kind::List,
-        b"---\ntitle: Shopping\n---\n\n## Groceries\n- [ ] Milk ^milk01\n- [ ] Eggs ^eggs01\n",
+        b"---\ntype: list\ntitle: Shopping\n---\n\n## Groceries\n- [ ] Milk ^milk01\n- [ ] Eggs ^eggs01\n",
     );
     let listener = tokio::net::TcpListener::bind(address).await?;
     println!("Development mock server: http://{address} (in-memory; no real authentication)");

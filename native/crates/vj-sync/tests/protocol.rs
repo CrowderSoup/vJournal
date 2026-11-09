@@ -263,7 +263,7 @@ async fn attachment_conflict_preserves_exact_binary() {
 #[tokio::test]
 async fn list_pull_is_byte_identical_and_server_assigns_missing_id() {
     let h = Harness::new().await;
-    let raw = b"---\r\ntitle: Shop\r\n---\r\n\r\n## Items\r\n- [ ] Milk ^abc123";
+    let raw = b"---\r\ntype: list\r\ntitle: Shop\r\n---\r\n\r\n## Items\r\n- [ ] Milk ^abc123";
     let doc = h.server.seed("Shop.list", Kind::List, raw);
     let d = TempDir::new().unwrap();
     let mut e = h.engine(&d);
@@ -271,7 +271,7 @@ async fn list_pull_is_byte_identical_and_server_assigns_missing_id() {
     assert_eq!(fs::read(d.path().join("Shop.list")).unwrap(), raw);
     fs::write(
         d.path().join("Shop.list"),
-        b"---\ntitle: Shop\n---\n## Items\n- [ ] Milk ^abc123\n- [ ] Eggs\n",
+        b"---\ntype: list\ntitle: Shop\n---\n## Items\n- [ ] Milk ^abc123\n- [ ] Eggs\n",
     )
     .unwrap();
     e.sync_once().await.unwrap();
