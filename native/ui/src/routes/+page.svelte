@@ -65,6 +65,8 @@
   let mode = $state<'source' | 'list'>('source');
   let backlinks = $state<Entry[]>([]);
   let switcher = $state(false);
+  // The home screen's own search box; it searches in place.
+  let homeSearch = $state<HTMLInputElement>();
   let query = $state('');
   let hits = $state<Entry[]>([]);
   let highlighted = $state(0);
@@ -124,12 +126,22 @@
   });
   /** Back to the home screen. Unsaved text stays in its draft. */
   function home() {
+    query = '';
     opening++;
     note = null;
     buffer = '';
     backlinks = [];
     loading = false;
     drawer = false;
+  }
+  /** Search: in the home screen's box when it is showing, else the switcher. */
+  function find() {
+    drawer = false;
+    if (!note && homeSearch) homeSearch.focus();
+    else {
+      query = '';
+      switcher = true;
+    }
   }
   function describe(cause: unknown) {
     return cause instanceof Error ? cause.message : String(cause);
@@ -371,14 +383,15 @@
   function shortcut(event: KeyboardEvent) {
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
       event.preventDefault();
-      switcher = !switcher;
-      query = '';
+      if (switcher) switcher = false;
+      else find();
     }
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
       event.preventDefault();
       void save();
     }
     if (event.key === 'Escape') {
+      if (!note && !switcher) query = '';
       switcher = false;
       settings = false;
       drawer = false;
@@ -419,7 +432,8 @@
   }
   $effect(() => {
     const text = query;
-    const active = switcher;
+    // The switcher, or the home screen while something is typed in its box.
+    const active = switcher || (!note && !!text.trim());
     const own = session;
     if (!active) return;
     if (!text.trim()) {
@@ -549,6 +563,29 @@
       d="M0 222 C90 200 170 206 240 224 C300 240 350 222 390 214 L390 300 L0 300 Z"
     />
   </svg>
+{/snippet}
+
+{#snippet results()}
+  {#if hits.length}<div class="card results">
+      {#each hits as hit, index (hit.id)}<button
+          class="row-link"
+          class:highlighted={index === highlighted}
+          onclick={() => void open(hit, true)}
+          onmouseenter={() => (highlighted = index)}
+          ><span class="badge {hit.kind === 'list' ? 'list' : ''}"
+            ><Icon
+              name={hit.kind === 'list' ? 'list' : 'note'}
+              size="sm"
+            /></span
+          ><span class="text"
+            ><span class="title">{hit.title || hit.path}</span><span
+              class="meta">{hit.path}</span
+            ></span
+          >{#if !hit.local}<span class="end" title="Downloads when opened"
+              ><Icon name="cloud" size="sm" /></span
+            >{/if}</button
+        >{/each}
+    </div>{:else}<p class="empty">No matching notes.</p>{/if}
 {/snippet}
 
 {#snippet messages()}
@@ -716,7 +753,7 @@
           }}
           ><Icon name="home" size="sm" /><span class="name">Home</span></button
         >
-        <button class="nav-link" onclick={() => (switcher = true)}
+        <button class="nav-link" onclick={find}
           ><Icon name="search" size="sm" /><span class="name">Find a note</span
           ><span class="count wide-only">Ctrl K</span></button
         >
@@ -879,11 +916,19 @@
             {@render messages()}
             <div class="hero">
               <h1 class="wordmark"><img src="/logo.svg" alt="" />vJournal</h1>
-              <button class="searchbox" onclick={() => (switcher = true)}
-                ><Icon name="search" /><span class="placeholder"
-                  >Search notes and lists</span
-                ><kbd class="wide-only">Ctrl K</kbd></button
+              <label class="searchbox"
+                ><Icon name="search" /><input
+                  type="search"
+                  bind:this={homeSearch}
+                  bind:value={query}
+                  onkeydown={paletteKey}
+                  aria-label="Search notes and lists"
+                  placeholder="Search notes and lists"
+                  autocomplete="off"
+                  enterkeyhint="search"
+                /><kbd class="wide-only">Ctrl K</kbd></label
               >
+              {#if query.trim()}{@render results()}{/if}
               <p class="muted status-line">
                 <span class="live-dot {syncInfo.dot}"></span>{syncInfo.text} ·
                 {status.files}
@@ -911,7 +956,7 @@
           </main>
         </div>
         <nav class="bottombar narrow-only" aria-label="App">
-          <button aria-label="Search" onclick={() => (switcher = true)}
+          <button aria-label="Search" onclick={find}
             ><Icon name="search" size="lg" /></button
           ><button
             class="accent"
@@ -945,26 +990,7 @@
         autocomplete="off"
       /></label
     >
-    {#if hits.length}<div class="card results">
-        {#each hits as hit, index (hit.id)}<button
-            class="row-link"
-            class:highlighted={index === highlighted}
-            onclick={() => void open(hit, true)}
-            onmouseenter={() => (highlighted = index)}
-            ><span class="badge {hit.kind === 'list' ? 'list' : ''}"
-              ><Icon
-                name={hit.kind === 'list' ? 'list' : 'note'}
-                size="sm"
-              /></span
-            ><span class="text"
-              ><span class="title">{hit.title || hit.path}</span><span
-                class="meta">{hit.path}</span
-              ></span
-            >{#if !hit.local}<span class="end" title="Downloads when opened"
-                ><Icon name="cloud" size="sm" /></span
-              >{/if}</button
-          >{/each}
-      </div>{:else}<p class="empty">No matching notes.</p>{/if}
+    {@render results()}
   </dialog>{/if}
 {#if settings}<dialog
     class="sheet"
@@ -1135,6 +1161,10 @@
   }
   .switcher {
     align-content: start;
+  }
+  .hero .results,
+  .hero .empty {
+    justify-self: stretch;
   }
   .results {
     max-height: 60dvh;
