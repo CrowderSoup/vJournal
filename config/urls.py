@@ -13,6 +13,7 @@ def healthz(request):
 
 
 urlpatterns = [
+    path("", include("apps.files.syncurls")),
     path("o/token/", NativeTokenView.as_view()),
     path("o/device-authorization/", NativeDeviceAuthorizationView.as_view()),
     path("healthz", healthz),

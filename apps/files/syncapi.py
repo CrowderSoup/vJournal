@@ -1,0 +1,477 @@
+"""Opt-in native sync API; legacy /api/vault remains unchanged.
+
+Authentication mirrors the existing MCP verifier: DOT hash, scope, expiry, active
+user and RFC8707 audience. This API does not accept personal vault-push tokens.
+All metadata/content reads use the clock lock for a consistent view. Production
+optimization: a materialized snapshot/read transaction rather than a global writer
+lock around storage I/O, without weakening watermark or ACL guarantees.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import binascii
+import hashlib
+import json
+import re
+import unicodedata
+from functools import wraps
+
+from asgiref.sync import sync_to_async
+from django.conf import settings
+from django.contrib.auth.decorators import login_not_required
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.db import IntegrityError, close_old_connections, transaction
+from django.http import HttpResponseNotAllowed, JsonResponse, StreamingHttpResponse
+from django.utils import timezone
+from django.views.decorators.csrf import csrf_exempt
+from oauth2_provider.models import get_access_token_model
+
+from . import editing, events, listfmt, notes, permissions
+from .models import (
+    ChangeLog,
+    File,
+    Folder,
+    SyncClock,
+    SyncDevice,
+    SyncFileIdentity,
+    SyncFileState,
+    validate_name,
+)
+from .paths import display_path
+from .sharing import UnknownUser, find_user
+from .storage import get_store, revision_key
+from .syncjournal import metadata, reconcile, sync_atomic
+
+MAX_BYTES = 25 * 1024 * 1024
+MAX_JSON = 36 * 1024 * 1024
+MAX_COUNTER = (1 << 63) - 1
+
+
+class ApiProblem(Exception):
+    def __init__(self, status, message):
+        self.status, self.message = status, message
+
+
+def oauth_user(request):
+    scheme, _, token = request.headers.get("Authorization", "").partition(" ")
+    if scheme.lower() != "bearer" or not token:
+        return None
+    checksum = hashlib.sha256(token.encode()).hexdigest()
+    found = (
+        get_access_token_model()
+        .objects.select_related("user")
+        .filter(token_checksum=checksum)
+        .first()
+    )
+    if (
+        found is None
+        or found.user is None
+        or not found.user.is_active
+        or not found.is_valid(["vjournal"])
+    ):
+        return None
+    audience = settings.NATIVE_SYNC_RESOURCE_URL
+    if not found.allows_audience(audience):
+        return None
+    return found.user
+
+
+def api(view):
+    @login_not_required
+    @csrf_exempt
+    @wraps(view)
+    def run(request, *args, **kwargs):
+        if not settings.NATIVE_SYNC_ENABLED:
+            return JsonResponse({"error": "native sync is not enabled"}, status=503)
+        user = oauth_user(request)
+        if user is None:
+            return JsonResponse(
+                {"error": "valid scoped OAuth bearer required"},
+                status=401,
+                headers={"WWW-Authenticate": 'Bearer scope="vjournal"'},
+            )
+        try:
+            response = view(request, user, *args, **kwargs)
+            response["Cache-Control"] = "private, no-store"
+            return response
+        except ApiProblem as exc:
+            return JsonResponse({"error": exc.message}, status=exc.status)
+        except File.DoesNotExist:
+            return JsonResponse({"error": "not found"}, status=404)
+        except PermissionDenied:
+            return JsonResponse({"error": "permission denied"}, status=403)
+        except (ValidationError, listfmt.ListFormatError, UnknownUser, IntegrityError):
+            return JsonResponse(
+                {"error": "invalid path, list or collision"}, status=422
+            )
+
+    return run
+
+
+def _json(request):
+    try:
+        data = request.read(MAX_JSON + 1)
+        if len(data) > MAX_JSON:
+            raise ApiProblem(413, "request too large")
+        body = json.loads(data)
+        if not isinstance(body, dict):
+            raise ValueError
+        return body
+    except (ValueError, UnicodeError):
+        raise ApiProblem(400, "expected a JSON object") from None
+
+
+def _counter(raw, status=400):
+    if not isinstance(raw, str) or re.fullmatch(r"[0-9]+", raw) is None:
+        raise ApiProblem(status, "invalid integer precondition or cursor")
+    value = int(raw)
+    if value > MAX_COUNTER:
+        raise ApiProblem(status, "counter out of range")
+    return value
+
+
+def _preconditions(request):
+    tag = request.headers.get("If-Match", "")
+    if re.fullmatch(r'"[0-9]+"', tag) is None:
+        raise ApiProblem(428, "quoted If-Match revision required")
+    return _counter(tag[1:-1], 428), _counter(request.headers.get("X-VJ-Version"), 428)
+
+
+def _visible(user, file_id):
+    file = File.objects.select_related("folder", "owner").filter(pk=file_id).first()
+    if file is None or not permissions.can_read(user, file):
+        if SyncFileState.objects.filter(user=user, file_id=file_id).exists():
+            raise PermissionDenied
+        raise File.DoesNotExist
+    return file
+
+
+def _document(user, file, number=None):
+    number = file.revision if number is None else number
+    image = metadata(user, file, revision=number)
+    if image is None:
+        raise File.DoesNotExist
+    return {
+        "meta": image,
+        "content": base64.b64encode(
+            get_store().get(revision_key(file.id, number))
+        ).decode(),
+    }
+
+
+@api
+def changes(request, user):
+    if request.method != "GET":
+        return HttpResponseNotAllowed(["GET"])
+    cursor = _counter(request.GET.get("cursor", "0"))
+    limit = _counter(request.GET.get("limit", "100"))
+    if not 1 <= limit <= 1000:
+        raise ApiProblem(400, "limit must be 1..1000")
+    with sync_atomic() as clock:
+        reconcile(
+            clock
+        )  # bootstraps pre-existing files and preserves former recipients
+        if cursor < clock.retention_floor:
+            raise ApiProblem(410, "cursor expired; snapshot required")
+        if cursor > clock.watermark:
+            raise ApiProblem(400, "cursor is ahead of server")
+        rows = list(
+            ChangeLog.objects.filter(
+                user=user, seq__gt=cursor, seq__lte=clock.watermark
+            )[: limit + 1]
+        )
+        more = len(rows) > limit
+        selected = rows[:limit]
+        return JsonResponse(
+            {
+                "changes": [
+                    {"seq": c.seq, "op": c.op, "file": c.metadata} for c in selected
+                ],
+                "cursor": selected[-1].seq if more else clock.watermark,
+                "has_more": more,
+            }
+        )
+
+
+@api
+def snapshot(request, user):
+    if request.method != "GET":
+        return HttpResponseNotAllowed(["GET"])
+    with sync_atomic() as clock:
+        reconcile(clock)
+        images = list(
+            SyncFileState.objects.filter(user=user).values_list("metadata", flat=True)
+        )
+        return JsonResponse({"files": images, "cursor": clock.watermark})
+
+
+def _portable_path(path):
+    if not isinstance(path, str) or not path or len(path.encode()) > 4096:
+        raise ApiProblem(422, "invalid path")
+    path = unicodedata.normalize("NFC", path)
+    parts = path.split("/")
+    for part in parts:
+        validate_name(part)
+        if (
+            len(part.encode()) > 255
+            or part.lower() in (".vj", ".git")
+            or part.endswith((".", " "))
+            or re.search(r'[<>:"|?*\\\x00-\x1f\x7f-\x9f]', part)
+            or re.fullmatch(
+                r"(?i)(con|prn|aux|nul|com[1-9]|lpt[1-9])", part.split(".")[0]
+            )
+        ):
+            raise ApiProblem(422, "path is not portable")
+    return path
+
+
+def _target(user, path):
+    parts = path.split("/")
+    owner = user
+    if parts[0] == "Shared":
+        if len(parts) < 3:
+            raise ApiProblem(422, "invalid Shared path")
+        owner = find_user(parts[1])
+        if owner.pk == user.pk:
+            raise ApiProblem(422, "own paths do not use Shared")
+        parts = parts[2:]
+    folder = None
+    for name in parts[:-1]:
+        existing = next(
+            (
+                f
+                for f in Folder.objects.filter(owner=owner, parent=folder)
+                if unicodedata.normalize("NFC", f.name).lower() == name.lower()
+            ),
+            None,
+        )
+        if existing is None:
+            if owner.pk != user.pk and not permissions.can_add_to_folder(user, folder):
+                raise PermissionDenied
+            existing = Folder.objects.create(owner=owner, parent=folder, name=name)
+        folder = existing
+    if owner.pk != user.pk and not permissions.can_add_to_folder(user, folder):
+        raise PermissionDenied
+    return owner, folder, parts[-1]
+
+
+def _write_content(body):
+    kind = body.get("kind")
+    path = _portable_path(body.get("path"))
+    if (
+        kind not in File.Kind.values
+        or not isinstance(body.get("content"), str)
+        or type(body.get("restore", False)) is not bool
+    ):
+        raise ApiProblem(422, "invalid file envelope")
+    if (kind == File.Kind.NOTE and not path.lower().endswith(".md")) or (
+        kind == File.Kind.LIST and not path.lower().endswith(".list")
+    ):
+        raise ApiProblem(422, "kind and extension disagree")
+    try:
+        data = base64.b64decode(body["content"], validate=True)
+    except (ValueError, binascii.Error):
+        raise ApiProblem(422, "invalid base64") from None
+    if len(data) > MAX_BYTES or (
+        kind == File.Kind.NOTE and len(data) > editing.MAX_NOTE_BYTES
+    ):
+        raise ApiProblem(413, "file too large")
+    if kind in (File.Kind.NOTE, File.Kind.LIST):
+        try:
+            raw = data.decode("utf-8")
+        except UnicodeError:
+            raise ApiProblem(422, "text must be UTF-8") from None
+        if kind == File.Kind.LIST:
+            doc = listfmt.parse(raw)
+            # Preserve byte-identical existing IDs; only hand-written drafts normalize.
+            if not all(
+                re.search(r" \^[a-z0-9]+$", line)
+                for line in raw.replace("\r\n", "\n").split("\n")
+                if line.startswith("- [")
+            ):
+                data = listfmt.serialize(doc).encode()
+    return path, kind, data
+
+
+@api
+def file(request, user, file_id):
+    if request.method == "GET":
+        with sync_atomic() as clock:
+            reconcile(clock)
+            return JsonResponse(_document(user, _visible(user, file_id)))
+    if request.method not in ("PUT", "DELETE"):
+        return HttpResponseNotAllowed(["GET", "PUT", "DELETE"])
+    base, version = _preconditions(request)
+    body = _json(request) if request.method == "PUT" else None
+    parsed = _write_content(body) if body is not None else None
+    with sync_atomic() as clock:
+        reconcile(clock)
+        current = (
+            File.objects.select_for_update(of=("self",))
+            .select_related("owner", "folder")
+            .filter(pk=file_id)
+            .first()
+        )
+        if current is None:
+            if SyncFileIdentity.objects.filter(id=file_id).exists():
+                raise ApiProblem(422, "a retired UUID cannot be reused")
+            if request.method == "DELETE" or base != 0 or version != 0:
+                raise File.DoesNotExist
+        else:
+            role = permissions.grant_role(user, current)
+            if role not in (permissions.OWNER, permissions.EDIT):
+                if SyncFileState.objects.filter(user=user, file_id=file_id).exists():
+                    raise PermissionDenied
+                raise File.DoesNotExist
+            if current.deleted_at is not None and role != permissions.OWNER:
+                raise PermissionDenied
+            image = metadata(user, current)
+            if current.revision != base or image["version"] != version:
+                return JsonResponse(_document(user, current), status=409)
+        if request.method == "DELETE":
+            if current.owner_id != user.pk:
+                raise PermissionDenied
+            if current.deleted_at is None:
+                current.deleted_at = timezone.now()
+                current.save(update_fields=["deleted_at", "updated_at"])
+        else:
+            path, kind, data = parsed
+            if current is not None and current.kind != kind:
+                raise ApiProblem(422, "file kind is immutable")
+            current_path = (
+                unicodedata.normalize("NFC", display_path(user, current))
+                if current
+                else None
+            )
+            if (
+                current is not None
+                and current.deleted_at is not None
+                and not body.get("restore", False)
+            ):
+                raise ApiProblem(410, "explicit restore required")
+            if current is not None and path == current_path:
+                owner, folder, name = current.owner, current.folder, current.name
+            else:
+                if current is not None and current.owner_id != user.pk:
+                    raise PermissionDenied
+                owner, folder, name = _target(user, path)
+                if current is not None and owner.pk != current.owner_id:
+                    raise PermissionDenied
+            owner_path = f"{folder.path}/{name}" if folder else name
+            collision = unicodedata.normalize("NFC", owner_path).lower()
+            if any(
+                f.id != file_id
+                and unicodedata.normalize("NFC", f.path).lower() == collision
+                for f in File.objects.filter(
+                    owner=owner, deleted_at__isnull=True
+                ).select_related("folder")
+            ):
+                raise ApiProblem(422, "case/NFC path collision")
+            if current is None:
+                current = File.objects.create(
+                    id=file_id,
+                    owner=owner,
+                    folder=folder,
+                    name=name,
+                    kind=kind,
+                    revision=1,
+                )
+                notes._put_revision(current, 1, data, user, [{"op": "sync_create"}])
+            else:
+                fields = []
+                if notes.current_sha256(current) != hashlib.sha256(data).hexdigest():
+                    current.revision += 1
+                    notes._put_revision(
+                        current, current.revision, data, user, [{"op": "sync_write"}]
+                    )
+                    fields.append("revision")
+                if (
+                    current.folder_id != (folder.pk if folder else None)
+                    or current.name != name
+                ):
+                    current.folder, current.name = folder, name
+                    fields += ["folder", "name"]
+                if current.deleted_at is not None:
+                    current.deleted_at = None
+                    fields.append("deleted_at")
+                if fields:
+                    current.save(update_fields=fields + ["updated_at"])
+            if kind == File.Kind.NOTE:
+                notes.index_note(current, data)
+        notes.resolve_links(current.owner)
+        file_key, number = current.id, current.revision
+        owner_key = events.vault_key(current.owner_id)
+        transaction.on_commit(lambda: events.publish(file_key, number), robust=True)
+        transaction.on_commit(lambda: events.publish(owner_key, 0), robust=True)
+        reconcile(clock)
+        return JsonResponse(_document(user, current))
+
+
+@api
+def revision(request, user, file_id, number):
+    if request.method != "GET":
+        return HttpResponseNotAllowed(["GET"])
+    with sync_atomic() as clock:
+        reconcile(clock)
+        return JsonResponse(_document(user, _visible(user, file_id), number))
+
+
+@api
+def devices(request, user):
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    name = _json(request).get("name")
+    if not isinstance(name, str) or not name.strip() or len(name) > 100:
+        raise ApiProblem(422, "device name must be 1..100 characters")
+    d = SyncDevice.objects.create(user=user, name=name.strip())
+    return JsonResponse({"id": str(d.id), "name": d.name})
+
+
+@api
+def device(request, user, device_id):
+    if request.method != "DELETE":
+        return HttpResponseNotAllowed(["DELETE"])
+    if not SyncDevice.objects.filter(user=user, id=device_id).update(
+        revoked_at=timezone.now()
+    ):
+        raise File.DoesNotExist
+    return JsonResponse({"revoked": True})
+
+
+async def _stream(user_id, cursor, request):
+    # Bounded connection; clients reconnect. Polling is a fallback, not a correctness cursor.
+    for _ in range(30):
+        await asyncio.sleep(1)
+
+        def watermark():
+            close_old_connections()
+            try:
+                active = oauth_user(request)
+                if active is None or active.pk != user_id:
+                    return None
+                return SyncClock.objects.get(pk=1).watermark
+            finally:
+                close_old_connections()
+
+        current = await sync_to_async(watermark)()
+        if current is None:
+            return
+        if current > cursor:
+            yield f"event: change\nid: {current}\ndata: {current}\n\n"
+            cursor = current
+        else:
+            yield ": keepalive\n\n"
+
+
+@api
+def stream(request, user):
+    if request.method != "GET":
+        return HttpResponseNotAllowed(["GET"])
+    cursor = _counter(request.headers.get("Last-Event-ID", "0"))
+    response = StreamingHttpResponse(
+        _stream(user.pk, cursor, request), content_type="text/event-stream"
+    )
+    response["X-Accel-Buffering"] = "no"
+    return response

@@ -1,0 +1,440 @@
+import base64
+import hashlib
+import json
+import uuid
+from datetime import timedelta
+from urllib.parse import urlencode
+
+import pytest
+from django.core.management import call_command
+from django.test import Client
+from django.utils import timezone
+from oauth2_provider.models import (
+    get_access_token_model,
+    get_application_model,
+    get_device_grant_model,
+)
+
+from apps.files import editing, services
+from apps.files.models import ChangeLog, File, Share, SyncClock, SyncFileState
+from apps.files.storage import get_store, revision_key
+from apps.users.models import User
+
+pytestmark = pytest.mark.django_db
+
+
+@pytest.fixture(autouse=True)
+def enabled(settings, db):
+    settings.NATIVE_SYNC_ENABLED = True
+    SyncClock.objects.get_or_create(pk=1)
+
+
+@pytest.fixture
+def owner():
+    return User.objects.create_user("native-owner")
+
+
+@pytest.fixture
+def reader():
+    return User.objects.create_user("native-reader")
+
+
+def authenticated(user, *, scope="vjournal", audience=None):
+    token = "synthetic-native-test-" + uuid.uuid4().hex
+    app = get_application_model().objects.create(
+        name="test", client_type="public", authorization_grant_type="authorization-code"
+    )
+    get_access_token_model().objects.create(
+        user=user,
+        application=app,
+        token=token,
+        expires=timezone.now() + timedelta(hours=1),
+        scope=scope,
+        resource=[] if audience is None else [audience],
+    )
+    return Client(headers={"Authorization": "Bearer " + token})
+
+
+def write(
+    c, id, path="N.md", text="one", revision=0, version=0, kind="note", restore=False
+):
+    data = text if isinstance(text, bytes) else text.encode()
+    return c.put(
+        f"/api/files/{id}",
+        json.dumps(
+            {
+                "path": path,
+                "kind": kind,
+                "content": base64.b64encode(data).decode(),
+                "restore": restore,
+            }
+        ),
+        content_type="application/json",
+        headers={"If-Match": f'"{revision}"', "X-VJ-Version": str(version)},
+    )
+
+
+def test_oauth_scope_audience_expiry_and_opt_in(owner, settings):
+    assert Client().get("/api/sync/changes").status_code == 401
+    assert (
+        authenticated(owner, scope="unrelated").get("/api/sync/changes").status_code
+        == 401
+    )
+    assert (
+        authenticated(owner, audience="https://elsewhere.invalid/mcp")
+        .get("/api/sync/changes")
+        .status_code
+        == 401
+    )
+    c = authenticated(owner)
+    assert c.get("/api/sync/changes").status_code == 200
+    get_access_token_model().objects.filter(user=owner).update(
+        expires=timezone.now() - timedelta(seconds=1)
+    )
+    assert c.get("/api/sync/changes").status_code == 401
+    settings.NATIVE_SYNC_ENABLED = False
+    assert c.get("/api/sync/snapshot").status_code == 503
+
+
+def test_create_exact_bytes_immutable_revision_and_conflict(owner):
+    c = authenticated(owner)
+    id = uuid.uuid4()
+    raw = b"---\r\ntitle: Exact\r\n---\r\nhello [[N]] #tag\r\n"
+    response = write(c, id, text=raw)
+    assert response.status_code == 200
+    doc = response.json()
+    v = doc["meta"]["version"]
+    assert doc["meta"]["role"] == "owner" and v > 0
+    assert base64.b64decode(doc["content"]) == raw
+    file = File.objects.get(id=id)
+    assert get_store().get(revision_key(id, 1)) == raw
+    updated = write(c, id, text="two", revision=1, version=v)
+    assert updated.status_code == 200 and updated.json()["meta"]["revision"] == 2
+    conflict = write(c, id, text="stale", revision=1, version=v)
+    assert conflict.status_code == 409 and conflict.json() == updated.json()
+    assert (
+        base64.b64decode(c.get(f"/api/files/{id}/revisions/1").json()["content"]) == raw
+    )
+    assert c.get(f"/api/files/{id}/revisions/900").status_code == 404
+    assert (
+        c.put(f"/api/files/{id}", "{}", content_type="application/json").status_code
+        == 428
+    )
+
+
+def test_metadata_cas_stops_stale_move_delete_and_noop_keeps_revision(owner):
+    c = authenticated(owner)
+    id = uuid.uuid4()
+    doc = write(c, id).json()
+    v = doc["meta"]["version"]
+    noop = write(c, id, revision=1, version=v).json()
+    assert noop["meta"]["revision"] == 1 and noop["meta"]["version"] == v
+    moved = write(c, id, path="New.md", revision=1, version=v).json()
+    assert moved["meta"]["revision"] == 1 and moved["meta"]["version"] > v
+    assert write(c, id, revision=1, version=v).status_code == 409
+    stale = c.delete(
+        f"/api/files/{id}", headers={"If-Match": '"1"', "X-VJ-Version": str(v)}
+    )
+    assert stale.status_code == 409 and not stale.json()["meta"]["deleted"]
+    deleted = c.delete(
+        f"/api/files/{id}",
+        headers={"If-Match": '"1"', "X-VJ-Version": str(moved["meta"]["version"])},
+    )
+    assert deleted.status_code == 200 and deleted.json()["meta"]["revision"] == 1
+    assert deleted.json()["meta"]["deleted"]
+    dv = deleted.json()["meta"]["version"]
+    assert write(c, id, path="New.md", revision=1, version=dv).status_code == 410
+    restored = write(c, id, path="New.md", revision=1, version=dv, restore=True)
+    assert restored.status_code == 200 and not restored.json()["meta"]["deleted"]
+    assert restored.json()["meta"]["revision"] == 1
+
+
+def test_changes_pagination_invisible_gaps_and_bootstrap(owner, reader, settings):
+    settings.NATIVE_SYNC_ENABLED = False
+    editing.create_note(owner, "Before.md", "before enable")
+    editing.create_note(reader, "Invisible.md", "not shared")
+    settings.NATIVE_SYNC_ENABLED = True
+    c = authenticated(owner)
+    first = c.get("/api/sync/changes?cursor=0&limit=1").json()
+    assert (
+        len(first["changes"]) == 1
+        and first["changes"][0]["file"]["path"] == "Before.md"
+    )
+    assert not first["has_more"]
+    assert first["cursor"] == SyncClock.objects.get(pk=1).watermark
+    assert first["cursor"] > first["changes"][0]["seq"]  # other principal's later seq
+    editing.create_note(owner, "Second.md", "second")
+    editing.create_note(owner, "Third.md", "third")
+    page = c.get(f"/api/sync/changes?cursor={first['cursor']}&limit=1").json()
+    assert page["has_more"] and len(page["changes"]) == 1
+    final = c.get(f"/api/sync/changes?cursor={page['cursor']}&limit=1").json()
+    assert not final["has_more"] and final["cursor"] > page["cursor"]
+    assert c.get("/api/sync/changes?cursor=999999").status_code == 400
+    assert c.get("/api/sync/changes?limit=0").status_code == 400
+
+
+def test_read_edit_roles_shared_paths_and_revoke_snapshot(owner, reader):
+    n = editing.create_note(owner, "N.md", "secret")
+    share = Share.objects.create(file=n.file, user=reader, role="read")
+    c = authenticated(reader)
+    snap = c.get("/api/sync/snapshot").json()
+    m = snap["files"][0]
+    assert m["path"] == "Shared/native-owner/N.md" and m["role"] == "read"
+    assert (
+        write(
+            c, n.file.id, path=m["path"], revision=1, version=m["version"]
+        ).status_code
+        == 403
+    )
+    share.role = "edit"
+    share.save()
+    meta = c.get(f"/api/files/{n.file.id}").json()["meta"]
+    updated = write(
+        c,
+        n.file.id,
+        path=meta["path"],
+        text="shared edit",
+        revision=1,
+        version=meta["version"],
+    )
+    assert updated.status_code == 200 and updated.json()["meta"]["role"] == "edit"
+    assert (
+        c.delete(
+            f"/api/files/{n.file.id}",
+            headers={
+                "If-Match": '"2"',
+                "X-VJ-Version": str(updated.json()["meta"]["version"]),
+            },
+        ).status_code
+        == 403
+    )
+    share.delete()
+    assert c.get(f"/api/files/{n.file.id}/revisions/1").status_code == 403
+    snap = c.get("/api/sync/snapshot").json()
+    assert snap["files"][0]["role"] == "revoked"
+    assert c.get(f"/api/files/{uuid.uuid4()}").status_code == 404
+
+
+def test_lists_follow_real_grammar_assign_ids_and_preserve_existing_bytes(owner):
+    c = authenticated(owner)
+    id = uuid.uuid4()
+    raw = b"---\r\ntype: list\r\ntitle: T\r\n---\r\n- [X] Tent [[Trips/Plan|alias]] ^existinglongid\r\n"
+    doc = write(c, id, path="T.list", kind="list", text=raw)
+    assert doc.status_code == 200 and base64.b64decode(doc.json()["content"]) == raw
+    assigned = write(
+        c,
+        uuid.uuid4(),
+        path="Draft.list",
+        kind="list",
+        text="---\ntype: list\ntitle: Draft\n---\n- [ ] Missing\n",
+    )
+    assert assigned.status_code == 200
+    body = base64.b64decode(assigned.json()["content"]).decode()
+    assert len(body.rstrip().split("^")[-1]) == 6
+    assert (
+        write(
+            c,
+            uuid.uuid4(),
+            path="Bad.list",
+            kind="list",
+            text="---\ntitle: Missing type\n---\n",
+        ).status_code
+        == 422
+    )
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "../escape.md",
+        "/absolute.md",
+        "a\\b.md",
+        ".vj/private.md",
+        "CON.md",
+        "Bad?.md",
+        "Empty//N.md",
+    ],
+)
+def test_portable_paths_rejected(owner, path):
+    assert write(authenticated(owner), uuid.uuid4(), path=path).status_code == 422
+
+
+def test_case_nfc_collision_and_device_ownership(owner, reader):
+    c = authenticated(owner)
+    assert write(c, uuid.uuid4(), path="Café.md").status_code == 200
+    assert write(c, uuid.uuid4(), path="CAFE\u0301.md").status_code == 422
+    d = c.post(
+        "/api/devices", json.dumps({"name": "laptop"}), content_type="application/json"
+    ).json()
+    assert authenticated(reader).delete(f"/api/devices/{d['id']}").status_code == 404
+    assert c.delete(f"/api/devices/{d['id']}").status_code == 200
+
+
+def test_real_dot_device_grant_and_rotating_refresh_reuse_protection(owner, settings):
+    call_command("register_native_client", verbosity=0)
+    browser = Client()
+
+    def form(path, data):
+        return browser.post(
+            path, urlencode(data), content_type="application/x-www-form-urlencoded"
+        )
+
+    response = form(
+        "/o/device-authorization/", {"client_id": "vj-cli", "scope": "vjournal"}
+    )
+    assert response.status_code == 200, (
+        response.json().get("error"),
+        response.json().get("error_description"),
+    )
+    code = response.json()
+    get_device_grant_model().objects.filter(device_code=code["device_code"]).update(
+        last_checked=timezone.now() - timedelta(seconds=10)
+    )
+    pending = form(
+        "/o/token/",
+        {
+            "client_id": "vj-cli",
+            "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+            "device_code": code["device_code"],
+        },
+    )
+    assert (
+        pending.status_code == 400
+        and pending.json()["error"] == "authorization_pending"
+    )
+    grant = get_device_grant_model().objects.get(device_code=code["device_code"])
+    grant.user = owner
+    grant.status = grant.AUTHORIZED
+    grant.save()
+    # Test authorization changes only this synthetic test grant; no user session/SSO is used.
+    approved = form(
+        "/o/token/",
+        {
+            "client_id": "vj-cli",
+            "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+            "device_code": code["device_code"],
+        },
+    )
+    assert approved.status_code == 200
+    first = approved.json()
+    replay = form(
+        "/o/token/",
+        {
+            "client_id": "vj-cli",
+            "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+            "device_code": code["device_code"],
+        },
+    )
+    assert replay.status_code == 400
+    auth = Client(headers={"Authorization": "Bearer " + first["access_token"]})
+    assert auth.get("/api/sync/changes").status_code == 200
+    rotated = form(
+        "/o/token/",
+        {
+            "client_id": "vj-cli",
+            "grant_type": "refresh_token",
+            "refresh_token": first["refresh_token"],
+        },
+    )
+    assert rotated.status_code == 200
+    second = rotated.json()
+    different = (
+        hashlib.sha256(second["refresh_token"].encode()).digest()
+        != hashlib.sha256(first["refresh_token"].encode()).digest()
+    )
+    assert different
+    reused = form(
+        "/o/token/",
+        {
+            "client_id": "vj-cli",
+            "grant_type": "refresh_token",
+            "refresh_token": first["refresh_token"],
+        },
+    )
+    assert reused.status_code == 400
+    assert (
+        Client(headers={"Authorization": "Bearer " + second["access_token"]})
+        .get("/api/sync/changes")
+        .status_code
+        == 401
+    )
+
+
+@pytest.mark.parametrize("state", ["wrong-client", "expired", "inactive-user"])
+def test_device_grants_are_client_bound_expire_and_require_active_user(owner, state):
+    call_command("register_native_client", verbosity=0)
+    c = Client()
+    response = c.post(
+        "/o/device-authorization/",
+        urlencode({"client_id": "vj-cli", "scope": "vjournal"}),
+        content_type="application/x-www-form-urlencoded",
+    )
+    assert response.status_code == 200
+    code = response.json()["device_code"]
+    grant = get_device_grant_model().objects.get(device_code=code)
+    grant.status = grant.AUTHORIZED
+    grant.user = owner
+    grant.save()
+    client_id = "vj-cli"
+    if state == "wrong-client":
+        client_id = "another-native-client"
+        call_command("register_native_client", client_id=client_id, verbosity=0)
+    elif state == "expired":
+        get_device_grant_model().objects.filter(pk=grant.pk).update(
+            expires=timezone.now() - timedelta(seconds=1)
+        )
+    else:
+        owner.is_active = False
+        owner.save()
+    result = c.post(
+        "/o/token/",
+        urlencode(
+            {
+                "client_id": client_id,
+                "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+                "device_code": code,
+            }
+        ),
+        content_type="application/x-www-form-urlencoded",
+    )
+    assert result.status_code == 400
+    assert "access_token" not in result.json()
+
+
+def test_retired_uuid_cannot_overwrite_immutable_storage(owner):
+    c = authenticated(owner)
+    id = uuid.uuid4()
+    assert write(c, id, text="original bytes").status_code == 200
+    File.objects.get(pk=id).delete()
+    assert write(c, id, text="replacement bytes").status_code == 422
+    assert get_store().get(revision_key(id, 1)) == b"original bytes"
+
+
+@pytest.mark.django_db(transaction=True)
+def test_sse_nudge_and_midstream_oauth_revocation(owner, monkeypatch):
+    import asyncio
+    from asgiref.sync import sync_to_async
+    from apps.files import syncapi
+
+    c = authenticated(owner)
+    editing.create_note(owner, "SSE.md", "change")
+    response = c.get("/api/sync/stream", headers={"Last-Event-ID": "0"})
+    assert response.status_code == 200 and response.is_async
+
+    async def no_wait(_):
+        pass
+
+    monkeypatch.setattr(syncapi.asyncio, "sleep", no_wait)
+
+    async def consume():
+        iterator = response.streaming_content
+        data = await anext(iterator)
+        assert b"event: change" in data
+        await sync_to_async(
+            lambda: get_access_token_model().objects.filter(user=owner).delete()
+        )()
+        with pytest.raises(StopAsyncIteration):
+            await anext(iterator)
+        await iterator.aclose()
+
+    asyncio.run(consume())

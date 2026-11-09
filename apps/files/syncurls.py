@@ -1,0 +1,13 @@
+from django.urls import path
+
+from . import syncapi
+
+urlpatterns = [
+    path("api/sync/changes", syncapi.changes),
+    path("api/sync/snapshot", syncapi.snapshot),
+    path("api/sync/stream", syncapi.stream),
+    path("api/files/<uuid:file_id>", syncapi.file),
+    path("api/files/<uuid:file_id>/revisions/<int:number>", syncapi.revision),
+    path("api/devices", syncapi.devices),
+    path("api/devices/<uuid:device_id>", syncapi.device),
+]
