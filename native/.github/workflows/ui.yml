@@ -1,0 +1,32 @@
+name: UI
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  ui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: ui
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - run: npm ci
+      - run: npm run format:check
+      - run: npm run check
+      - run: npm test
+      - run: npm run build
+      # The excluded native shell needs Rust >=1.90 and system WebKit/GTK.
+      # Keep its source parse/format checked without claiming a native build.
+      - uses: dtolnay/rust-toolchain@1.85.1
+        with:
+          components: rustfmt
+      - run: rustfmt --edition 2021 --check src-tauri/src/main.rs src-tauri/build.rs
+        working-directory: .

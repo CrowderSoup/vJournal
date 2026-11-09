@@ -1,0 +1,20 @@
+[package]
+name = "vj-desktop"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.90"
+publish = false
+
+# Deliberately separate: Phase 0/daemon continues to compile on Rust 1.85.
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "=2.7.4", features = [] }
+
+[dependencies]
+tauri = { version = "=2.12.5", features = [] }
+anyhow = "=1.0.95"
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.137"
+tokio = { version = "=1.43.0", features = ["sync"] }
+vj-ipc = { path = "../crates/vj-ipc" }
