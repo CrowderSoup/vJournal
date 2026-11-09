@@ -1,37 +1,59 @@
 <script lang="ts">
+  // The vault's folders and notes, in the web app's sidebar style. Folders
+  // start closed, except those holding the open note, or all while filtering.
+  import Icon from './Icon.svelte';
   import type { Tree } from './tree';
   import type { Entry } from './types';
   let {
     tree,
     selected,
+    expand = false,
     onopen,
-  }: { tree: Tree; selected: string; onopen: (entry: Entry) => void } =
-    $props();
+  }: {
+    tree: Tree;
+    selected: string;
+    expand?: boolean;
+    onopen: (entry: Entry) => void;
+  } = $props();
+  const name = (entry: Entry) =>
+    entry.title ||
+    entry.path
+      .split('/')
+      .at(-1)!
+      .replace(/\.(md|list)$/, '');
 </script>
 
 {#snippet branch(node: Tree)}
   {#each node.children as child (child.path)}
-    <details open>
-      <summary>{child.label}</summary>
+    <details open={expand || selected.startsWith(child.path + '/')}>
+      <summary class="nav-link"
+        ><Icon name="folder" size="sm" tone="copper" /><span class="name"
+          >{child.label}</span
+        ><span class="count">{child.files.length || ''}</span></summary
+      >
       <div class="children">{@render branch(child)}</div>
     </details>
   {/each}
   {#each node.files as entry (entry.id)}
     <button
-      class:active={selected === entry.path}
+      class="nav-link"
+      aria-current={selected === entry.path ? 'page' : undefined}
       onclick={() => onopen(entry)}
       title={entry.path}
       disabled={entry.kind === 'attachment'}
-      ><span class="icon"
-        >{entry.kind === 'list'
-          ? '☑'
+      ><Icon
+        name={entry.kind === 'list'
+          ? 'list'
           : entry.kind === 'attachment'
-            ? '↳'
-            : '◧'}</span
-      ><span class="label">{entry.title || entry.path.split('/').at(-1)}</span
-      >{#if !entry.local}<span class="cloud" title="Downloads on open">↓</span
-        >{/if}{#if entry.role === 'read'}<span class="cloud" title="Read-only"
-          >◌</span
+            ? 'share'
+            : 'note'}
+        size="sm"
+        tone={entry.kind === 'list' ? 'teal' : ''}
+      /><span class="name">{name(entry)}</span>{#if !entry.local}<span
+          class="count"
+          title="Downloads when opened"><Icon name="cloud" size="sm" /></span
+        >{/if}{#if entry.role === 'read'}<span class="count" title="Read-only"
+          ><Icon name="lock" size="sm" /></span
         >{/if}</button
     >
   {/each}
@@ -40,62 +62,26 @@
 
 <style>
   nav {
-    padding: 8px 10px 20px;
-  }
-  details {
-    margin: 4px 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
   }
   summary {
-    padding: 9px 10px;
+    list-style: none;
     cursor: pointer;
-    color: #a4b7a8;
-    font-size: 11px;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    overflow-wrap: anywhere;
+  }
+  summary::-webkit-details-marker {
+    display: none;
   }
   .children {
-    padding-left: 10px;
-  }
-  button {
-    width: 100%;
     display: flex;
-    align-items: center;
-    gap: 9px;
-    padding: 9px 10px;
-    border: 1px solid transparent;
-    background: none;
-    border-radius: 7px;
-    text-align: left;
-    color: #b9c5ba;
-    font-size: 12px;
-    font-family: inherit;
-    cursor: pointer;
-  }
-  button:hover {
-    background: #ffffff05;
-  }
-  button.active {
-    background: #c4d3a411;
-    color: #e3ebc7;
-    border-color: #c4d3a421;
-  }
-  .icon {
-    font-size: 14px;
-    opacity: 0.6;
-  }
-  .label {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .cloud {
-    margin-left: auto;
-    font-size: 11px;
-    color: #8d9f92;
+    flex-direction: column;
+    gap: 2px;
+    margin-left: 18px;
+    padding-left: 8px;
+    border-left: 1px solid var(--line);
   }
   button:disabled {
-    opacity: 0.45;
-    cursor: not-allowed;
+    opacity: 0.55;
   }
 </style>
