@@ -32,7 +32,7 @@ enum Command {
     Sync {
         #[arg(long)]
         daemon: bool,
-        #[arg(long,default_value_t=30,value_parser=clap::value_parser!(u64).range(1..))]
+        #[arg(long,default_value_t=30,value_parser=clap::value_parser!(u64).range(1..=3600))]
         interval: u64,
     },
     /// Show persisted queue state; --scan refreshes it (requires no other engine running).

@@ -164,3 +164,47 @@ mod tests {
         let parsed=List::parse(&raw).unwrap(); proptest::prop_assert_eq!(parsed.to_source(),raw.as_str());
     } }
 }
+
+#[cfg(test)]
+mod grammar_tests {
+    use super::*;
+    #[test]
+    fn malformed_lines_cannot_hide_in_valid_list() {
+        for bad in [
+            "prose",
+            "# heading",
+            "### nested",
+            "- item",
+            "- [X] Upper ^abc123",
+            "- [ ] Missing",
+            "- [ ] Wrong ^abc12",
+            "- [ ] Long ^abc1234",
+            "- [ ] Upper ^Abc123",
+            "- [ ] Punctuation ^ab-c12",
+            "- [ ]  ^abc123",
+        ] {
+            assert!(
+                List::parse(&format!("---\n---\n## Items\n{bad}\n")).is_err(),
+                "{bad}"
+            );
+        }
+    }
+    #[test]
+    fn duplicate_sections_rejected() {
+        assert!(List::parse("---\n---\n## A\n## A\n").is_err());
+    }
+    #[test]
+    fn edited_renderer_validates_injection() {
+        let items = [Item {
+            id: "abc123".into(),
+            text: "Milk\ninjected prose".into(),
+            checked: false,
+            section: "A".into(),
+            order: 0,
+        }];
+        assert!(render(&Frontmatter::new(), &["A".into()], &items).is_err());
+    }
+    proptest::proptest! {
+        #[test]fn arbitrary_input_never_panics(raw in ".{0,1500}") {let _=List::parse(&raw);let _=List::parse_with_missing_ids(&raw,true);}
+    }
+}

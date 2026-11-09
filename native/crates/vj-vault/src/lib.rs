@@ -9,6 +9,7 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
+use unicode_normalization::UnicodeNormalization;
 use vj_model::{hash, path};
 pub struct Vault {
     root: PathBuf,
@@ -47,14 +48,37 @@ impl Vault {
     }
     /// Reject symlinks at every existing component, including the final file.
     pub fn resolve(&self, relative: &str) -> Result<PathBuf> {
-        path::normalize(relative)?;
+        let normalized = path::normalize(relative)?;
         let mut p = self.root.clone();
-        for part in relative.split('/') {
-            p.push(part);
-            if let Ok(m) = p.symlink_metadata() {
-                if m.file_type().is_symlink() {
-                    bail!("symlink in vault path");
+        for part in normalized.split('/') {
+            let direct = p.join(part);
+            if direct.symlink_metadata().is_ok() {
+                p = direct;
+            } else {
+                // Linux can retain NFD names while the logical index is NFC. macOS usually
+                // resolves them directly. Never turn that normalization difference into deletion.
+                let mut equivalent = Vec::new();
+                if p.is_dir() {
+                    for entry in fs::read_dir(&p)? {
+                        let entry = entry?;
+                        if entry
+                            .file_name()
+                            .to_str()
+                            .is_some_and(|n| n.nfc().collect::<String>() == part)
+                        {
+                            equivalent.push(entry.path());
+                        }
+                    }
                 }
+                if equivalent.len() > 1 {
+                    bail!("ambiguous Unicode-normalized path");
+                }
+                p = equivalent.pop().unwrap_or(direct);
+            }
+            if p.symlink_metadata()
+                .is_ok_and(|m| m.file_type().is_symlink())
+            {
+                bail!("symlink in vault path");
             }
         }
         Ok(p)
@@ -95,7 +119,7 @@ impl Vault {
         tmp.persist(&p).map_err(|e| e.error)?;
         #[cfg(unix)]
         File::open(parent)?.sync_all()?;
-        self.echoes.insert(path.into(), hash(bytes));
+        self.echoes.insert(path::normalize(path)?, hash(bytes));
         Ok(())
     }
     pub fn remove(&mut self, path: &str) -> Result<()> {
@@ -253,7 +277,10 @@ impl Vault {
         Ok(())
     }
     pub fn is_echo(&self, path: &str, bytes: &[u8]) -> bool {
-        self.echoes.get(path).is_some_and(|h| *h == hash(bytes))
+        path::normalize(path)
+            .ok()
+            .and_then(|p| self.echoes.get(&p))
+            .is_some_and(|h| *h == hash(bytes))
     }
     pub fn scan(&self) -> Result<Vec<String>> {
         let mut paths = Vec::new();
@@ -275,8 +302,7 @@ impl Vault {
                     .to_str()
                     .context("non UTF-8 vault path")?
                     .replace(std::path::MAIN_SEPARATOR, "/");
-                path::normalize(&relative)?;
-                paths.push(relative);
+                paths.push(path::normalize(&relative)?);
             }
         }
         paths.sort();

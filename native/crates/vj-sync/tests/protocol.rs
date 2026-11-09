@@ -446,7 +446,11 @@ async fn decomposed_unicode_local_name_uploads_to_nfc_without_losing_bytes() {
     assert_eq!(docs[0].meta.path, "Café.md");
     assert_eq!(docs[0].content, b"unicode content");
     assert_eq!(e.vault.scan().unwrap().len(), 1);
-    e.sync_once().await.unwrap();
+    assert_eq!(
+        e.sync_once().await.unwrap().pushed,
+        0,
+        "NFC/NFD filesystem equivalence must not cause perpetual rename pushes"
+    );
 }
 #[tokio::test]
 async fn concurrent_if_match_writers_cannot_both_commit() {
@@ -490,4 +494,30 @@ async fn traversal_from_remote_never_escapes_vault() {
     assert!(e.sync_once().await.is_err());
     assert!(e.vault.scan().unwrap().is_empty());
     assert_eq!(e.index.cursor().unwrap(), 0);
+}
+
+#[tokio::test]
+async fn inconsistent_retention_floor_stops_instead_of_busy_looping() {
+    let h = Harness::new().await;
+    h.server.seed("N.md", Kind::Note, b"base");
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    e.sync_once().await.unwrap();
+    h.server.expire_before(100);
+    let result = tokio::time::timeout(std::time::Duration::from_secs(2), e.sync_once()).await;
+    assert!(result.unwrap().is_err());
+}
+
+#[tokio::test]
+async fn directory_case_only_remote_move_remains_stable_after_rescan() {
+    let h = Harness::new().await;
+    let doc = h.server.seed("Folder/N.md", Kind::Note, b"base");
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    e.sync_once().await.unwrap();
+    h.server.move_file(doc.meta.id, "folder/N.md");
+    e.sync_once().await.unwrap();
+    assert_eq!(e.index.all().unwrap()[0].meta.path, "folder/N.md");
+    assert_eq!(e.sync_once().await.unwrap().pushed, 0);
+    assert_eq!(h.server.document(doc.meta.id).meta.path, "folder/N.md");
 }

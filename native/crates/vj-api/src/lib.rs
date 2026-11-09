@@ -273,3 +273,62 @@ mod tests {
         assert!(Client::new("https://example.com?token=x", None).is_err());
     }
 }
+#[cfg(test)]
+mod response_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    async fn respond(raw: &'static str) -> (Client, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 4096];
+            let _ = socket.read(&mut request).await;
+            let _ = socket.write_all(raw.as_bytes()).await;
+        });
+        (Client::new(&url, None).unwrap(), task)
+    }
+    #[tokio::test]
+    async fn oversized_content_length_rejected_without_reading_body() {
+        let (c, t) =
+            respond("HTTP/1.1 200 OK\r\nContent-Length: 50000000\r\nConnection: close\r\n\r\n")
+                .await;
+        assert!(matches!(c.snapshot().await, Err(ApiError::Protocol(_))));
+        t.await.unwrap();
+    }
+    #[tokio::test]
+    async fn malformed_json_does_not_echo_response_body() {
+        let (c, t) = respond(
+            "HTTP/1.1 200 OK\r\nContent-Length: 15\r\nConnection: close\r\n\r\nprivate-fixture",
+        )
+        .await;
+        let error = c.snapshot().await.unwrap_err();
+        assert!(!error.to_string().contains("private-fixture"));
+        t.await.unwrap();
+    }
+    #[tokio::test]
+    async fn redirects_are_not_followed() {
+        let (c,t)=respond("HTTP/1.1 302 Found\r\nContent-Length: 0\r\nLocation: http://127.0.0.1:1/redirected\r\nConnection: close\r\n\r\n").await;
+        assert!(matches!(
+            c.snapshot().await,
+            Err(ApiError::Status(StatusCode::FOUND))
+        ));
+        t.await.unwrap();
+    }
+    #[tokio::test]
+    async fn oauth_pending_and_slow_down_are_typed() {
+        let pending="HTTP/1.1 400 Bad Request\r\nContent-Length: 33\r\nConnection: close\r\n\r\n{\"error\":\"authorization_pending\"}";
+        let (c, t) = respond(pending).await;
+        assert!(matches!(
+            c.poll_token("fixture").await,
+            Err(ApiError::AuthorizationPending)
+        ));
+        t.await.unwrap();
+        let (c,t)=respond("HTTP/1.1 400 Bad Request\r\nContent-Length: 21\r\nConnection: close\r\n\r\n{\"error\":\"slow_down\"}").await;
+        assert!(matches!(
+            c.poll_token("fixture").await,
+            Err(ApiError::SlowDown)
+        ));
+        t.await.unwrap();
+    }
+}

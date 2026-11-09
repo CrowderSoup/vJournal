@@ -112,7 +112,11 @@ impl Engine {
                 }
             };
             claimed.insert(state.meta.id);
-            state.meta.path = p.clone();
+            // A case-insensitive FS may retain the old directory-entry spelling after
+            // replacement. Keep the server's logical path instead of pushing a rename back.
+            if state.meta.path == *p || !self.vault.same_file(&state.meta.path, p)? {
+                state.meta.path = p.clone();
+            }
             state.local_hash = h;
             state.state = if state.local_hash != state.meta.content_hash
                 || state.meta.revision == 0
@@ -148,8 +152,12 @@ impl Engine {
             let batch = match self.api.changes(cursor, 100).await {
                 Ok(b) => b,
                 Err(ApiError::Gone) => {
+                    let expired = cursor;
                     self.resnapshot(&mut report).await?;
                     cursor = self.index.cursor()?;
+                    if cursor <= expired {
+                        bail!("snapshot did not advance beyond expired cursor; server retention/watermark inconsistent");
+                    }
                     continue;
                 }
                 Err(e) => return Err(e.into()),
@@ -193,6 +201,12 @@ impl Engine {
     async fn resnapshot(&mut self, report: &mut SyncReport) -> Result<()> {
         let snapshot = self.api.snapshot().await?;
         let ids: BTreeSet<_> = snapshot.files.iter().map(|f| f.id).collect();
+        if ids.len() != snapshot.files.len() {
+            bail!("snapshot contains duplicate IDs");
+        }
+        if snapshot.cursor < self.index.cursor()? {
+            bail!("snapshot watermark regressed");
+        }
         // Contract requires explicit tombstones/revocations for every previously visible ID.
         // An unexplained missing ID must not become an accidental upload or deletion.
         for f in self.index.all()? {
@@ -486,6 +500,14 @@ impl Engine {
         } else {
             bytes.to_vec()
         };
+        if kind == Kind::List
+            && std::str::from_utf8(&content)
+                .ok()
+                .and_then(|s| List::parse(s).ok())
+                .is_none()
+        {
+            kind = Kind::Note;
+        }
         let stem = Path::new(&original.path)
             .file_stem()
             .and_then(|s| s.to_str())

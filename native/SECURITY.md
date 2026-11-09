@@ -1,0 +1,27 @@
+# Security / pilot boundaries
+
+This is a private development preview; no license or public package release has been chosen.
+All crates set `publish = false`. Test only against the included loopback mock or a disposable
+Django test vault after verifying the proposed contract. Do not retire existing backups yet.
+
+- No credentials in source, logs or test fixtures. OAuth access/refresh values are stored in
+  a native credential store, or an explicitly permitted private file. Production refresh,
+  PKCE and device-bound token enforcement still require server work.
+- HTTPS for non-loopback servers, no URL credentials, no redirects, rustls only. JSON response
+  and file read sizes are bounded. SQLite is bundled, not a network service.
+- Incoming paths must be relative/portable; traversal and symlinks are rejected. Every existing
+  path component is checked, but arbitrary hostile processes running as the same OS user can
+  race filesystem checks. This is not an adversarial multi-user filesystem sandbox.
+- `.vj` must not be synced/shared. It contains plaintext agreed bases, staged revisions, conflict
+  records and possibly fallback credentials. Unix `.vj` is mode 0700; credential files 0600.
+  Windows relies on the user's vault/profile ACL, which needs review before production use.
+- Revoking a share/device is not remote erasure. Already downloaded content can remain in
+  local preimages/backups. Retention/GC and explicit local erasure UX are not implemented.
+- Server authorization is mandatory for every file/revision/share operation. Local read-only
+  permissions are advisory; the client also preserves/reverts edits, but cannot replace ACLs.
+- The mock has intentionally fake/instant OAuth and in-memory state. It only binds loopback;
+  do not expose it through a reverse proxy or tunnel as an authenticated service.
+
+For a suspected data-loss bug: stop the daemon, privately back up the entire vault including
+`.vj`, and follow docs/RECOVERY.md. Do not paste note bodies, credentials or `.vj` archives
+into public issues. No automated external telemetry or crash upload is included.

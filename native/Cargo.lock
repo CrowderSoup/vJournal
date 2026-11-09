@@ -1976,6 +1976,7 @@ dependencies = [
  "same-file",
  "tempfile",
  "tokio",
+ "unicode-normalization",
  "vj-model",
  "walkdir",
 ]
