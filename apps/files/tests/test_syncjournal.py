@@ -174,3 +174,122 @@ def test_postgres_watermark_never_passes_an_uncommitted_lower_sequence(settings)
         2,
     ]
     assert SyncClock.objects.get(pk=1).watermark == 2
+
+
+@pytest.fixture
+def store_reads(monkeypatch):
+    from apps.files.storage import get_store
+
+    keys = []
+    cls = type(get_store())
+    original = cls.get
+
+    def counting(self, key):
+        keys.append(key)
+        return original(self, key)
+
+    monkeypatch.setattr(cls, "get", counting)
+    return keys
+
+
+def seed_vault(owner, recipient, settings, notes=150, lists=30):
+    """A vault built while native sync was off, as production's was."""
+    settings.NATIVE_SYNC_ENABLED = False
+    for i in range(notes):
+        editing.create_note(owner, f"Team/N{i}.md", f"note {i}\n")
+    for i in range(lists):
+        lst = services.create_list(owner, f"List {i}")
+        services.edit_list(owner, lst.file.id, [{"op": "add", "text": "Milk"}])
+    Share.objects.create(
+        folder=Folder.objects.get(owner=owner, name="Team"), user=recipient, role="read"
+    )
+    settings.NATIVE_SYNC_ENABLED = True
+
+
+def test_a_write_reconciles_only_what_it_touched(
+    users, settings, django_assert_max_num_queries, store_reads
+):
+    from django.core.management import call_command
+
+    a, b = users
+    seed_vault(a, b, settings)
+    call_command("reconcile_native_sync", verbosity=0)
+    assert SyncFileState.objects.filter(user=a).count() == 180
+    assert SyncFileState.objects.filter(user=b).count() == 150
+    note = File.objects.get(owner=a, name="N7.md")
+    store_reads.clear()
+    with django_assert_max_num_queries(60):
+        editing.update_note(a, note.id, "edited\n", base_revision=1)
+    # Only the edited note's own bytes, never every list's for its title.
+    assert all(str(note.id) in key for key in store_reads)
+    assert [c.file_id for c in ChangeLog.objects.order_by("-seq")[:2]] == [note.id] * 2
+
+
+def test_full_reconcile_bootstraps_once_then_records_nothing(users, settings):
+    from django.core.management import call_command
+
+    a, b = users
+    seed_vault(a, b, settings, notes=5, lists=2)
+    call_command("reconcile_native_sync", verbosity=0)
+    first = SyncClock.objects.get(pk=1).watermark
+    assert first == 7 + 5  # a sees 7 files, b the 5 shared notes
+    call_command("reconcile_native_sync", verbosity=0)
+    assert SyncClock.objects.get(pk=1).watermark == first
+
+
+def test_deleting_a_folder_revokes_its_files_for_recipients(users):
+    a, b = users
+    note = editing.create_note(a, "Box/Inner/Note.md", "x")
+    box = Folder.objects.get(owner=a, name="Box")
+    Share.objects.create(folder=box, user=b, role="read")
+    assert SyncFileState.objects.get(user=b, file_id=note.file.id).metadata["role"] == "read"
+    box.delete()
+    assert SyncFileState.objects.get(user=b, file_id=note.file.id).metadata["role"] == "revoked"
+    assert SyncFileState.objects.get(user=a, file_id=note.file.id).metadata["role"] == "revoked"
+
+
+def test_queryset_update_that_changes_its_own_filter_still_reconciles(users):
+    a, b = users
+    note = editing.create_note(a, "Here/Note.md", "x")
+    there = Folder.objects.create(owner=a, name="There")
+    Share.objects.create(folder=there, user=b, role="read")
+    File.objects.filter(folder__name="Here").update(folder=there)
+    assert SyncFileState.objects.get(user=b, file_id=note.file.id).metadata["path"] == (
+        "Shared/aaron-test/There/Note.md"
+    )
+
+
+def test_reconciled_images_match_the_slow_path(users):
+    """The batched roles and paths agree with permissions.grant_role and
+    paths.display_path for every image, across owners, folder shares,
+    direct shares, nested folders and list item notes."""
+    from apps.files import permissions
+    from apps.files.syncjournal import metadata
+
+    a, b = users
+    c = User.objects.create_user("third-test")
+    editing.create_note(a, "Top/Mid/Deep/Note.md", "x")
+    editing.create_note(a, "Top/Other.md", "y")
+    loose = editing.create_note(a, "Loose.md", "z")
+    Share.objects.create(folder=Folder.objects.get(owner=a, name="Mid"), user=b, role="read")
+    Share.objects.create(folder=Folder.objects.get(owner=a, name="Top"), user=b, role="edit")
+    Share.objects.create(file=loose.file, user=c, role="read")
+    lst = services.create_list(a, "Camp")
+    lst = services.edit_list(a, lst.file.id, [{"op": "add", "text": "Tent"}])
+    Share.objects.create(file=lst.file, user=c, role="edit")
+    item_notes.note_for_item(a, lst.file.id, lst.doc.items[0].id)
+    states = list(SyncFileState.objects.all())
+    assert len(states) > 8
+    for state in states:
+        file = File.objects.get(pk=state.file_id)
+        role = permissions.grant_role(state.user, file)
+        expected = metadata(state.user, file, role=role, version=state.metadata["version"])
+        assert state.metadata == expected, (state.user.username, file.path)
+    # And nobody who can see a file is missing its image.
+    for user in (a, b, c):
+        for file in File.objects.all():
+            if permissions.grant_role(user, file) is not None:
+                assert SyncFileState.objects.filter(user=user, file_id=file.id).exists(), (
+                    user.username,
+                    file.path,
+                )

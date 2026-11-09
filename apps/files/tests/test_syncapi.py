@@ -161,6 +161,9 @@ def test_changes_pagination_invisible_gaps_and_bootstrap(owner, reader, settings
     editing.create_note(owner, "Before.md", "before enable")
     editing.create_note(reader, "Invisible.md", "not shared")
     settings.NATIVE_SYNC_ENABLED = True
+    # Files written while sync was off are caught up by the deploy-time command,
+    # not by every API request.
+    call_command("reconcile_native_sync", verbosity=0)
     c = authenticated(owner)
     first = c.get("/api/sync/changes?cursor=0&limit=1").json()
     assert (

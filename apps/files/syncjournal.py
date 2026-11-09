@@ -4,9 +4,14 @@ Every tracked ORM mutation acquires the singleton clock *before* file locks. Ser
 entry points enclose multi-row operations in the same context. Clock + file changes +
 recipient images commit together: a visible watermark has no uncommitted lower seq.
 
-The initial implementation deliberately recomputes visibility for all active users.
-It handles inherited/list-note ACL changes correctly; optimize affected-principal
-fanout before large installations. Do not replace the clock with a DB sequence.
+Reconciliation is incremental. Tracked writes (File, Folder, Share, Revision) mark
+what they touched; at the end of the outermost sync_atomic block only those files are
+reconciled, for the people who held them or might hold them now. A folder stands for
+every file under it, and a list for everything under its item-notes folders, since
+both decide paths and inherited roles. Changes that bypass the tracked models (a
+username change, raw SQL, writes made while native sync was off) are caught up by
+`manage.py reconcile_native_sync`, which deploys run. Do not replace the clock with
+a DB sequence.
 """
 
 from __future__ import annotations
@@ -20,6 +25,64 @@ from django.db import models, transaction
 from django.db.models import F
 
 _depth = ContextVar("native_sync_depth", default=0)
+# What the current outermost sync_atomic block has touched: file and folder ids.
+_dirty: ContextVar[tuple[set, set] | None] = ContextVar("native_sync_dirty", default=None)
+
+
+def _mark(files=(), folders=(), *, now=False):
+    """Record touched rows. `now` expands folders immediately, before a delete
+    removes the rows that say which files were under them."""
+    dirty = _dirty.get()
+    if dirty is None:
+        return
+    files, folders = set(files), set(folders)
+    if now:
+        files |= _expand(files, folders)
+        folders = set()
+    dirty[0].update(files)
+    dirty[1].update(folders)
+
+
+def _mark_rows(model, rows, *, now=False):
+    from .models import File, Folder, Revision, Share
+
+    rows = list(rows)
+    if model is File:
+        _mark(files=[r.pk for r in rows], now=now)
+    elif model is Folder:
+        _mark(folders=[r.pk for r in rows], now=now)
+    elif model is Revision:
+        _mark(files=[r.file_id for r in rows], now=now)
+    elif model is Share:
+        _mark(
+            files=[r.file_id for r in rows if r.file_id],
+            folders=[r.folder_id for r in rows if r.folder_id],
+            now=now,
+        )
+
+
+def _expand(file_ids, folder_ids) -> set:
+    """Every file whose path or inherited roles can depend on these rows."""
+    from .models import File, Folder
+
+    files, folders, seen_lists = set(file_ids), set(), set()
+    frontier = set(folder_ids)
+    while True:
+        # A list's item-notes folders inherit the list's shares and deletion.
+        lists = files - seen_lists
+        seen_lists |= lists
+        if lists:
+            frontier |= set(
+                Folder.objects.filter(notes_for__in=lists).values_list("pk", flat=True)
+            ) - folders
+        if not frontier:
+            return files
+        folders |= frontier
+        children = set(
+            Folder.objects.filter(parent__in=frontier).values_list("pk", flat=True)
+        )
+        files |= set(File.objects.filter(folder__in=frontier).values_list("pk", flat=True))
+        frontier = children - folders
 
 
 @contextmanager
@@ -35,10 +98,12 @@ def sync_atomic():
         SyncClock.objects.filter(pk=1).update(watermark=F("watermark"))
         clock = SyncClock.objects.select_for_update().get(pk=1)
         token = _depth.set(1)
+        dirty = _dirty.set((set(), set()))
         try:
             yield clock
             reconcile(clock)
         finally:
+            _dirty.reset(dirty)
             _depth.reset(token)
 
 
@@ -53,19 +118,32 @@ class SyncQuerySet(models.QuerySet):
 
     def update(self, **kwargs):
         with sync_atomic():
-            return super().update(**kwargs)
+            # Pin the rows first: the update may change what the filter matches.
+            rows = self.model._base_manager.filter(pk__in=list(self.values_list("pk", flat=True)))
+            _mark_rows(self.model, rows)
+            count = super().update(**kwargs)
+            # Moving rows changes the folders they sit under.
+            _mark_rows(self.model, rows.all())
+            return count
 
     def delete(self):
         with sync_atomic():
+            _mark_rows(self.model, self.all(), now=True)
             return super().delete()
 
-    def bulk_create(self, *args, **kwargs):
+    def bulk_create(self, objs, *args, **kwargs):
         with sync_atomic():
-            return super().bulk_create(*args, **kwargs)
+            created = super().bulk_create(objs, *args, **kwargs)
+            _mark_rows(self.model, created)
+            return created
 
-    def bulk_update(self, *args, **kwargs):
+    def bulk_update(self, objs, *args, **kwargs):
         with sync_atomic():
-            return super().bulk_update(*args, **kwargs)
+            objs = list(objs)
+            _mark_rows(self.model, self.filter(pk__in=[o.pk for o in objs]))
+            count = super().bulk_update(objs, *args, **kwargs)
+            _mark_rows(self.model, objs)
+            return count
 
 
 class SyncTrackedModel(models.Model):
@@ -78,15 +156,43 @@ class SyncTrackedModel(models.Model):
 
     def save(self, *args, **kwargs):
         with sync_atomic():
-            return super().save(*args, **kwargs)
+            if self.pk is not None and not self._state.adding:
+                # A move or reshare also affects where the row used to be.
+                _mark_rows(type(self), type(self).objects.filter(pk=self.pk))
+            result = super().save(*args, **kwargs)
+            _mark_rows(type(self), [self])
+            return result
 
     def delete(self, *args, **kwargs):
         with sync_atomic():
+            _mark_rows(type(self), [self], now=True)
             return super().delete(*args, **kwargs)
 
 
-def _display_title(file, number):
-    """Display-only metadata for selective sync; source bytes remain authoritative."""
+# A revision's bytes never change, so a list's title per revision is cached
+# rather than read back from storage for every person it's reconciled for.
+_LIST_TITLES: dict[tuple, str] = {}
+
+
+def _list_title(file, number):
+    from . import listfmt
+    from .storage import get_store, revision_key
+
+    key = (file.id, number)
+    if key not in _LIST_TITLES:
+        if len(_LIST_TITLES) >= 4096:
+            _LIST_TITLES.clear()
+        raw = get_store().get(revision_key(file.id, number)).decode("utf-8")
+        _LIST_TITLES[key] = listfmt.parse(raw).title
+    return _LIST_TITLES[key]
+
+
+_UNKNOWN = object()
+
+
+def _display_title(file, number, frontmatter=_UNKNOWN):
+    """Display-only metadata for selective sync; source bytes remain authoritative.
+    A batch passes the note's indexed frontmatter (or None) to skip the lookup."""
     from . import listfmt, notefmt, notes
     from .models import File, NoteMeta
     from .storage import get_store, revision_key
@@ -94,81 +200,226 @@ def _display_title(file, number):
     title = file.name
     try:
         if file.kind == File.Kind.NOTE:
-            fm = (
-                NoteMeta.objects.filter(file=file, revision=number)
-                .values_list("frontmatter", flat=True)
-                .first()
-            )
+            fm = frontmatter
+            if fm is _UNKNOWN:
+                fm = (
+                    NoteMeta.objects.filter(file=file, revision=number)
+                    .values_list("frontmatter", flat=True)
+                    .first()
+                )
             if fm is None:
                 raw = get_store().get(revision_key(file.id, number)).decode("utf-8")
                 fm = notefmt.parse(raw).frontmatter
             title = notes.note_title(file, fm if isinstance(fm, dict) else {})
         elif file.kind == File.Kind.LIST:
-            raw = get_store().get(revision_key(file.id, number)).decode("utf-8")
-            title = listfmt.parse(raw).title
+            title = _list_title(file, number)
     except (UnicodeError, listfmt.ListFormatError):
         pass  # Legacy invalid text remains byte-readable, with a filename hint.
     return title[:200]
 
 
-def metadata(user, file, revision=None, role=None, version=None):
-    from . import permissions
+def _file_image(file, number, rev=_UNKNOWN, frontmatter=_UNKNOWN):
+    """The parts of an image that are the same for everyone who sees the file."""
     from .models import Revision
-    from .paths import display_path
     from .services import sha256
     from .storage import get_store, revision_key
 
-    number = file.revision if revision is None else revision
-    rev = Revision.objects.filter(file=file, number=number).first()
+    if rev is _UNKNOWN:
+        rev = Revision.objects.filter(file=file, number=number).first()
     if rev is None:
         return None  # a newly-created row whose content is not stored yet
     digest = rev.sha256 or sha256(get_store().get(revision_key(file.id, number)))
+    return {
+        "id": str(file.id),
+        "kind": file.kind,
+        "title": _display_title(file, number, frontmatter),
+        "revision": number,
+        "content_hash": digest,
+        "modified_at": int(file.updated_at.timestamp() * 1000),
+        "deleted": file.deleted_at is not None,
+    }
+
+
+def _image(base, path, role, version):
+    return {
+        "version": version,
+        **{k: base[k] for k in ("id",)},
+        "path": unicodedata.normalize("NFC", path),
+        **{k: base[k] for k in ("kind", "title", "revision", "content_hash", "modified_at")},
+        "role": role,
+        "deleted": base["deleted"],
+    }
+
+
+def metadata(user, file, revision=None, role=None, version=None):
+    from . import permissions
+    from .paths import display_path
+
+    number = file.revision if revision is None else revision
+    base = _file_image(file, number)
+    if base is None:
+        return None
     if version is None:
         from .models import SyncFileState
 
         state = SyncFileState.objects.filter(user=user, file_id=file.id).first()
         version = state.metadata.get("version", 0) if state else 0
-    return {
-        "version": version,
-        "id": str(file.id),
-        "path": unicodedata.normalize("NFC", display_path(user, file)),
-        "kind": file.kind,
-        "title": _display_title(file, number),
-        "revision": number,
-        "content_hash": digest,
-        "modified_at": int(file.updated_at.timestamp() * 1000),
-        "role": role or permissions.grant_role(user, file),
-        "deleted": file.deleted_at is not None,
-    }
+    return _image(
+        base, display_path(user, file), role or permissions.grant_role(user, file), version
+    )
 
 
-def reconcile(clock):
-    from apps.users.models import User
+def reconcile(clock, *, file_ids=None):
+    """Publish images for what this block touched, or for `file_ids` if given."""
+    if file_ids is None:
+        dirty = _dirty.get()
+        if dirty is None or not (dirty[0] or dirty[1]):
+            return
+        files, folders = set(dirty[0]), set(dirty[1])
+        dirty[0].clear()
+        dirty[1].clear()
+        file_ids = _expand(files, folders)
+    if file_ids:
+        _reconcile_files(clock, set(file_ids))
+        clock.save(update_fields=["watermark"])
+
+
+def reconcile_all(chunk=200, progress=None):
+    """Catch every file up, in short clock-holding chunks so writes keep flowing."""
+    from .models import File, SyncFileState
+
+    live = list(File.objects.order_by("created_at", "pk").values_list("pk", flat=True))
+    gone = set(SyncFileState.objects.values_list("file_id", flat=True).distinct())
+    ids = live + sorted(gone - set(live), key=str)
+    for start in range(0, len(ids), chunk):
+        with sync_atomic() as clock:
+            if clock is None:
+                return
+            reconcile(clock, file_ids=ids[start : start + chunk])
+        if progress:
+            progress(min(start + chunk, len(ids)), len(ids))
+
+
+class _Folders:
+    """Folder chains for a batch of files, loaded a level at a time, not per person."""
+
+    def __init__(self, files):
+        from .models import Folder
+
+        self.rows = {}
+        wanted = {f.folder_id for f in files if f.folder_id}
+        while wanted:
+            found = Folder.objects.filter(pk__in=wanted).only("id", "name", "parent_id", "owner_id")
+            for folder in found:
+                self.rows[folder.pk] = folder
+            wanted = {f.parent_id for f in found if f.parent_id} - self.rows.keys()
+
+    def chain(self, folder_id):
+        chain = []
+        while folder_id is not None:
+            folder = self.rows[folder_id]
+            chain.append(folder)
+            folder_id = folder.parent_id
+        return chain
+
+
+def _roles(file, chain):
+    """Everyone's role on this file in one query; the same rules as
+    permissions.grant_role, which test_reconciled_images_match_the_slow_path checks."""
+    from django.db.models import Q
 
     from . import permissions
-    from .models import File, SyncFileIdentity, SyncFileState
+    from .models import Share
 
-    files = list(File.objects.select_related("owner", "folder").all())
-    for file in files:
-        SyncFileIdentity.objects.get_or_create(id=file.id)
-    for user in User.objects.filter(is_active=True):
-        previous = {str(s.file_id): s for s in SyncFileState.objects.filter(user=user)}
-        seen = set()
-        for file in files:
-            key = str(file.id)
-            role = permissions.grant_role(user, file)
-            old = previous.get(key)
-            if role is None:
-                continue
-            image = metadata(
-                user,
-                file,
-                role=role,
-                version=old.metadata.get("version", 0) if old else 0,
-            )
+    roles = {file.owner_id: permissions.OWNER}
+    if chain:
+        roles[chain[0].owner_id] = permissions.OWNER  # folder_role's owner check
+    found = Q(file=file)
+    if chain:
+        found |= Q(folder__in=chain) | Q(
+            file__notes_folders__in=chain, file__deleted_at__isnull=True
+        )
+    for user_id, role in Share.objects.filter(found).values_list("user_id", "role"):
+        roles[user_id] = permissions.strongest(roles.get(user_id), role)
+    return roles
+
+
+def _reconcile_files(clock, file_ids):
+    from apps.users.models import User
+
+    from .models import File, SyncFileIdentity, SyncFileState
+    from .sharing import SHARED_ROOT
+
+    files = {
+        f.id: f
+        for f in File.objects.select_related("owner", "folder").filter(pk__in=file_ids)
+    }
+    known = set(
+        SyncFileIdentity.objects.filter(pk__in=files).values_list("pk", flat=True)
+    )
+    SyncFileIdentity.objects.bulk_create(
+        [SyncFileIdentity(id=pk) for pk in files.keys() - known], ignore_conflicts=True
+    )
+    states: dict = {}
+    for state in SyncFileState.objects.filter(file_id__in=file_ids):
+        states.setdefault(state.file_id, {})[state.user_id] = state
+    from functools import reduce
+    from operator import or_
+
+    from django.db.models import Q
+
+    from .models import NoteMeta, Revision
+
+    revs = {}
+    if files:
+        current = reduce(or_, (Q(file_id=f.id, number=f.revision) for f in files.values()))
+        revs = {(r.file_id, r.number): r for r in Revision.objects.filter(current)}
+    fms = {
+        (file_id, number): fm
+        for file_id, number, fm in NoteMeta.objects.filter(file_id__in=files).values_list(
+            "file_id", "revision", "frontmatter"
+        )
+    }
+    folders = _Folders(files.values())
+    chains = {pk: folders.chain(f.folder_id) for pk, f in files.items()}
+    roles = {pk: _roles(f, chains[pk]) for pk, f in files.items()}
+    wanted = {pk: set(states.get(pk, {})) | set(roles.get(pk, {})) for pk in file_ids}
+    people = {
+        u.pk: u
+        for u in User.objects.filter(
+            pk__in=set().union(*wanted.values()), is_active=True
+        )
+    }
+    # Oldest first, so a catch-up hands out sequence numbers in creation order;
+    # rows already gone (hard deletes) last.
+    order = sorted(files.values(), key=lambda f: (f.created_at, str(f.id)))
+    gone = sorted(file_ids - files.keys(), key=str)
+    writes = _Writes()
+    for pk in [f.id for f in order] + gone:
+        file = files.get(pk)
+        base = path = None
+        if file is not None:
+            key = (pk, file.revision)
+            base = _file_image(file, file.revision, revs.get(key), fms.get(key))
+            path = "/".join([f.name for f in reversed(chains[pk])] + [file.name])
+        for user_id in sorted(wanted[pk]):
+            user = people.get(user_id)
+            if user is None:
+                continue  # inactive people keep their last image, as before
+            old = states.get(pk, {}).get(user_id)
+            role = roles[pk].get(user_id) if file is not None else None
+            image = None
+            if role is not None and base is not None:
+                seen_as = path if user_id == file.owner_id else (
+                    f"{SHARED_ROOT}/{file.owner.username}/{path}"
+                )
+                version = old.metadata.get("version", 0) if old else 0
+                image = _image(base, seen_as, role, version)
             if image is None:
+                if old is not None and old.metadata["role"] != "revoked":
+                    image = {**old.metadata, "role": "revoked"}
+                    writes.record(clock, user, pk, image, "share_change", old)
                 continue
-            seen.add(key)
             if old is not None and old.metadata == image:
                 continue
             if old is None:
@@ -181,24 +432,34 @@ def reconcile(clock):
                 op = "move"
             else:
                 op = "update"
-            _record(clock, user, file.id, image, op, old)
-        for key, old in previous.items():
-            if key not in seen and old.metadata["role"] != "revoked":
-                image = {**old.metadata, "role": "revoked"}
-                _record(clock, user, old.file_id, image, "share_change", old)
-    clock.save(update_fields=["watermark"])
+            writes.record(clock, user, pk, image, op, old)
+    writes.flush()
 
 
-def _record(clock, user, file_id, image, op, old):
-    from .models import ChangeLog, SyncFileState
+class _Writes:
+    """Journal rows for one reconcile, written in bulk. Sequence numbers are still
+    handed out one by one under the clock, in the order changes are found."""
 
-    clock.watermark += 1
-    image = {**image, "version": clock.watermark}
-    ChangeLog.objects.create(
-        seq=clock.watermark, user=user, file_id=file_id, op=op, metadata=image
-    )
-    if old is None:
-        SyncFileState.objects.create(user=user, file_id=file_id, metadata=image)
-    else:
-        old.metadata = image
-        old.save(update_fields=["metadata"])
+    def __init__(self):
+        self.logs, self.new, self.changed = [], [], []
+
+    def record(self, clock, user, file_id, image, op, old):
+        from .models import ChangeLog, SyncFileState
+
+        clock.watermark += 1
+        image = {**image, "version": clock.watermark}
+        self.logs.append(
+            ChangeLog(seq=clock.watermark, user=user, file_id=file_id, op=op, metadata=image)
+        )
+        if old is None:
+            self.new.append(SyncFileState(user=user, file_id=file_id, metadata=image))
+        else:
+            old.metadata = image
+            self.changed.append(old)
+
+    def flush(self):
+        from .models import ChangeLog, SyncFileState
+
+        ChangeLog.objects.bulk_create(self.logs, batch_size=500)
+        SyncFileState.objects.bulk_create(self.new, batch_size=500)
+        SyncFileState.objects.bulk_update(self.changed, ["metadata"], batch_size=500)

@@ -121,3 +121,9 @@ jobs:
       # to change an existing client of a different type rather than mutate it.
       - name: Register the native sync client
         run: kamal app exec --reuse "python manage.py register_native_client"
+      # Catch native sync up with anything writes didn't reconcile themselves:
+      # files written while it was off, titles the re-index above changed, a
+      # renamed user. Chunked, so the site keeps taking writes; a no-op while
+      # native sync is off.
+      - name: Reconcile native sync
+        run: kamal app exec --reuse "python manage.py reconcile_native_sync"
