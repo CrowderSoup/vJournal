@@ -1,0 +1,46 @@
+From a53e8203138c8cda5ab56e2705b7dd54a8850996 Mon Sep 17 00:00:00 2001
+From: CrowderSoupBot <CrowderSoupBot@users.noreply.github.com>
+Date: Sun, 8 Nov 2026 22:00:04 -0700
+Subject: [PATCH 6/6] fix(sync): reject uninitialized legacy files without a
+ CAS image
+
+---
+ apps/files/syncapi.py            |  3 +++
+ apps/files/tests/test_syncapi.py | 13 +++++++++++++
+ 2 files changed, 16 insertions(+)
+
+diff --git a/apps/files/syncapi.py b/apps/files/syncapi.py
+index 9c556b1..e4278d6 100644
+--- a/apps/files/syncapi.py
++++ b/apps/files/syncapi.py
+@@ -328,6 +328,9 @@ def file(request, user, file_id):
+             if current.deleted_at is not None and role != permissions.OWNER:
+                 raise PermissionDenied
+             image = metadata(user, current)
++            if image is None:
++                # Uninitialized legacy rows have no immutable revision/CAS image.
++                raise File.DoesNotExist
+             if current.revision != base or image["version"] != version:
+                 return JsonResponse(_document(user, current), status=409)
+         if request.method == "DELETE":
+diff --git a/apps/files/tests/test_syncapi.py b/apps/files/tests/test_syncapi.py
+index 159e549..b21e387 100644
+--- a/apps/files/tests/test_syncapi.py
++++ b/apps/files/tests/test_syncapi.py
+@@ -438,3 +438,16 @@ def test_sse_nudge_and_midstream_oauth_revocation(owner, monkeypatch):
+         await iterator.aclose()
+ 
+     asyncio.run(consume())
++
++
++def test_uninitialized_legacy_row_is_not_a_native_document(owner):
++    c = authenticated(owner)
++    file = File.objects.create(owner=owner, name="Pending.md", kind=File.Kind.NOTE)
++    assert c.get(f"/api/files/{file.id}").status_code == 404
++    assert write(c, file.id, path="Pending.md").status_code == 404
++    assert (
++        c.delete(
++            f"/api/files/{file.id}", headers={"If-Match": '"0"', "X-VJ-Version": "0"}
++        ).status_code
++        == 404
++    )

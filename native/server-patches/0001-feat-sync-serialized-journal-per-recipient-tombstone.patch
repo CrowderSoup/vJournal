@@ -1,0 +1,825 @@
+From 2566c6124635fb91009abb8985f5bc4900576eed Mon Sep 17 00:00:00 2001
+From: CrowderSoupBot <CrowderSoupBot@users.noreply.github.com>
+Date: Sun, 8 Nov 2026 21:40:40 -0700
+Subject: [PATCH 1/6] feat(sync): serialized journal, per-recipient tombstones
+ and complete ORM write hooks
+
+---
+ apps/files/daily.py                           |   2 +
+ apps/files/editing.py                         |  22 +--
+ apps/files/item_notes.py                      |   8 +-
+ .../migrations/0009_native_sync_journal.py    |  71 ++++++++
+ apps/files/models.py                          |  52 +++++-
+ apps/files/notes.py                           |   8 +-
+ apps/files/services.py                        |  12 +-
+ apps/files/sharing.py                         |   6 +-
+ apps/files/syncjournal.py                     | 159 ++++++++++++++++++
+ apps/files/tests/test_syncjournal.py          |  94 +++++++++++
+ apps/files/vault.py                           |   5 +
+ apps/web/api.py                               |   5 +-
+ config/settings.py                            |   3 +
+ 13 files changed, 418 insertions(+), 29 deletions(-)
+ create mode 100644 apps/files/migrations/0009_native_sync_journal.py
+ create mode 100644 apps/files/syncjournal.py
+ create mode 100644 apps/files/tests/test_syncjournal.py
+
+diff --git a/apps/files/daily.py b/apps/files/daily.py
+index c6efc15..dafe568 100644
+--- a/apps/files/daily.py
++++ b/apps/files/daily.py
+@@ -16,6 +16,8 @@ written. Dates are in TIME_ZONE.
+ 
+ from __future__ import annotations
+ 
++from .syncjournal import sync_atomic
++
+ import posixpath
+ import re
+ from datetime import date, datetime, time
+diff --git a/apps/files/editing.py b/apps/files/editing.py
+index 1c9bee7..3223baf 100644
+--- a/apps/files/editing.py
++++ b/apps/files/editing.py
+@@ -21,6 +21,8 @@ that spelled out the old folder stops resolving.
+ 
+ from __future__ import annotations
+ 
++from .syncjournal import sync_atomic
++
+ import re
+ from dataclasses import dataclass
+ 
+@@ -63,7 +65,7 @@ def create_note(user, path: str, text: str = "") -> NoteState:
+     .md is added if it's missing."""
+     data = _encode(text)
+     owner, folder_names, name = _split(user, path)
+-    with transaction.atomic():
++    with sync_atomic():
+         folder = _make_folders(user, owner, folder_names)
+         if owner.pk != user.pk:
+             role = permissions.folder_role(user, folder)
+@@ -73,7 +75,7 @@ def create_note(user, path: str, text: str = "") -> NoteState:
+                 raise PermissionDenied("you can't add notes there")
+         _require_free(owner, folder, name)
+         try:
+-            with transaction.atomic():
++            with sync_atomic():
+                 file = notes.create_file(owner, folder, name, data, author=user, ops=[CREATE_OP])
+         except IntegrityError:
+             raise ValidationError("There's already a file with that name there.") from None
+@@ -85,7 +87,7 @@ def create_note(user, path: str, text: str = "") -> NoteState:
+ def update_note(user, file_id, text: str, *, base_revision: int) -> NoteState:
+     """Replace the note's text. Raises Conflict if it moved past base_revision."""
+     data = _encode(text)
+-    with transaction.atomic():
++    with sync_atomic():
+         file = _get(file_id, lock=True)
+         _require_edit(user, file)
+         if base_revision != file.revision:
+@@ -103,7 +105,7 @@ def append_to_note(user, file_id, text: str, *, heading: str | None = None) -> N
+     at the end of the note, as a level-2 heading unless `heading` gives one."""
+     if not text.strip():
+         raise ValidationError("There's nothing to add.")
+-    with transaction.atomic():
++    with sync_atomic():
+         file = _get(file_id, lock=True)
+         _require_edit(user, file)
+         current = get_store().get(file.storage_key).decode("utf-8", errors="replace")
+@@ -118,7 +120,7 @@ def append_to_note(user, file_id, text: str, *, heading: str | None = None) -> N
+ def move_note(user, file_id, new_path: str) -> NoteState:
+     """Rename a note or move it to another of the owner's folders."""
+     owner, folder_names, name = _split(user, new_path)
+-    with transaction.atomic():
++    with sync_atomic():
+         file = _get(file_id, lock=True)
+         _require_owner(user, file, "move")
+         if owner.pk != user.pk:
+@@ -128,7 +130,7 @@ def move_note(user, file_id, new_path: str) -> NoteState:
+             _require_free(owner, folder, name, exclude=file)
+             file.folder, file.name = folder, name
+             try:
+-                with transaction.atomic():
++                with sync_atomic():
+                     file.save(update_fields=["folder", "name", "updated_at"])
+             except IntegrityError:
+                 raise ValidationError("There's already a file with that name there.") from None
+@@ -139,7 +141,7 @@ def move_note(user, file_id, new_path: str) -> NoteState:
+ 
+ def delete_note(user, file_id) -> dict:
+     """Hide a note, like a deleted list: the row, revisions, and objects stay."""
+-    with transaction.atomic():
++    with sync_atomic():
+         file = _get(file_id, lock=True)
+         _require_owner(user, file, "delete")
+         result = {"id": str(file.id), "path": display_path(user, file), "revision": file.revision}
+@@ -151,7 +153,7 @@ def delete_note(user, file_id) -> dict:
+ 
+ def restore_note(user, file_id) -> NoteState:
+     """Bring back a note its owner deleted. Others get not-found."""
+-    with transaction.atomic():
++    with sync_atomic():
+         file = _get(file_id, lock=True, deleted=True)
+         if file.owner_id != user.pk:
+             if permissions.grant_role(user, file) is not None:
+@@ -159,7 +161,7 @@ def restore_note(user, file_id) -> NoteState:
+             raise File.DoesNotExist
+         file.deleted_at = None
+         try:
+-            with transaction.atomic():
++            with sync_atomic():
+                 file.save(update_fields=["deleted_at", "updated_at"])
+         except IntegrityError:
+             raise ValidationError("There's already a file with that name there.") from None
+@@ -271,7 +273,7 @@ def _make_folders(user, owner, names: list[str]) -> Folder | None:
+                 if role == permissions.READ:
+                     raise PermissionDenied("you can't add notes there")
+             try:
+-                with transaction.atomic():
++                with sync_atomic():
+                     existing = Folder.objects.create(owner=owner, parent=folder, name=name)
+             except IntegrityError:
+                 existing = Folder.objects.get(owner=owner, parent=folder, name=name)
+diff --git a/apps/files/item_notes.py b/apps/files/item_notes.py
+index f2bc9fb..1e46959 100644
+--- a/apps/files/item_notes.py
++++ b/apps/files/item_notes.py
+@@ -17,6 +17,8 @@ link any path, but only notes in the list's notes folder follow the list.
+ 
+ from __future__ import annotations
+ 
++from .syncjournal import sync_atomic
++
+ from dataclasses import dataclass
+ 
+ from django.core.exceptions import PermissionDenied
+@@ -42,7 +44,7 @@ def note_for_item(user, list_id, item_id) -> File:
+     """The item's note, made now if it has none. Needs edit access to the
+     list. The new note belongs to the list's owner, like anything added to
+     a shared folder."""
+-    with transaction.atomic():
++    with sync_atomic():
+         state = services.get_list(user, list_id)
+         lst = state.file
+         if not permissions.can_edit(user, lst):
+@@ -73,7 +75,7 @@ def notes_folder(lst: File) -> Folder:
+         if Folder.objects.filter(owner=lst.owner_id, parent=lst.folder_id, name=name).exists():
+             continue
+         try:
+-            with transaction.atomic():
++            with sync_atomic():
+                 return Folder.objects.create(owner=lst.owner, parent=lst.folder, name=name, notes_for=lst)
+         except IntegrityError:
+             continue
+@@ -139,7 +141,7 @@ def _create(owner, folder: Folder, text: str, *, author) -> File:
+         if File.objects.filter(owner=owner, folder=folder, name=name, deleted_at__isnull=True).exists():
+             continue
+         try:
+-            with transaction.atomic():
++            with sync_atomic():
+                 return notes.create_file(owner, folder, name, b"", author=author, ops=[CREATE_OP])
+         except IntegrityError:
+             continue
+diff --git a/apps/files/migrations/0009_native_sync_journal.py b/apps/files/migrations/0009_native_sync_journal.py
+new file mode 100644
+index 0000000..7730bc2
+--- /dev/null
++++ b/apps/files/migrations/0009_native_sync_journal.py
+@@ -0,0 +1,71 @@
++# Generated by Django 6.1.3 on 2026-11-09 04:37
++
++import django.db.models.deletion
++import django.utils.timezone
++import uuid
++from django.conf import settings
++from django.db import migrations, models
++
++
++def seed_clock(apps, schema_editor):
++    apps.get_model("files", "SyncClock").objects.using(schema_editor.connection.alias).get_or_create(pk=1)
++
++
++class Migration(migrations.Migration):
++
++    dependencies = [
++        ('files', '0008_folder_notes_for'),
++        migrations.swappable_dependency(settings.AUTH_USER_MODEL),
++    ]
++
++    operations = [
++        migrations.CreateModel(
++            name='SyncClock',
++            fields=[
++                ('id', models.PositiveSmallIntegerField(default=1, primary_key=True, serialize=False)),
++                ('watermark', models.PositiveBigIntegerField(default=0)),
++                ('retention_floor', models.PositiveBigIntegerField(default=0)),
++            ],
++        ),
++        migrations.CreateModel(
++            name='SyncDevice',
++            fields=[
++                ('id', models.UUIDField(default=uuid.uuid4, editable=False, primary_key=True, serialize=False)),
++                ('name', models.CharField(max_length=100)),
++                ('ack_seq', models.PositiveBigIntegerField(default=0)),
++                ('pinned_bases', models.JSONField(default=list)),
++                ('folders', models.JSONField(default=list)),
++                ('last_seen', models.DateTimeField(default=django.utils.timezone.now)),
++                ('revoked_at', models.DateTimeField(blank=True, null=True)),
++                ('user', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, to=settings.AUTH_USER_MODEL)),
++            ],
++        ),
++        migrations.CreateModel(
++            name='ChangeLog',
++            fields=[
++                ('seq', models.PositiveBigIntegerField(primary_key=True, serialize=False)),
++                ('file_id', models.UUIDField()),
++                ('op', models.CharField(max_length=20)),
++                ('metadata', models.JSONField()),
++                ('created_at', models.DateTimeField(auto_now_add=True)),
++                ('user', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, to=settings.AUTH_USER_MODEL)),
++            ],
++            options={
++                'ordering': ['seq'],
++                'indexes': [models.Index(fields=['user', 'seq'], name='sync_change_user_seq')],
++            },
++        ),
++        migrations.CreateModel(
++            name='SyncFileState',
++            fields=[
++                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
++                ('file_id', models.UUIDField()),
++                ('metadata', models.JSONField()),
++                ('user', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, to=settings.AUTH_USER_MODEL)),
++            ],
++            options={
++                'constraints': [models.UniqueConstraint(fields=('user', 'file_id'), name='sync_state_user_file')],
++            },
++        ),
++        migrations.RunPython(seed_clock, migrations.RunPython.noop),
++    ]
+diff --git a/apps/files/models.py b/apps/files/models.py
+index b5c8ac8..a22ede4 100644
+--- a/apps/files/models.py
++++ b/apps/files/models.py
+@@ -11,6 +11,9 @@ from django.conf import settings
+ from django.contrib.postgres.search import SearchVectorField
+ from django.core.exceptions import ValidationError
+ from django.db import models
++from django.utils import timezone
++
++from .syncjournal import SyncTrackedModel
+ from django.db.models import Q
+ from pgvector.django import VectorField
+ 
+@@ -26,7 +29,7 @@ def validate_name(name: str) -> None:
+         raise ValidationError("A name can't contain control characters.")
+ 
+ 
+-class Folder(models.Model):
++class Folder(SyncTrackedModel):
+     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+     owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="folders")
+     parent = models.ForeignKey("self", null=True, blank=True, on_delete=models.CASCADE, related_name="children")
+@@ -61,7 +64,7 @@ class Folder(models.Model):
+         return "/".join(reversed(parts))
+ 
+ 
+-class File(models.Model):
++class File(SyncTrackedModel):
+     class Kind(models.TextChoices):
+         LIST = "list"
+         # Markdown, stored byte-for-byte. Links, tags, and frontmatter are
+@@ -118,7 +121,7 @@ class File(models.Model):
+         return revision_key(self.id, self.revision)
+ 
+ 
+-class Revision(models.Model):
++class Revision(SyncTrackedModel):
+     file = models.ForeignKey(File, on_delete=models.CASCADE, related_name="revisions")
+     number = models.PositiveIntegerField()
+     author = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+")
+@@ -232,7 +235,7 @@ class Tag(models.Model):
+         ordering = ["file", "key"]
+ 
+ 
+-class Share(models.Model):
++class Share(SyncTrackedModel):
+     """Access for one person to one file, or to a folder and everything in it.
+ 
+     Only the owner shares. A share grants access, never ownership: removing
+@@ -263,3 +266,44 @@ class Share(models.Model):
+     @property
+     def target(self):
+         return self.file if self.file_id else self.folder
++
++
++class SyncClock(models.Model):
++    """Singleton transactional counter; never an independently allocated sequence."""
++    id = models.PositiveSmallIntegerField(primary_key=True, default=1)
++    watermark = models.PositiveBigIntegerField(default=0)
++    retention_floor = models.PositiveBigIntegerField(default=0)
++
++
++class ChangeLog(models.Model):
++    seq = models.PositiveBigIntegerField(primary_key=True)
++    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
++    file_id = models.UUIDField()
++    op = models.CharField(max_length=20)
++    metadata = models.JSONField()
++    created_at = models.DateTimeField(auto_now_add=True)
++
++    class Meta:
++        indexes = [models.Index(fields=["user", "seq"], name="sync_change_user_seq")]
++        ordering = ["seq"]
++
++
++class SyncFileState(models.Model):
++    """Last recipient image survives feed GC and file/share deletion."""
++    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
++    file_id = models.UUIDField()
++    metadata = models.JSONField()
++
++    class Meta:
++        constraints = [models.UniqueConstraint(fields=["user", "file_id"], name="sync_state_user_file")]
++
++
++class SyncDevice(models.Model):
++    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
++    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
++    name = models.CharField(max_length=100)
++    ack_seq = models.PositiveBigIntegerField(default=0)
++    pinned_bases = models.JSONField(default=list)
++    folders = models.JSONField(default=list)
++    last_seen = models.DateTimeField(default=timezone.now)
++    revoked_at = models.DateTimeField(null=True, blank=True)
+diff --git a/apps/files/notes.py b/apps/files/notes.py
+index 03f1dc8..4aec403 100644
+--- a/apps/files/notes.py
++++ b/apps/files/notes.py
+@@ -26,6 +26,8 @@ and resolve_links() picks it up once the file exists.
+ 
+ from __future__ import annotations
+ 
++from .syncjournal import sync_atomic
++
+ import mimetypes
+ import posixpath
+ import re
+@@ -73,7 +75,7 @@ def content_type_for(file: File) -> str:
+ def create_file(owner, folder: Folder | None, name: str, data: bytes, *, author=None, ops: list) -> File:
+     """A new note or attachment (by its name), at revision 1."""
+     validate_name(name)
+-    with transaction.atomic():
++    with sync_atomic():
+         file = File.objects.create(owner=owner, folder=folder, name=name, kind=kind_for(name), revision=1)
+         _put_revision(file, 1, data, author, ops)
+         if file.kind == File.Kind.NOTE:
+@@ -92,7 +94,7 @@ def write_file(
+     taken its path). With base_revision, raises services.Conflict if the
+     file has moved past it.
+     """
+-    with transaction.atomic():
++    with sync_atomic():
+         file = File.objects.select_for_update(of=("self",)).select_related("folder").get(pk=file_id, kind__in=KINDS)
+         if base_revision is not None and file.revision != base_revision:
+             raise Conflict(file.revision)
+@@ -143,7 +145,7 @@ def index_note(file: File, data: bytes, resolver: LinkResolver | None = None) ->
+     resolve_links() runs."""
+     text = data.decode("utf-8", errors="replace")
+     parsed = notefmt.parse(text)
+-    with transaction.atomic():
++    with sync_atomic():
+         NoteMeta.objects.update_or_create(
+             file=file,
+             defaults={
+diff --git a/apps/files/services.py b/apps/files/services.py
+index f1dc6b8..243ec4c 100644
+--- a/apps/files/services.py
++++ b/apps/files/services.py
+@@ -19,6 +19,8 @@ two people editing different items of a list both win.
+ 
+ from __future__ import annotations
+ 
++from .syncjournal import sync_atomic
++
+ import hashlib
+ from dataclasses import dataclass
+ 
+@@ -87,7 +89,7 @@ def create_list(user, title: str, *, folder: Folder | None = None, name: str | N
+     validate_name(name)
+     data = listfmt.serialize(doc).encode()
+ 
+-    with transaction.atomic():
++    with sync_atomic():
+         file = File.objects.create(owner=owner, folder=folder, name=name, kind=File.Kind.LIST, revision=1)
+         get_store().put(revision_key(file.id, 1), data)
+         Revision.objects.create(
+@@ -111,7 +113,7 @@ def delete_list(user, file_id) -> dict:
+     and direct links, for the owner and for anyone it was shared with.
+     Revision objects stay in the store. Nothing is purged.
+     """
+-    with transaction.atomic():
++    with sync_atomic():
+         file = _get_list_file(file_id, lock=True)
+         if not can_read(user, file):
+             raise File.DoesNotExist
+@@ -143,7 +145,7 @@ def restore_list(user, file_id) -> ListState:
+     Editors and other people it was shared with are refused. Everyone else
+     gets not-found, the same as a list that isn't there.
+     """
+-    with transaction.atomic():
++    with sync_atomic():
+         file = (
+             File.objects.select_for_update(of=("self",))
+             .select_related("folder", "owner")
+@@ -159,7 +161,7 @@ def restore_list(user, file_id) -> ListState:
+         file.deleted_at = None
+         try:
+             # Savepoint: a name clash must not abort the caller's transaction.
+-            with transaction.atomic():
++            with sync_atomic():
+                 file.save(update_fields=["deleted_at", "updated_at"])
+         except IntegrityError:
+             file.deleted_at = previous
+@@ -174,7 +176,7 @@ def edit_list(user, file_id, ops: list[dict], *, base_revision: int | None = Non
+     if len(ops) > MAX_OPS_PER_EDIT:
+         raise listfmt.ListFormatError(f"send at most {MAX_OPS_PER_EDIT} edits at once")
+ 
+-    with transaction.atomic():
++    with sync_atomic():
+         file = _get_list_file(file_id, lock=True)
+         if not can_read(user, file):
+             raise File.DoesNotExist
+diff --git a/apps/files/sharing.py b/apps/files/sharing.py
+index 4143d16..093d47a 100644
+--- a/apps/files/sharing.py
++++ b/apps/files/sharing.py
+@@ -10,6 +10,8 @@ Shared/<owner>/<path>, the owner's own path for it.
+ 
+ from __future__ import annotations
+ 
++from .syncjournal import sync_atomic
++
+ from dataclasses import dataclass
+ 
+ from django.contrib.auth import get_user_model
+@@ -46,7 +48,7 @@ def create_folder(user, name: str, *, parent: Folder | None = None) -> Folder:
+     owner = parent.owner if parent is not None else user
+     # Its own savepoint, so a name clash (IntegrityError) doesn't poison the
+     # caller's transaction.
+-    with transaction.atomic():
++    with sync_atomic():
+         return Folder.objects.create(owner=owner, parent=parent, name=name)
+ 
+ 
+@@ -59,7 +61,7 @@ def share(user, target: File | Folder, username: str, role: str) -> Share:
+     if other.pk == target.owner_id:
+         raise ValidationError("that's the owner")
+     field = "file" if isinstance(target, File) else "folder"
+-    with transaction.atomic():
++    with sync_atomic():
+         existing, _ = Share.objects.update_or_create(**{field: target, "user": other}, defaults={"role": role})
+     return existing
+ 
+diff --git a/apps/files/syncjournal.py b/apps/files/syncjournal.py
+new file mode 100644
+index 0000000..1fc6de8
+--- /dev/null
++++ b/apps/files/syncjournal.py
+@@ -0,0 +1,159 @@
++"""Commit-ordered native sync journal. Opt-in via NATIVE_SYNC_ENABLED.
++
++Every tracked ORM mutation acquires the singleton clock *before* file locks. Service
++entry points enclose multi-row operations in the same context. Clock + file changes +
++recipient images commit together: a visible watermark has no uncommitted lower seq.
++
++The initial implementation deliberately recomputes visibility for all active users.
++It handles inherited/list-note ACL changes correctly; optimize affected-principal
++fanout before large installations. Do not replace the clock with a DB sequence.
++"""
++from __future__ import annotations
++
++from contextlib import contextmanager
++from contextvars import ContextVar
++
++from django.conf import settings
++from django.db import models, transaction
++from django.db.models import F
++
++_depth = ContextVar("native_sync_depth", default=0)
++
++
++@contextmanager
++def sync_atomic():
++    with transaction.atomic():
++        if not getattr(settings, "NATIVE_SYNC_ENABLED", False) or _depth.get():
++            yield
++            return
++        from .models import SyncClock
++        # Migration seeds this row. UPDATE also obtains SQLite's write reservation
++        # before a read; PostgreSQL locks the row until the OUTERMOST commit.
++        SyncClock.objects.filter(pk=1).update(watermark=F("watermark"))
++        clock = SyncClock.objects.select_for_update().get(pk=1)
++        token = _depth.set(1)
++        try:
++            yield clock
++            reconcile(clock)
++        finally:
++            _depth.reset(token)
++
++
++class SyncQuerySet(models.QuerySet):
++    def get_or_create(self, *args, **kwargs):
++        with sync_atomic():
++            return super().get_or_create(*args, **kwargs)
++
++    def update_or_create(self, *args, **kwargs):
++        with sync_atomic():
++            return super().update_or_create(*args, **kwargs)
++
++    def update(self, **kwargs):
++        with sync_atomic():
++            return super().update(**kwargs)
++
++    def delete(self):
++        with sync_atomic():
++            return super().delete()
++
++    def bulk_create(self, *args, **kwargs):
++        with sync_atomic():
++            return super().bulk_create(*args, **kwargs)
++
++    def bulk_update(self, *args, **kwargs):
++        with sync_atomic():
++            return super().bulk_update(*args, **kwargs)
++
++
++class SyncTrackedModel(models.Model):
++    """Also covers admin/direct ORM and queryset writes, not just web/MCP calls."""
++    objects = models.Manager.from_queryset(SyncQuerySet)()
++
++    class Meta:
++        abstract = True
++
++    def save(self, *args, **kwargs):
++        with sync_atomic():
++            return super().save(*args, **kwargs)
++
++    def delete(self, *args, **kwargs):
++        with sync_atomic():
++            return super().delete(*args, **kwargs)
++
++
++def metadata(user, file, revision=None, role=None, version=None):
++    from . import permissions
++    from .models import Revision
++    from .paths import display_path
++    from .services import sha256
++    from .storage import get_store, revision_key
++
++    number = file.revision if revision is None else revision
++    rev = Revision.objects.filter(file=file, number=number).first()
++    if rev is None:
++        return None  # a newly-created row whose content is not stored yet
++    digest = rev.sha256 or sha256(get_store().get(revision_key(file.id, number)))
++    if version is None:
++        from .models import SyncFileState
++        state=SyncFileState.objects.filter(user=user,file_id=file.id).first()
++        version=state.metadata.get("version",0) if state else 0
++    return {
++        "version": version,
++        "id": str(file.id), "path": display_path(user, file), "kind": file.kind,
++        "revision": number, "content_hash": digest,
++        "modified_at": int(file.updated_at.timestamp() * 1000),
++        "role": role or permissions.grant_role(user, file),
++        "deleted": file.deleted_at is not None,
++    }
++
++
++def reconcile(clock):
++    from apps.users.models import User
++    from . import permissions
++    from .models import File, SyncFileState
++
++    files = list(File.objects.select_related("owner", "folder").all())
++    for user in User.objects.filter(is_active=True):
++        previous = {str(s.file_id): s for s in SyncFileState.objects.filter(user=user)}
++        seen = set()
++        for file in files:
++            key = str(file.id)
++            role = permissions.grant_role(user, file)
++            old = previous.get(key)
++            if role is None:
++                continue
++            image = metadata(user, file, role=role,version=old.metadata.get("version",0) if old else 0)
++            if image is None:
++                continue
++            seen.add(key)
++            if old is not None and old.metadata == image:
++                continue
++            if old is None:
++                op = "delete" if image["deleted"] else "create"
++            elif image["deleted"]:
++                op = "delete"
++            elif old.metadata["role"] != role:
++                op = "share_change"
++            elif old.metadata["path"] != image["path"]:
++                op = "move"
++            else:
++                op = "update"
++            _record(clock, user, file.id, image, op, old)
++        for key, old in previous.items():
++            if key not in seen and old.metadata["role"] != "revoked":
++                image = {**old.metadata, "role": "revoked"}
++                _record(clock, user, old.file_id, image, "share_change", old)
++    clock.save(update_fields=["watermark"])
++
++
++def _record(clock, user, file_id, image, op, old):
++    from .models import ChangeLog, SyncFileState
++
++    clock.watermark += 1
++    image={**image,"version":clock.watermark}
++    ChangeLog.objects.create(seq=clock.watermark, user=user, file_id=file_id, op=op, metadata=image)
++    if old is None:
++        SyncFileState.objects.create(user=user, file_id=file_id, metadata=image)
++    else:
++        old.metadata = image
++        old.save(update_fields=["metadata"])
+diff --git a/apps/files/tests/test_syncjournal.py b/apps/files/tests/test_syncjournal.py
+new file mode 100644
+index 0000000..259617c
+--- /dev/null
++++ b/apps/files/tests/test_syncjournal.py
+@@ -0,0 +1,94 @@
++"""Native journal hooks: source services, bulk imports, direct/admin ORM and rollback."""
++import pytest
++from apps.files import editing, services, item_notes
++from apps.files.models import ChangeLog, File, Folder, Share, SyncClock, SyncFileState
++from apps.files.syncjournal import sync_atomic
++from apps.users.models import User
++
++pytestmark = pytest.mark.django_db
++
++@pytest.fixture(autouse=True)
++def enabled(settings,db):
++    settings.NATIVE_SYNC_ENABLED = True
++    SyncClock.objects.get_or_create(pk=1)
++
++@pytest.fixture
++def users():
++    return User.objects.create_user("aaron-test"), User.objects.create_user("avery-test")
++
++def images(user):
++    return list(ChangeLog.objects.filter(user=user).values_list("metadata", flat=True))
++
++def test_content_create_edit_and_metadata_mutations(users):
++    a, _ = users
++    note = editing.create_note(a, "Projects/Plan.md", "one\n")
++    assert images(a)[-1]["revision"] == 1
++    assert images(a)[-1]["role"] == "owner"
++    editing.update_note(a, note.file.id, "two\n", base_revision=1)
++    editing.move_note(a, note.file.id, "Projects/Moved.md")
++    assert images(a)[-1]["path"] == "Projects/Moved.md"
++    assert images(a)[-1]["revision"] == 2
++    editing.delete_note(a, note.file.id)
++    assert images(a)[-1]["deleted"]
++    assert images(a)[-1]["revision"] == 2
++    editing.restore_note(a, note.file.id)
++    assert not images(a)[-1]["deleted"]
++    assert images(a)[-1]["revision"] == 2
++    assert all(c.seq==c.metadata["version"] for c in ChangeLog.objects.all())
++    seqs=list(ChangeLog.objects.values_list("seq",flat=True))
++    assert seqs == list(range(1, SyncClock.objects.get(pk=1).watermark+1))
++
++def test_direct_bulk_folder_rename_tracks_descendants(users):
++    a, _ = users
++    note=editing.create_note(a,"Old/Sub/Note.md","hello")
++    Folder.objects.filter(owner=a,name="Old").update(name="New")
++    assert images(a)[-1]["path"] == "New/Sub/Note.md"
++    assert images(a)[-1]["revision"] == 1
++    file=File.objects.get(pk=note.file.id)
++    file.name="Renamed.md"
++    File.objects.bulk_update([file],["name"])
++    assert images(a)[-1]["path"] == "New/Sub/Renamed.md"
++
++def test_inherited_share_and_revoke_keep_recipient_marker(users):
++    a,b=users
++    note=editing.create_note(a,"SharedFolder/Note.md","private")
++    folder=Folder.objects.get(owner=a,name="SharedFolder")
++    Share.objects.create(folder=folder,user=b,role="read")
++    assert images(b)[-1]["path"] == "Shared/aaron-test/SharedFolder/Note.md"
++    assert images(b)[-1]["role"] == "read"
++    Share.objects.filter(folder=folder,user=b).update(role="edit")
++    assert images(b)[-1]["role"] == "edit"
++    Share.objects.filter(folder=folder,user=b).delete()
++    assert images(b)[-1]["role"] == "revoked"
++    assert SyncFileState.objects.get(user=b,file_id=note.file.id).metadata["role"] == "revoked"
++
++def test_list_note_inherited_share_disappears_when_list_deleted(users):
++    a,b=users
++    lst=services.create_list(a,"Camping")
++    lst=services.edit_list(a,lst.file.id,[{"op":"add","text":"Tent"}])
++    Share.objects.create(file=lst.file,user=b,role="edit")
++    note=item_notes.note_for_item(a,lst.file.id,lst.doc.items[0].id)
++    assert SyncFileState.objects.get(user=b,file_id=note.id).metadata["role"] == "edit"
++    services.delete_list(a,lst.file.id)
++    assert SyncFileState.objects.get(user=b,file_id=note.id).metadata["role"] == "revoked"
++
++def test_rollback_never_advances_watermark_or_publishes_image(users):
++    a,_=users
++    before=SyncClock.objects.get(pk=1).watermark
++    with pytest.raises(RuntimeError):
++        with sync_atomic():
++            editing.create_note(a,"Rollback.md","must not appear")
++            raise RuntimeError("rollback")
++    assert SyncClock.objects.get(pk=1).watermark == before
++    assert not File.objects.filter(name="Rollback.md").exists()
++    assert not ChangeLog.objects.exists()
++
++def test_vault_import_delete_uses_same_hooks(users,tmp_path):
++    from apps.files.vault import import_vault
++    a,_=users
++    (tmp_path/"Imported.md").write_text("one")
++    import_vault(tmp_path,a)
++    assert images(a)[-1]["path"] == "Imported.md"
++    (tmp_path/"Imported.md").unlink()
++    import_vault(tmp_path,a,allow_empty=True)
++    assert images(a)[-1]["deleted"]
+diff --git a/apps/files/vault.py b/apps/files/vault.py
+index e3a24eb..2709d06 100644
+--- a/apps/files/vault.py
++++ b/apps/files/vault.py
+@@ -52,6 +52,8 @@ unmounted vault doesn't delete everything.
+ 
+ from __future__ import annotations
+ 
++from .syncjournal import sync_atomic
++
+ import base64
+ import os
+ import re
+@@ -228,6 +230,7 @@ class _State:
+         return digest not in known
+ 
+ 
++@sync_atomic()
+ def import_vault(root, owner, *, dry_run: bool = False, allow_empty: bool = False) -> Report:
+     """Sync from a folder on disk, one way. Files changed in vJournal are
+     left alone (and reported as skipped) for the push, which can write them
+@@ -247,6 +250,7 @@ def plan_push(manifest: dict, owner) -> list[str]:
+     return [path for path in sorted(source.files) if state.needs(path, source.digest(path))]
+ 
+ 
++@sync_atomic()
+ def import_pushed(manifest: dict, upload_dir: Path | None, owner, *, dry_run: bool = False) -> Report:
+     """Sync a pushed manifest. Files it lists but that weren't uploaded
+     are fine when vJournal has their bytes; one it needed but didn't get is
+@@ -270,6 +274,7 @@ def cursor_after(cursor: str, current: str) -> bool:
+         return True  # a cursor we didn't make: sync, to be safe
+ 
+ 
++@sync_atomic()
+ def acknowledge(owner, done: list) -> int:
+     """Record what the caller did with the actions: [{"file_id", "path",
+     "sha256"}] for a write, {"file_id", "path": null} for a move to .trash.
+diff --git a/apps/web/api.py b/apps/web/api.py
+index 503fa31..d15878f 100644
+--- a/apps/web/api.py
++++ b/apps/web/api.py
+@@ -44,6 +44,7 @@ from django.views.decorators.csrf import csrf_exempt
+ from django.views.decorators.http import require_GET, require_POST
+ 
+ from apps.files import events
++from apps.files.syncjournal import sync_atomic
+ from apps.files.vault import VaultError, acknowledge, change_cursor, cursor_after, import_pushed, plan_push
+ from apps.users.models import ApiToken, User
+ 
+@@ -113,7 +114,7 @@ def push(request, user):
+         except (tarfile.TarError, OSError, EOFError, ValueError) as exc:
+             return JsonResponse({"error": f"the body must be a tar.gz with manifest.json: {exc}"}, status=400)
+ 
+-        with transaction.atomic():
++        with sync_atomic():
+             # One push at a time per person.
+             User.objects.select_for_update().filter(pk=user.pk).first()
+             # Read before the sync looks at anything, so a change made while
+@@ -133,7 +134,7 @@ def ack(request, user):
+         return JsonResponse({"error": "the body must be JSON"}, status=400)
+     if not isinstance(body, dict):
+         return JsonResponse({"error": "the body must be a JSON object"}, status=400)
+-    with transaction.atomic():
++    with sync_atomic():
+         User.objects.select_for_update().filter(pk=user.pk).first()
+         recorded = acknowledge(user, body.get("done"))
+     return JsonResponse({"recorded": recorded})
+diff --git a/config/settings.py b/config/settings.py
+index c9817ff..3d32bf6 100644
+--- a/config/settings.py
++++ b/config/settings.py
+@@ -221,3 +221,6 @@ OAUTH2_PROVIDER = {
+     # Store only a hash of each token, never the token itself.
+     "COMPLIANT_BCP_RFC9700_TOKEN_STORAGE": True,
+ }
++
++# Enable only after applying native-sync migrations and reviewing the API contract.
++NATIVE_SYNC_ENABLED = env.bool("NATIVE_SYNC_ENABLED", default=False)

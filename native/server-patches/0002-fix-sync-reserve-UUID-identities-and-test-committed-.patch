@@ -1,0 +1,503 @@
+From ab89ea38c25b217c408b5d1f90aa1bc841ed476c Mon Sep 17 00:00:00 2001
+From: CrowderSoupBot <CrowderSoupBot@users.noreply.github.com>
+Date: Sun, 8 Nov 2026 21:56:50 -0700
+Subject: [PATCH 2/6] fix(sync): reserve UUID identities and test
+ committed-watermark serialization
+
+---
+ .../migrations/0009_native_sync_journal.py    | 111 +++++++++----
+ .../migrations/0010_native_uuid_identity.py   |  19 +++
+ apps/files/models.py                          |   5 +
+ apps/files/syncjournal.py                     |  34 +++-
+ apps/files/tests/test_syncjournal.py          | 152 ++++++++++++++----
+ 5 files changed, 247 insertions(+), 74 deletions(-)
+ create mode 100644 apps/files/migrations/0010_native_uuid_identity.py
+
+diff --git a/apps/files/migrations/0009_native_sync_journal.py b/apps/files/migrations/0009_native_sync_journal.py
+index 7730bc2..3054453 100644
+--- a/apps/files/migrations/0009_native_sync_journal.py
++++ b/apps/files/migrations/0009_native_sync_journal.py
+@@ -8,63 +8,112 @@ from django.db import migrations, models
+ 
+ 
+ def seed_clock(apps, schema_editor):
+-    apps.get_model("files", "SyncClock").objects.using(schema_editor.connection.alias).get_or_create(pk=1)
++    apps.get_model("files", "SyncClock").objects.using(
++        schema_editor.connection.alias
++    ).get_or_create(pk=1)
+ 
+ 
+ class Migration(migrations.Migration):
+-
+     dependencies = [
+-        ('files', '0008_folder_notes_for'),
++        ("files", "0008_folder_notes_for"),
+         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
+     ]
+ 
+     operations = [
+         migrations.CreateModel(
+-            name='SyncClock',
++            name="SyncClock",
+             fields=[
+-                ('id', models.PositiveSmallIntegerField(default=1, primary_key=True, serialize=False)),
+-                ('watermark', models.PositiveBigIntegerField(default=0)),
+-                ('retention_floor', models.PositiveBigIntegerField(default=0)),
++                (
++                    "id",
++                    models.PositiveSmallIntegerField(
++                        default=1, primary_key=True, serialize=False
++                    ),
++                ),
++                ("watermark", models.PositiveBigIntegerField(default=0)),
++                ("retention_floor", models.PositiveBigIntegerField(default=0)),
+             ],
+         ),
+         migrations.CreateModel(
+-            name='SyncDevice',
++            name="SyncDevice",
+             fields=[
+-                ('id', models.UUIDField(default=uuid.uuid4, editable=False, primary_key=True, serialize=False)),
+-                ('name', models.CharField(max_length=100)),
+-                ('ack_seq', models.PositiveBigIntegerField(default=0)),
+-                ('pinned_bases', models.JSONField(default=list)),
+-                ('folders', models.JSONField(default=list)),
+-                ('last_seen', models.DateTimeField(default=django.utils.timezone.now)),
+-                ('revoked_at', models.DateTimeField(blank=True, null=True)),
+-                ('user', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, to=settings.AUTH_USER_MODEL)),
++                (
++                    "id",
++                    models.UUIDField(
++                        default=uuid.uuid4,
++                        editable=False,
++                        primary_key=True,
++                        serialize=False,
++                    ),
++                ),
++                ("name", models.CharField(max_length=100)),
++                ("ack_seq", models.PositiveBigIntegerField(default=0)),
++                ("pinned_bases", models.JSONField(default=list)),
++                ("folders", models.JSONField(default=list)),
++                ("last_seen", models.DateTimeField(default=django.utils.timezone.now)),
++                ("revoked_at", models.DateTimeField(blank=True, null=True)),
++                (
++                    "user",
++                    models.ForeignKey(
++                        on_delete=django.db.models.deletion.CASCADE,
++                        to=settings.AUTH_USER_MODEL,
++                    ),
++                ),
+             ],
+         ),
+         migrations.CreateModel(
+-            name='ChangeLog',
++            name="ChangeLog",
+             fields=[
+-                ('seq', models.PositiveBigIntegerField(primary_key=True, serialize=False)),
+-                ('file_id', models.UUIDField()),
+-                ('op', models.CharField(max_length=20)),
+-                ('metadata', models.JSONField()),
+-                ('created_at', models.DateTimeField(auto_now_add=True)),
+-                ('user', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, to=settings.AUTH_USER_MODEL)),
++                (
++                    "seq",
++                    models.PositiveBigIntegerField(primary_key=True, serialize=False),
++                ),
++                ("file_id", models.UUIDField()),
++                ("op", models.CharField(max_length=20)),
++                ("metadata", models.JSONField()),
++                ("created_at", models.DateTimeField(auto_now_add=True)),
++                (
++                    "user",
++                    models.ForeignKey(
++                        on_delete=django.db.models.deletion.CASCADE,
++                        to=settings.AUTH_USER_MODEL,
++                    ),
++                ),
+             ],
+             options={
+-                'ordering': ['seq'],
+-                'indexes': [models.Index(fields=['user', 'seq'], name='sync_change_user_seq')],
++                "ordering": ["seq"],
++                "indexes": [
++                    models.Index(fields=["user", "seq"], name="sync_change_user_seq")
++                ],
+             },
+         ),
+         migrations.CreateModel(
+-            name='SyncFileState',
++            name="SyncFileState",
+             fields=[
+-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+-                ('file_id', models.UUIDField()),
+-                ('metadata', models.JSONField()),
+-                ('user', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, to=settings.AUTH_USER_MODEL)),
++                (
++                    "id",
++                    models.BigAutoField(
++                        auto_created=True,
++                        primary_key=True,
++                        serialize=False,
++                        verbose_name="ID",
++                    ),
++                ),
++                ("file_id", models.UUIDField()),
++                ("metadata", models.JSONField()),
++                (
++                    "user",
++                    models.ForeignKey(
++                        on_delete=django.db.models.deletion.CASCADE,
++                        to=settings.AUTH_USER_MODEL,
++                    ),
++                ),
+             ],
+             options={
+-                'constraints': [models.UniqueConstraint(fields=('user', 'file_id'), name='sync_state_user_file')],
++                "constraints": [
++                    models.UniqueConstraint(
++                        fields=("user", "file_id"), name="sync_state_user_file"
++                    )
++                ],
+             },
+         ),
+         migrations.RunPython(seed_clock, migrations.RunPython.noop),
+diff --git a/apps/files/migrations/0010_native_uuid_identity.py b/apps/files/migrations/0010_native_uuid_identity.py
+new file mode 100644
+index 0000000..5fad438
+--- /dev/null
++++ b/apps/files/migrations/0010_native_uuid_identity.py
+@@ -0,0 +1,19 @@
++# Generated by Django 6.1.3 on 2026-11-09 04:53
++
++from django.db import migrations, models
++
++
++class Migration(migrations.Migration):
++
++    dependencies = [
++        ('files', '0009_native_sync_journal'),
++    ]
++
++    operations = [
++        migrations.CreateModel(
++            name='SyncFileIdentity',
++            fields=[
++                ('id', models.UUIDField(primary_key=True, serialize=False)),
++            ],
++        ),
++    ]
+diff --git a/apps/files/models.py b/apps/files/models.py
+index a22ede4..554cff3 100644
+--- a/apps/files/models.py
++++ b/apps/files/models.py
+@@ -307,3 +307,8 @@ class SyncDevice(models.Model):
+     folders = models.JSONField(default=list)
+     last_seen = models.DateTimeField(default=timezone.now)
+     revoked_at = models.DateTimeField(null=True, blank=True)
++
++
++class SyncFileIdentity(models.Model):
++    """UUID graveyard: a deleted user's/file's immutable storage key is never reused."""
++    id = models.UUIDField(primary_key=True)
+diff --git a/apps/files/syncjournal.py b/apps/files/syncjournal.py
+index 1fc6de8..45a376a 100644
+--- a/apps/files/syncjournal.py
++++ b/apps/files/syncjournal.py
+@@ -8,8 +8,10 @@ The initial implementation deliberately recomputes visibility for all active use
+ It handles inherited/list-note ACL changes correctly; optimize affected-principal
+ fanout before large installations. Do not replace the clock with a DB sequence.
+ """
++
+ from __future__ import annotations
+ 
++import unicodedata
+ from contextlib import contextmanager
+ from contextvars import ContextVar
+ 
+@@ -27,6 +29,7 @@ def sync_atomic():
+             yield
+             return
+         from .models import SyncClock
++
+         # Migration seeds this row. UPDATE also obtains SQLite's write reservation
+         # before a read; PostgreSQL locks the row until the OUTERMOST commit.
+         SyncClock.objects.filter(pk=1).update(watermark=F("watermark"))
+@@ -67,6 +70,7 @@ class SyncQuerySet(models.QuerySet):
+ 
+ class SyncTrackedModel(models.Model):
+     """Also covers admin/direct ORM and queryset writes, not just web/MCP calls."""
++
+     objects = models.Manager.from_queryset(SyncQuerySet)()
+ 
+     class Meta:
+@@ -95,12 +99,16 @@ def metadata(user, file, revision=None, role=None, version=None):
+     digest = rev.sha256 or sha256(get_store().get(revision_key(file.id, number)))
+     if version is None:
+         from .models import SyncFileState
+-        state=SyncFileState.objects.filter(user=user,file_id=file.id).first()
+-        version=state.metadata.get("version",0) if state else 0
++
++        state = SyncFileState.objects.filter(user=user, file_id=file.id).first()
++        version = state.metadata.get("version", 0) if state else 0
+     return {
+         "version": version,
+-        "id": str(file.id), "path": display_path(user, file), "kind": file.kind,
+-        "revision": number, "content_hash": digest,
++        "id": str(file.id),
++        "path": unicodedata.normalize("NFC", display_path(user, file)),
++        "kind": file.kind,
++        "revision": number,
++        "content_hash": digest,
+         "modified_at": int(file.updated_at.timestamp() * 1000),
+         "role": role or permissions.grant_role(user, file),
+         "deleted": file.deleted_at is not None,
+@@ -109,10 +117,13 @@ def metadata(user, file, revision=None, role=None, version=None):
+ 
+ def reconcile(clock):
+     from apps.users.models import User
++
+     from . import permissions
+-    from .models import File, SyncFileState
++    from .models import File, SyncFileIdentity, SyncFileState
+ 
+     files = list(File.objects.select_related("owner", "folder").all())
++    for file in files:
++        SyncFileIdentity.objects.get_or_create(id=file.id)
+     for user in User.objects.filter(is_active=True):
+         previous = {str(s.file_id): s for s in SyncFileState.objects.filter(user=user)}
+         seen = set()
+@@ -122,7 +133,12 @@ def reconcile(clock):
+             old = previous.get(key)
+             if role is None:
+                 continue
+-            image = metadata(user, file, role=role,version=old.metadata.get("version",0) if old else 0)
++            image = metadata(
++                user,
++                file,
++                role=role,
++                version=old.metadata.get("version", 0) if old else 0,
++            )
+             if image is None:
+                 continue
+             seen.add(key)
+@@ -150,8 +166,10 @@ def _record(clock, user, file_id, image, op, old):
+     from .models import ChangeLog, SyncFileState
+ 
+     clock.watermark += 1
+-    image={**image,"version":clock.watermark}
+-    ChangeLog.objects.create(seq=clock.watermark, user=user, file_id=file_id, op=op, metadata=image)
++    image = {**image, "version": clock.watermark}
++    ChangeLog.objects.create(
++        seq=clock.watermark, user=user, file_id=file_id, op=op, metadata=image
++    )
+     if old is None:
+         SyncFileState.objects.create(user=user, file_id=file_id, metadata=image)
+     else:
+diff --git a/apps/files/tests/test_syncjournal.py b/apps/files/tests/test_syncjournal.py
+index 259617c..79eb99d 100644
+--- a/apps/files/tests/test_syncjournal.py
++++ b/apps/files/tests/test_syncjournal.py
+@@ -1,24 +1,32 @@
+ """Native journal hooks: source services, bulk imports, direct/admin ORM and rollback."""
++
+ import pytest
+-from apps.files import editing, services, item_notes
++
++from apps.files import editing, item_notes, services
+ from apps.files.models import ChangeLog, File, Folder, Share, SyncClock, SyncFileState
+ from apps.files.syncjournal import sync_atomic
+ from apps.users.models import User
+ 
+ pytestmark = pytest.mark.django_db
+ 
++
+ @pytest.fixture(autouse=True)
+-def enabled(settings,db):
++def enabled(settings, db):
+     settings.NATIVE_SYNC_ENABLED = True
+     SyncClock.objects.get_or_create(pk=1)
+ 
++
+ @pytest.fixture
+ def users():
+-    return User.objects.create_user("aaron-test"), User.objects.create_user("avery-test")
++    return User.objects.create_user("aaron-test"), User.objects.create_user(
++        "avery-test"
++    )
++
+ 
+ def images(user):
+     return list(ChangeLog.objects.filter(user=user).values_list("metadata", flat=True))
+ 
++
+ def test_content_create_edit_and_metadata_mutations(users):
+     a, _ = users
+     note = editing.create_note(a, "Projects/Plan.md", "one\n")
+@@ -34,61 +42,135 @@ def test_content_create_edit_and_metadata_mutations(users):
+     editing.restore_note(a, note.file.id)
+     assert not images(a)[-1]["deleted"]
+     assert images(a)[-1]["revision"] == 2
+-    assert all(c.seq==c.metadata["version"] for c in ChangeLog.objects.all())
+-    seqs=list(ChangeLog.objects.values_list("seq",flat=True))
+-    assert seqs == list(range(1, SyncClock.objects.get(pk=1).watermark+1))
++    assert all(c.seq == c.metadata["version"] for c in ChangeLog.objects.all())
++    seqs = list(ChangeLog.objects.values_list("seq", flat=True))
++    assert seqs == list(range(1, SyncClock.objects.get(pk=1).watermark + 1))
++
+ 
+ def test_direct_bulk_folder_rename_tracks_descendants(users):
+     a, _ = users
+-    note=editing.create_note(a,"Old/Sub/Note.md","hello")
+-    Folder.objects.filter(owner=a,name="Old").update(name="New")
++    note = editing.create_note(a, "Old/Sub/Note.md", "hello")
++    Folder.objects.filter(owner=a, name="Old").update(name="New")
+     assert images(a)[-1]["path"] == "New/Sub/Note.md"
+     assert images(a)[-1]["revision"] == 1
+-    file=File.objects.get(pk=note.file.id)
+-    file.name="Renamed.md"
+-    File.objects.bulk_update([file],["name"])
++    file = File.objects.get(pk=note.file.id)
++    file.name = "Renamed.md"
++    File.objects.bulk_update([file], ["name"])
+     assert images(a)[-1]["path"] == "New/Sub/Renamed.md"
+ 
++
+ def test_inherited_share_and_revoke_keep_recipient_marker(users):
+-    a,b=users
+-    note=editing.create_note(a,"SharedFolder/Note.md","private")
+-    folder=Folder.objects.get(owner=a,name="SharedFolder")
+-    Share.objects.create(folder=folder,user=b,role="read")
++    a, b = users
++    note = editing.create_note(a, "SharedFolder/Note.md", "private")
++    folder = Folder.objects.get(owner=a, name="SharedFolder")
++    Share.objects.create(folder=folder, user=b, role="read")
+     assert images(b)[-1]["path"] == "Shared/aaron-test/SharedFolder/Note.md"
+     assert images(b)[-1]["role"] == "read"
+-    Share.objects.filter(folder=folder,user=b).update(role="edit")
++    Share.objects.filter(folder=folder, user=b).update(role="edit")
+     assert images(b)[-1]["role"] == "edit"
+-    Share.objects.filter(folder=folder,user=b).delete()
++    Share.objects.filter(folder=folder, user=b).delete()
+     assert images(b)[-1]["role"] == "revoked"
+-    assert SyncFileState.objects.get(user=b,file_id=note.file.id).metadata["role"] == "revoked"
++    assert (
++        SyncFileState.objects.get(user=b, file_id=note.file.id).metadata["role"]
++        == "revoked"
++    )
++
+ 
+ def test_list_note_inherited_share_disappears_when_list_deleted(users):
+-    a,b=users
+-    lst=services.create_list(a,"Camping")
+-    lst=services.edit_list(a,lst.file.id,[{"op":"add","text":"Tent"}])
+-    Share.objects.create(file=lst.file,user=b,role="edit")
+-    note=item_notes.note_for_item(a,lst.file.id,lst.doc.items[0].id)
+-    assert SyncFileState.objects.get(user=b,file_id=note.id).metadata["role"] == "edit"
+-    services.delete_list(a,lst.file.id)
+-    assert SyncFileState.objects.get(user=b,file_id=note.id).metadata["role"] == "revoked"
++    a, b = users
++    lst = services.create_list(a, "Camping")
++    lst = services.edit_list(a, lst.file.id, [{"op": "add", "text": "Tent"}])
++    Share.objects.create(file=lst.file, user=b, role="edit")
++    note = item_notes.note_for_item(a, lst.file.id, lst.doc.items[0].id)
++    assert SyncFileState.objects.get(user=b, file_id=note.id).metadata["role"] == "edit"
++    services.delete_list(a, lst.file.id)
++    assert (
++        SyncFileState.objects.get(user=b, file_id=note.id).metadata["role"] == "revoked"
++    )
++
+ 
+ def test_rollback_never_advances_watermark_or_publishes_image(users):
+-    a,_=users
+-    before=SyncClock.objects.get(pk=1).watermark
++    a, _ = users
++    before = SyncClock.objects.get(pk=1).watermark
+     with pytest.raises(RuntimeError):
+         with sync_atomic():
+-            editing.create_note(a,"Rollback.md","must not appear")
++            editing.create_note(a, "Rollback.md", "must not appear")
+             raise RuntimeError("rollback")
+     assert SyncClock.objects.get(pk=1).watermark == before
+     assert not File.objects.filter(name="Rollback.md").exists()
+     assert not ChangeLog.objects.exists()
+ 
+-def test_vault_import_delete_uses_same_hooks(users,tmp_path):
++
++def test_vault_import_delete_uses_same_hooks(users, tmp_path):
+     from apps.files.vault import import_vault
+-    a,_=users
+-    (tmp_path/"Imported.md").write_text("one")
+-    import_vault(tmp_path,a)
++
++    a, _ = users
++    (tmp_path / "Imported.md").write_text("one")
++    import_vault(tmp_path, a)
+     assert images(a)[-1]["path"] == "Imported.md"
+-    (tmp_path/"Imported.md").unlink()
+-    import_vault(tmp_path,a,allow_empty=True)
++    (tmp_path / "Imported.md").unlink()
++    import_vault(tmp_path, a, allow_empty=True)
+     assert images(a)[-1]["deleted"]
++
++
++@pytest.mark.django_db(transaction=True)
++def test_postgres_watermark_never_passes_an_uncommitted_lower_sequence(settings):
++    from queue import SimpleQueue
++    from threading import Event, Thread
++
++    from django.db import connection, connections
++
++    from apps.files.syncjournal import reconcile
++
++    if connection.vendor != "postgresql":
++        pytest.skip("needs real PostgreSQL row locks")
++    SyncClock.objects.get_or_create(pk=1)
++    user = User.objects.create_user("clock-concurrency")
++    a_allocated, b_started, b_wrote, release = Event(), Event(), Event(), Event()
++    errors = SimpleQueue()
++
++    def writer_a():
++        try:
++            with sync_atomic() as clock:
++                editing.create_note(user, "A.md", "a")
++                reconcile(clock)
++                a_allocated.set()
++                assert release.wait(10)
++        except BaseException as e:
++            errors.put(e)
++        finally:
++            connections.close_all()
++
++    def writer_b():
++        try:
++            b_started.set()
++            editing.create_note(user, "B.md", "b")
++            b_wrote.set()
++        except BaseException as e:
++            errors.put(e)
++        finally:
++            connections.close_all()
++
++    a = Thread(target=writer_a)
++    b = Thread(target=writer_b)
++    a.start()
++    try:
++        assert a_allocated.wait(10)
++        b.start()
++        assert b_started.wait(10)
++        assert not b_wrote.wait(0.2)
++        assert SyncClock.objects.get(pk=1).watermark == 0
++        assert not ChangeLog.objects.filter(user=user).exists()
++    finally:
++        release.set()
++        a.join(10)
++        if b.ident is not None:
++            b.join(10)
++    assert not a.is_alive() and not b.is_alive()
++    if not errors.empty():
++        raise errors.get()
++    assert list(ChangeLog.objects.filter(user=user).values_list("seq", flat=True)) == [
++        1,
++        2,
++    ]
++    assert SyncClock.objects.get(pk=1).watermark == 2

@@ -1,0 +1,201 @@
+From f1443eaa4de8104aa01895990dcc5cfb8cefc7cf Mon Sep 17 00:00:00 2001
+From: CrowderSoupBot <CrowderSoupBot@users.noreply.github.com>
+Date: Sun, 8 Nov 2026 21:56:56 -0700
+Subject: [PATCH 3/6] feat(auth): secure native device grants with DOT oauthlib
+ compatibility bridge
+
+---
+ .../commands/register_native_client.py        |  35 ++++++
+ apps/files/native_oauth.py                    | 103 ++++++++++++++++++
+ config/settings.py                            |   6 +
+ config/urls.py                                |   5 +
+ 4 files changed, 149 insertions(+)
+ create mode 100644 apps/files/management/commands/register_native_client.py
+ create mode 100644 apps/files/native_oauth.py
+
+diff --git a/apps/files/management/commands/register_native_client.py b/apps/files/management/commands/register_native_client.py
+new file mode 100644
+index 0000000..0e4349a
+--- /dev/null
++++ b/apps/files/management/commands/register_native_client.py
+@@ -0,0 +1,35 @@
++"""An explicit administrator opt-in; does not change existing PKCE applications."""
++
++from django.core.management.base import BaseCommand, CommandError
++from oauth2_provider.models import get_application_model
++
++
++class Command(BaseCommand):
++    help = "Register the public vj-cli DOT device-code application (no client secret)."
++
++    def add_arguments(self, parser):
++        parser.add_argument("--client-id", default="vj-cli")
++
++    def handle(self, *args, client_id, **options):
++        App = get_application_model()
++        app, created = App.objects.get_or_create(
++            client_id=client_id,
++            defaults={
++                "name": "vJournal native CLI",
++                "client_type": App.CLIENT_PUBLIC,
++                "authorization_grant_type": App.GRANT_DEVICE_CODE,
++                "client_secret": "",
++            },
++        )
++        if (
++            app.client_type != App.CLIENT_PUBLIC
++            or app.authorization_grant_type != App.GRANT_DEVICE_CODE
++        ):
++            raise CommandError(
++                "Client ID exists with different grant/type; not modified."
++            )
++        self.stdout.write(
++            "Public native device client registered."
++            if created
++            else "Native device client already registered."
++        )
+diff --git a/apps/files/native_oauth.py b/apps/files/native_oauth.py
+new file mode 100644
+index 0000000..6d3dbd8
+--- /dev/null
++++ b/apps/files/native_oauth.py
+@@ -0,0 +1,103 @@
++"""Narrow DOT 3.4.1 / oauthlib 4.0.1 device response compatibility fix.
++
++OAuthlib adds an optional scope field; DOT's DeviceCodeResponse dataclass rejects
++it with TypeError before persisting the grant. DOT already reads the requested
++scope directly from the form, so removing only this response extension preserves
++scope authorization. OAuthlib4 also requires validate_device_code; the bridge below
++enforces client binding, expiry, active users and atomic single-use consumption,
++while preserving DOT refresh rotation/reuse protection and authorization-code PKCE.
++"""
++
++from datetime import timedelta
++
++from django.db import transaction
++from django.http import JsonResponse
++from django.utils import timezone
++from oauth2_provider.models import get_device_grant_model
++from oauth2_provider.oauth2_validators import OAuth2Validator
++from oauth2_provider.views.base import TokenView
++from oauth2_provider.views.device import DeviceAuthorizationView
++from oauthlib.oauth2.rfc8628.grant_types.device_code import DeviceCodeGrant
++
++
++class NativeDeviceAuthorizationView(DeviceAuthorizationView):
++    def create_device_authorization_response(self, request):
++        headers, response, status = super().create_device_authorization_response(
++            request
++        )
++        if status == 200:
++            response.pop("scope", None)
++        return headers, response, status
++
++
++class NativeOAuth2Validator(OAuth2Validator):
++    """Bridge OAuthlib4's required validator while retaining all DOT auth policies."""
++
++    def validate_device_code(self, client_id, code, request, *args, **kwargs):
++        grant = (
++            get_device_grant_model()
++            .objects.select_for_update()
++            .filter(device_code=code, client_id=client_id)
++            .first()
++        )
++        if grant is None:
++            return None
++        if grant.is_expired():
++            return DeviceCodeGrant.DEVICE_CODE_EXPIRED
++        if grant.status == grant.AUTHORIZATION_PENDING:
++            return DeviceCodeGrant.DEVICE_CODE_PENDING
++        if grant.status == grant.DENIED:
++            return DeviceCodeGrant.DEVICE_CODE_DENIED
++        if (
++            grant.status != grant.AUTHORIZED
++            or grant.user is None
++            or not grant.user.is_active
++        ):
++            return None
++        request.user = grant.user
++        request.scopes = grant.scope.split()
++        request._native_device_grant_id = grant.pk
++        return DeviceCodeGrant.DEVICE_CODE_AUTHORIZED
++
++    def _save_bearer_token(self, token, request, *args, **kwargs):
++        result = super()._save_bearer_token(token, request, *args, **kwargs)
++        # Same transaction as token creation, while the outer token view holds its
++        # row lock: an approved device code can issue tokens only once.
++        grant_id = getattr(request, "_native_device_grant_id", None)
++        if grant_id is not None:
++            get_device_grant_model().objects.filter(pk=grant_id).delete()
++        return result
++
++
++class NativeTokenView(TokenView):
++    def post(self, request, *args, **kwargs):
++        if request.POST.get(
++            "grant_type"
++        ) == "urn:ietf:params:oauth:grant-type:device_code" and not request.POST.get(
++            "device_code"
++        ):
++            return JsonResponse({"error": "invalid_request"}, status=400)
++        return super().post(request, *args, **kwargs)
++
++    def device_flow_token_response(self, request, device_code, *args, **kwargs):
++        with transaction.atomic():
++            grant = (
++                get_device_grant_model()
++                .objects.select_for_update()
++                .filter(
++                    device_code=device_code, client_id=request.POST.get("client_id")
++                )
++                .first()
++            )
++            if grant is None:
++                return JsonResponse({"error": "invalid_grant"}, status=400)
++            if grant.is_expired():
++                return JsonResponse({"error": "expired_token"}, status=400)
++            if grant.status == grant.AUTHORIZATION_PENDING:
++                now = timezone.now()
++                if now - grant.last_checked < timedelta(seconds=grant.interval):
++                    return JsonResponse({"error": "slow_down"}, status=400)
++                grant.save(update_fields=["last_checked"])
++            return super().device_flow_token_response(
++                request, device_code, *args, **kwargs
++            )
+diff --git a/config/settings.py b/config/settings.py
+index 3d32bf6..d02093b 100644
+--- a/config/settings.py
++++ b/config/settings.py
+@@ -224,3 +224,9 @@ OAUTH2_PROVIDER = {
+ 
+ # Enable only after applying native-sync migrations and reviewing the API contract.
+ NATIVE_SYNC_ENABLED = env.bool("NATIVE_SYNC_ENABLED", default=False)
++
++NATIVE_SYNC_RESOURCE_URL = f"{PUBLIC_URL}/api/sync"
++# DOT 3.4.1 supports device grants; explicitly register the dedicated public client.
++OAUTH2_PROVIDER["OAUTH_DEVICE_VERIFICATION_URI"] = f"{PUBLIC_URL}/o/device/"
++
++OAUTH2_PROVIDER["OAUTH2_VALIDATOR_CLASS"] = "apps.files.native_oauth.NativeOAuth2Validator"
+diff --git a/config/urls.py b/config/urls.py
+index 43a5444..f5efc5f 100644
+--- a/config/urls.py
++++ b/config/urls.py
+@@ -4,12 +4,17 @@ from django.urls import include, path
+ from django.views.generic import RedirectView
+ from oauth2_provider.urls import metadata_urlpatterns as oauth2_metadata_urlpatterns
+ 
++from apps.files.native_oauth import NativeDeviceAuthorizationView, NativeTokenView
++
+ 
+ def healthz(request):
+     return HttpResponse("ok", content_type="text/plain")
+ 
+ 
++
+ urlpatterns = [
++    path("o/token/", NativeTokenView.as_view()),
++    path("o/device-authorization/", NativeDeviceAuthorizationView.as_view()),
+     path("healthz", healthz),
+     path("", include("apps.web.urls")),
+     path("", include("apps.accounts.urls")),
