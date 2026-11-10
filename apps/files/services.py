@@ -26,7 +26,6 @@ from dataclasses import dataclass
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
-from django.utils import timezone
 
 from . import events, listfmt
 from .models import File, Folder, Revision, validate_name
@@ -120,7 +119,7 @@ def delete_list(user, file_id) -> dict:
         if file.owner_id != user.pk:
             raise PermissionDenied("only the owner can delete a list")
         result = {"id": str(file.id), "path": file.path, "revision": file.revision}
-        file.deleted_at = timezone.now()
+        file.soft_delete()
         file.save(update_fields=["deleted_at", "updated_at"])
         file_id = file.id
         revision = file.revision
@@ -155,10 +154,9 @@ def restore_list(user, file_id) -> ListState:
             if grant_role(user, file) is not None:
                 raise PermissionDenied("only the owner can restore a list")
             raise File.DoesNotExist
-        if file.deleted_at is None:
-            raise ValidationError("that list isn't deleted")
         previous = file.deleted_at
-        file.deleted_at = None
+        if not file.restore():
+            raise ValidationError("that list isn't deleted")
         try:
             # Savepoint: a name clash must not abort the caller's transaction.
             with sync_atomic():

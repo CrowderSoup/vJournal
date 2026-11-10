@@ -293,3 +293,35 @@ def test_reconciled_images_match_the_slow_path(users):
                     user.username,
                     file.path,
                 )
+
+
+def _img(**over):
+    base = {"version": 1, "id": "x", "path": "Plan.md", "kind": "note", "title": "Plan",
+            "revision": 1, "content_hash": "h", "modified_at": 0, "role": "owner", "deleted": False}
+    return {**base, **over}
+
+
+@pytest.mark.parametrize(
+    "old, new, op",
+    [
+        (None, _img(), "create"),
+        (None, _img(deleted=True), "delete"),
+        (None, None, None),
+        (_img(), _img(), None),
+        (_img(), _img(revision=2), "update"),
+        (_img(), _img(path="Moved.md"), "move"),
+        (_img(), _img(role="read"), "share_change"),
+        (_img(), _img(deleted=True), "delete"),
+        (_img(deleted=True), _img(), "update"),  # restored
+        (_img(), None, "share_change"),  # access lost
+        (_img(role="revoked"), None, None),  # already told
+        (_img(role="revoked"), _img(), "share_change"),  # access back
+    ],
+)
+def test_transition_table(old, new, op):
+    from apps.files.syncjournal import transition
+
+    step = transition(old, new)
+    assert (step and step[0]) == op
+    if new is None and op:
+        assert step[1] == {**old, "role": "revoked"}

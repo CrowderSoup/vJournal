@@ -241,3 +241,14 @@ def test_concurrent_edits_to_different_items_both_land():
     final = services.get_list(aaron, state.file.id)
     assert all(item.checked for item in final.doc.items)
     assert final.revision == 2 + len(ids)
+
+
+def test_file_lifecycle_transitions(aaron, groceries):
+    file = File.objects.get(pk=groceries.file.id)
+    assert file.lifecycle is File.Lifecycle.LIVE
+    assert not file.restore()
+    assert file.soft_delete()
+    when = file.deleted_at
+    assert file.is_deleted and not file.soft_delete()
+    assert file.deleted_at == when  # a second delete keeps the first time
+    assert file.restore() and file.lifecycle is File.Lifecycle.LIVE

@@ -14,6 +14,7 @@ number of phones. Without Postgres (local SQLite), events stay in-process.
 from __future__ import annotations
 
 import asyncio
+import enum
 import logging
 from collections import defaultdict
 from contextlib import asynccontextmanager
@@ -55,6 +56,25 @@ async def subscribe(file_id):
         _broker.remove(str(file_id), queue)
 
 
+class Listener(enum.Enum):
+    """The Postgres listener's lifecycle, per event loop.
+
+        STOPPED --first subscriber--> CONNECTING --LISTEN--> LISTENING
+                                          ^                      |
+                                          |    connection lost   v
+                                          +------------------ RETRYING
+
+    Entering LISTENING again, after the first time, resyncs every stream:
+    notifications sent while it was away are gone. aclose() (or a new loop) goes back to
+    STOPPED. Without Postgres it stays STOPPED and events stay in-process.
+    """
+
+    STOPPED = "stopped"
+    CONNECTING = "connecting"
+    LISTENING = "listening"
+    RETRYING = "retrying"
+
+
 class _Broker:
     LISTEN_WAIT_SECONDS = 5
 
@@ -62,17 +82,30 @@ class _Broker:
         self.queues: dict[str, set[asyncio.Queue]] = defaultdict(set)
         self.loop: asyncio.AbstractEventLoop | None = None
         self.listener: asyncio.Task | None = None
+        self.state = Listener.STOPPED
+        # Set exactly while LISTENING, for subscribers waiting on it.
         self.listening: asyncio.Event | None = None
+
+    def _enter(self, state: Listener) -> None:
+        was, self.state = self.state, state
+        if state is Listener.LISTENING:
+            self.listening.set()
+            if was is not Listener.CONNECTING:  # a reconnect, not the first LISTEN
+                self.resync()
+        elif self.listening is not None:
+            self.listening.clear()
 
     async def add(self, file_id: str, queue: asyncio.Queue) -> None:
         loop = asyncio.get_running_loop()
         if self.loop is not loop:  # first use, or a new loop (tests)
             self.loop, self.listener, self.listening = loop, None, asyncio.Event()
+            self.state = Listener.STOPPED
             self.queues.clear()
         self.queues[file_id].add(queue)
-        if self.listener is None and _uses_postgres():
+        if self.state is Listener.STOPPED and _uses_postgres():
+            self._enter(Listener.CONNECTING)
             self.listener = loop.create_task(self._listen())
-        if self.listener is not None:
+        if self.state is not Listener.STOPPED:
             # Don't return until LISTEN is active, or an edit landing in
             # between would be missed. If the database is slow, carry on: the
             # stream sends the current revision, and reconnects resync.
@@ -90,6 +123,7 @@ class _Broker:
             except asyncio.CancelledError:
                 pass
         self.loop = self.listener = self.listening = None
+        self.state = Listener.STOPPED
         self.queues.clear()
 
     def remove(self, file_id: str, queue: asyncio.Queue) -> None:
@@ -116,22 +150,19 @@ class _Broker:
         import psycopg
 
         delay = 1
-        first = True
         while True:
             try:
                 async with await psycopg.AsyncConnection.connect(_conninfo(), autocommit=True) as conn:
                     await conn.execute(f"LISTEN {CHANNEL}")
-                    self.listening.set()
-                    if not first:
-                        self.resync()
-                    first, delay = False, 1
+                    self._enter(Listener.LISTENING)
+                    delay = 1
                     async for note in conn.notifies():
                         file_id, _, revision = note.payload.partition(":")
                         self.dispatch(file_id, int(revision))
             except asyncio.CancelledError:
                 raise
             except Exception:
-                self.listening.clear()
+                self._enter(Listener.RETRYING)
                 log.warning("live updates: listener lost its connection; retrying in %ss", delay, exc_info=True)
                 await asyncio.sleep(delay)
                 delay = min(delay * 2, 30)

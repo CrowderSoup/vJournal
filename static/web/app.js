@@ -324,34 +324,55 @@
   if (!items || !items.dataset.eventsUrl || !window.EventSource) return;
   const label = badge?.querySelector("[data-live-text]");
 
-  const status = (state, text) => {
-    if (!badge) return;
-    badge.hidden = false;
-    badge.dataset.state = state;
-    if (label) label.textContent = text;
+  // connecting --open/revision--> live --error--> reconnecting --open/revision--> live
+  // connecting/reconnecting --error, given up--> closed --tab visible again--> connecting
+  // any --gone--> gone, for good: access was taken away, so stop asking.
+  const states = {
+    connecting: null, // the badge stays as it was until there's news
+    live: { badge: "live", text: "Live" },
+    reconnecting: { badge: "offline", text: "Reconnecting…" },
+    closed: { badge: "offline", text: "Reconnecting…" },
+    gone: { badge: "offline", text: "You no longer have access" },
   };
+  let state = "connecting";
   let source;
 
+  const enter = (next) => {
+    if (state === "gone") return;
+    state = next;
+    const shown = states[next];
+    if (!badge || !shown) return;
+    badge.hidden = false;
+    badge.dataset.state = shown.badge;
+    if (label) label.textContent = shown.text;
+  };
+
   function connect() {
+    enter("connecting");
     source = new EventSource(items.dataset.eventsUrl);
-    source.addEventListener("open", () => status("live", "Live"));
+    source.addEventListener("open", () => enter("live"));
     source.addEventListener("revision", (event) => {
-      status("live", "Live");
+      enter("live");
       if (Number(event.data) > Number(items.dataset.revision)) window.vjournalRefresh();
     });
     source.addEventListener("gone", () => {
       source.close();
-      status("offline", "You no longer have access");
+      enter("gone");
     });
-    // EventSource reconnects on its own; just say so while it does.
-    source.addEventListener("error", () => { if (source.readyState !== EventSource.OPEN) status("offline", "Reconnecting…"); });
+    // EventSource reconnects on its own; just say so while it does. CLOSED
+    // means it gave up (a 404, say): only coming back to the tab retries.
+    source.addEventListener("error", () => {
+      if (source.readyState === EventSource.CLOSED) enter("closed");
+      else if (source.readyState !== EventSource.OPEN) enter("reconnecting");
+    });
   }
 
   connect();
   // Phones suspend background tabs. Coming back, catch up straight away.
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState !== "visible") return;
-    if (source.readyState === EventSource.CLOSED) connect();
+    if (document.visibilityState !== "visible" || state === "gone") return;
+    // A suspended tab's stream can be closed without an error event.
+    if (state === "closed" || source.readyState === EventSource.CLOSED) connect();
     window.vjournalRefresh();
   });
 })();
@@ -408,14 +429,25 @@ function loadEditor(src) {
 (() => {
   const main = document.getElementById("main");
   let controller = null;
-  // The note, as it was before Edit. Null on a standalone /edit page.
+  // What the page is showing:
+  //   viewing --Edit--> opening --editor arrives--> editing --Cancel--> viewing
+  //   opening --fetch fails--> (follows the link to /edit)
+  //   editing --conflict or invalid--> editing (the server's editor, re-mounted)
+  //   editing --saved--> (the note reloads)
+  // A direct visit to /edit is standalone: there's no note to go back to, so
+  // Cancel follows its link. body.editing is set exactly when not viewing or opening.
+  let mode = document.querySelector("body.editing form[data-editor]") ? "standalone" : "viewing";
+  const enter = (next) => {
+    mode = next;
+    document.body.classList.toggle("editing", next === "editing" || next === "standalone");
+  };
+  // The note, as it was before Edit; only kept while editing.
   let savedView = null;
   let savedTitle = "";
   let savedScroll = 0;
-  let opening = false;
 
   function closeInPlace() {
-    if (savedView == null || !main) return false;
+    if (mode !== "editing" || !main) return false;
     const html = savedView;
     const title = savedTitle;
     const scroll = savedScroll;
@@ -423,7 +455,7 @@ function loadEditor(src) {
     controller?.abort();
     controller = null;
     main.innerHTML = html;
-    document.body.classList.remove("editing");
+    enter("viewing");
     if (title) document.title = title;
     window.scrollTo(0, scroll);
     return true;
@@ -543,7 +575,7 @@ function loadEditor(src) {
         if (html.includes("data-editor")) {
           submitting = false;
           main.innerHTML = html;
-          document.body.classList.add("editing");
+          enter(mode); // still editing, or standalone: refresh body.editing
           const title = main.querySelector("[data-editor-title]")?.getAttribute("data-editor-title");
           if (title) document.title = title;
           window.scrollTo(0, 0);
@@ -640,20 +672,18 @@ function loadEditor(src) {
   }
 
   async function openEditor(url) {
-    if (!main || opening || document.body.classList.contains("editing")) return;
-    opening = true;
+    if (!main || mode !== "viewing") return;
+    enter("opening");
     try {
       const resp = await fetch(url, { headers: { "X-Requested-With": "fetch" }, credentials: "same-origin", redirect: "manual" });
       if (resp.type === "opaqueredirect" || !resp.ok) { location.href = url; return; }
-      if (savedView == null) {
-        savedView = main.innerHTML;
-        savedTitle = document.title;
-        savedScroll = window.scrollY;
-      }
+      savedView = main.innerHTML;
+      savedTitle = document.title;
+      savedScroll = window.scrollY;
       main.innerHTML = await resp.text();
       const form = main.querySelector("form[data-editor]");
       if (!form) { location.href = url; return; }
-      document.body.classList.add("editing");
+      enter("editing");
       const title = main.querySelector("[data-editor-title]")?.getAttribute("data-editor-title");
       if (title) document.title = title;
       window.scrollTo(0, 0);
@@ -661,7 +691,7 @@ function loadEditor(src) {
     } catch (_) {
       location.href = url;
     } finally {
-      opening = false;
+      if (mode === "opening") enter("viewing");
     }
   }
 
@@ -673,8 +703,7 @@ function loadEditor(src) {
     openEditor(link.href);
   });
 
-  const standalone = document.querySelector("body.editing form[data-editor]");
-  if (standalone) mountEditor(standalone);
+  if (mode === "standalone") mountEditor(document.querySelector("form[data-editor]"));
 
   // A new note lands on ?edit=1. Drop the query before opening, so Back from
   // the note returns to where it was created, not to the editor.

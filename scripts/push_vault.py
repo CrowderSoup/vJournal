@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import enum
 import hashlib
 import io
 import json
@@ -281,6 +282,47 @@ def snapshot(root: Path) -> dict:
     return seen
 
 
+class Here(enum.Enum):
+    """The folder, as --watch sees it between syncs.
+
+        UNSYNCED --sync--> CLEAN --edited--> CHANGING --quiet for quiet_for--> SETTLED
+        CHANGING or SETTLED --edited again--> CHANGING (the quiet timer restarts)
+        CHANGING or SETTLED --edited back to how the last sync left it--> CLEAN
+        any --sync--> CLEAN
+    """
+
+    UNSYNCED = "unsynced"
+    CLEAN = "clean"
+    CHANGING = "changing"
+    SETTLED = "settled"
+
+
+class FolderWatch:
+    """Tracks Here from snapshots taken every poll."""
+
+    def __init__(self, root: Path, quiet_for: float):
+        self.root, self.quiet_for = root, quiet_for
+        self.synced_snap = None  # the folder as of the last sync
+        self.seen = None  # the folder as of the last look
+        self.changed_at = None  # when it last moved away from synced_snap
+
+    def look(self, now: float) -> Here:
+        if self.synced_snap is None:
+            return Here.UNSYNCED
+        current = snapshot(self.root)
+        if current != self.seen:  # moved since the last look: (re)start the quiet timer
+            self.changed_at = now if current != self.synced_snap else None
+            self.seen = current
+        if self.changed_at is None:
+            return Here.CLEAN
+        return Here.SETTLED if now - self.changed_at >= self.quiet_for else Here.CHANGING
+
+    def synced(self) -> None:
+        # Taken after the sync, so its own writes don't look like edits here.
+        self.synced_snap = self.seen = snapshot(self.root)
+        self.changed_at = None
+
+
 class Watcher:
     """--watch: sync when the folder settles after a change, when vJournal
     says something changed, and every `every` seconds anyway."""
@@ -297,24 +339,17 @@ class Watcher:
 
     def run(self) -> None:
         threading.Thread(target=self._listen, daemon=True).start()
-        synced_snap = None  # the folder as of the last sync
-        seen = None  # the folder as of the last look
-        changed_at = None  # when it last moved away from synced_snap
+        folder = FolderWatch(self.root, self.quiet_for)
         last_sync = retry_at = 0.0
         failures = 0
         while not self.stop.is_set():
             now = time.monotonic()
-            if synced_snap is not None:
-                current = snapshot(self.root)
-                if current != seen:  # moved since the last look: (re)start the quiet timer
-                    changed_at = now if current != synced_snap else None
-                    seen = current
-            settled = changed_at is not None and now - changed_at >= self.quiet_for
-            if synced_snap is None:
+            here = folder.look(now)
+            if here is Here.UNSYNCED:
                 reason = "start"
             elif self.remote.is_set():
                 reason = "vJournal"
-            elif settled:
+            elif here is Here.SETTLED:
                 reason = "here"
             elif now - last_sync >= self.every:
                 reason = "timer"
@@ -335,9 +370,8 @@ class Watcher:
                 else:
                     failures, retry_at = 0, 0.0
                     self.cursor = report.get("cursor")
-                    # Taken after the sync, so its own writes don't look like edits here.
-                    synced_snap = seen = snapshot(self.root)
-                    changed_at, last_sync = None, time.monotonic()
+                    folder.synced()
+                    last_sync = time.monotonic()
                     self.synced.set()
             self.stop.wait(self.poll)
 
