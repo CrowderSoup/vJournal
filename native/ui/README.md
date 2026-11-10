@@ -28,8 +28,8 @@ private endpoint capability or OAuth credentials to JavaScript.
 
 ## Included
 
-- The web app's look (vJournal `static/web/app.css`): its colours, Plus Jakarta Sans and
-  Literata (OFL, `static/fonts/`), logo and icons, light and dark. A sidebar on wide
+- The web app's look, from the same source (`@vjournal/theme`, `../../packages/theme`): its
+  colours, Plus Jakarta Sans and Literata (OFL), logo and icons, light and dark. A sidebar on wide
   windows, a drawer and floating bar on phones, a home screen with today's note and lists.
 - The web app's live-preview editor (`@vjournal/editor`, `../../packages/editor`, the
   same source the web app bundles): Markdown drawn as it reads, marks shown only

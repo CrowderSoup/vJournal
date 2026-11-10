@@ -1,8 +1,9 @@
 name: ui
 
-# The JavaScript: the shared editor (packages/), the native app's UI
-# (native/ui) and the web app's editor bundle (server/assets/editor). One npm
-# workspace, one lockfile at the root.
+# The JavaScript and the shared look: the editor and the theme (packages/),
+# the native app's UI (native/ui) and what the web app serves that is built
+# from the packages (server/assets/web). One npm workspace, one lockfile at
+# the root.
 on:
   push:
     branches: [main]
@@ -11,8 +12,9 @@ on:
       - "native/ui/**"
       - "native/src-tauri/**"
       - "native/crates/vj-model/tests/server-list-fixtures.json"
-      - "server/assets/editor/**"
-      - "server/static/web/editor.js"
+      - "server/assets/web/**"
+      - "server/static/web/**"
+      - "server/templates/web/_icons.html"
       - "package.json"
       - "package-lock.json"
       - ".forgejo/workflows/ui.yml"
@@ -22,8 +24,9 @@ on:
       - "native/ui/**"
       - "native/src-tauri/**"
       - "native/crates/vj-model/tests/server-list-fixtures.json"
-      - "server/assets/editor/**"
-      - "server/static/web/editor.js"
+      - "server/assets/web/**"
+      - "server/static/web/**"
+      - "server/templates/web/_icons.html"
       - "package.json"
       - "package-lock.json"
       - ".forgejo/workflows/ui.yml"
@@ -49,15 +52,19 @@ jobs:
           npm -w vj-ui run check
           npm -w vj-ui test
           npm -w vj-ui run build
-      # The web app serves a committed bundle (the image has no Node). Build
-      # it again and fail if the committed file isn't what the source makes.
-      - name: Web editor bundle is up to date
+      # The web app runs without Node, so what it serves from the packages is
+      # committed: the editor bundle, theme.css, the fonts, the logo and the
+      # icon sprite. Build them again and fail if the committed files aren't
+      # what the source makes.
+      - name: Web assets are up to date
         run: |
-          npm -w vjournal-editor run build
-          git diff --exit-code --stat -- server/static/web/editor.js || {
-            echo "server/static/web/editor.js is out of date: run 'npm -w vjournal-editor run build' and commit it."
+          npm -w vjournal-web-assets run build
+          changed=$(git status --porcelain -- server/static/web server/templates/web/_icons.html)
+          if [ -n "$changed" ]; then
+            echo "$changed"
+            echo "The web app's built assets are out of date: run 'npm -w vjournal-web-assets run build' and commit the result."
             exit 1
-          }
+          fi
       # The excluded native shell needs Rust >=1.90 and system WebKit/GTK.
       # Keep its source parse/format checked without claiming a native build.
       - name: Install rustfmt
