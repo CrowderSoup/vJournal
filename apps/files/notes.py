@@ -99,9 +99,8 @@ def write_file(
         if base_revision is not None and file.revision != base_revision:
             raise Conflict(file.revision)
         fields = []
-        restored = restore and file.deleted_at is not None
+        restored = restore and file.restore()
         if restored:
-            file.deleted_at = None
             fields.append("deleted_at")
 
         changed = current_sha256(file) != sha256(data)
@@ -118,7 +117,10 @@ def write_file(
 
 
 def mark_deleted(file: File) -> None:
-    """Soft delete, as for lists: the row, revisions, and objects stay."""
+    """Soft delete, as for lists: the row, revisions, and objects stay.
+
+    File.soft_delete() as one conditional UPDATE, so a file that's already
+    deleted keeps its deletion time."""
     now = timezone.now()
     File.objects.filter(pk=file.pk, deleted_at__isnull=True).update(deleted_at=now, updated_at=now)
 

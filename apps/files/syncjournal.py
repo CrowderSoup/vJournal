@@ -19,6 +19,7 @@ from __future__ import annotations
 import unicodedata
 from contextlib import contextmanager
 from contextvars import ContextVar
+from enum import Enum
 
 from django.conf import settings
 from django.db import models, transaction
@@ -415,25 +416,65 @@ def _reconcile_files(clock, file_ids):
                 )
                 version = old.metadata.get("version", 0) if old else 0
                 image = _image(base, seen_as, role, version)
-            if image is None:
-                if old is not None and old.metadata["role"] != "revoked":
-                    image = {**old.metadata, "role": "revoked"}
-                    writes.record(clock, user, pk, image, "share_change", old)
-                continue
-            if old is not None and old.metadata == image:
-                continue
-            if old is None:
-                op = "delete" if image["deleted"] else "create"
-            elif image["deleted"]:
-                op = "delete"
-            elif old.metadata["role"] != role:
-                op = "share_change"
-            elif old.metadata["path"] != image["path"]:
-                op = "move"
-            else:
-                op = "update"
-            writes.record(clock, user, pk, image, op, old)
+            step = transition(old.metadata if old else None, image)
+            if step is not None:
+                writes.record(clock, user, pk, step[1], step[0], old)
     writes.flush()
+
+
+# --- what one person last saw of one file -----------------------------------------
+#
+# Each (person, file) pair is a small state machine whose state is the image in
+# SyncFileState, and each transition is one ChangeLog row:
+#
+#   UNSEEN --create--> VISIBLE --delete--> DELETED --(share_change|update|move)--> VISIBLE
+#   UNSEEN --delete--> DELETED
+#   VISIBLE/DELETED --share_change--> REVOKED (access lost; the last image is kept)
+#   REVOKED --share_change--> VISIBLE, REVOKED --delete--> DELETED (access back)
+#
+# VISIBLE --(share_change|move|update)--> VISIBLE for a new role, path, or
+# anything else. UNSEEN is never re-entered: the row outlives the file and the
+# share, so a device can always learn it lost something.
+
+# The role an image carries once its person has lost access.
+REVOKED = "revoked"
+
+
+class Seen(Enum):
+    UNSEEN = "unseen"
+    VISIBLE = "visible"
+    DELETED = "deleted"
+    REVOKED = "revoked"
+
+
+def seen(image: dict | None) -> Seen:
+    """The state a person's last image of a file is in."""
+    if image is None:
+        return Seen.UNSEEN
+    if image["role"] == REVOKED:
+        return Seen.REVOKED
+    return Seen.DELETED if image["deleted"] else Seen.VISIBLE
+
+
+def transition(old: dict | None, image: dict | None) -> tuple[str, dict] | None:
+    """The journal op and image that take a person from `old` (their last
+    image, or None) to `image` (what they'd see now, or None without access).
+    None when nothing changes."""
+    if image is None:
+        if seen(old) in (Seen.UNSEEN, Seen.REVOKED):
+            return None
+        return "share_change", {**old, "role": REVOKED}
+    if old == image:
+        return None
+    if image["deleted"]:
+        return "delete", image
+    if seen(old) is Seen.UNSEEN:
+        return "create", image
+    if old["role"] != image["role"]:
+        return "share_change", image
+    if old["path"] != image["path"]:
+        return "move", image
+    return "update", image
 
 
 class _Writes:

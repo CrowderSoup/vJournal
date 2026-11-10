@@ -79,7 +79,7 @@ def oauth_token(request):
     if (
         family is not None
         and SyncDevice.objects.filter(
-            token_family=family, revoked_at__isnull=False
+            token_family=family, revoked_at__isnull=False  # SyncDevice.is_revoked
         ).exists()
     ):
         # Covers a registry revoke made outside DELETE (admin, shell) and any
@@ -354,7 +354,7 @@ def file(request, user, file_id):
                 if SyncFileState.objects.filter(user=user, file_id=file_id).exists():
                     raise PermissionDenied
                 raise File.DoesNotExist
-            if current.deleted_at is not None and role != permissions.OWNER:
+            if current.is_deleted and role != permissions.OWNER:
                 raise PermissionDenied
             image = metadata(user, current)
             if image is None:
@@ -365,8 +365,7 @@ def file(request, user, file_id):
         if request.method == "DELETE":
             if current.owner_id != user.pk:
                 raise PermissionDenied
-            if current.deleted_at is None:
-                current.deleted_at = timezone.now()
+            if current.soft_delete():
                 current.save(update_fields=["deleted_at", "updated_at"])
         else:
             path, kind, data = parsed
@@ -379,7 +378,7 @@ def file(request, user, file_id):
             )
             if (
                 current is not None
-                and current.deleted_at is not None
+                and current.is_deleted
                 and not body.get("restore", False)
             ):
                 raise ApiProblem(410, "explicit restore required")
@@ -425,8 +424,7 @@ def file(request, user, file_id):
                 ):
                     current.folder, current.name = folder, name
                     fields += ["folder", "name"]
-                if current.deleted_at is not None:
-                    current.deleted_at = None
+                if current.restore():
                     fields.append("deleted_at")
                 if fields:
                     current.save(update_fields=fields + ["updated_at"])
@@ -470,7 +468,7 @@ def _device_image(device):
         "ack_seq": device.ack_seq,
         "bases": device.pinned_bases,
         "folders": device.folders,
-        "revoked": device.revoked_at is not None,
+        "revoked": device.is_revoked,
     }
 
 
@@ -487,8 +485,8 @@ def device(request, user, device_id):
         if device is None:
             raise File.DoesNotExist
         if request.method == "DELETE":
-            device.revoked_at = timezone.now()
-            device.save(update_fields=["revoked_at"])
+            if device.revoke():
+                device.save(update_fields=["revoked_at"])
             if device.token_family is not None:
                 # Lost-device logout: the refresh token and every access token in
                 # the device's family stop working, not just its ACKs. Devices
@@ -547,7 +545,7 @@ def acknowledge(request, user, device_id):
         )
         if device is None:
             raise File.DoesNotExist
-        if device.revoked_at is not None:
+        if device.is_revoked:
             raise PermissionDenied
         if cursor > clock.watermark:
             raise ApiProblem(400, "ACK is ahead of watermark")

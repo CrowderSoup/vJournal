@@ -82,10 +82,8 @@ class File(SyncTrackedModel):
     revision = models.PositiveIntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
-    # Set when the owner deletes the list, or when import_notes finds a note
-    # or attachment gone from the vault. The row, its shares, and its
-    # revisions stay so it can be restored. Null means the file is live.
-    # Nothing here purges deleted files.
+    # The file's lifecycle: null while it's live, the time it was deleted
+    # otherwise. Change it only through soft_delete() and restore().
     deleted_at = models.DateTimeField(null=True, blank=True, db_index=True)
     # Where the owner's vault last had this file, and what it held: the
     # common ancestor the vault push compares both sides with (see
@@ -115,6 +113,46 @@ class File(SyncTrackedModel):
     @property
     def path(self) -> str:
         return f"{self.folder.path}/{self.name}" if self.folder_id else self.name
+
+    # --- lifecycle --------------------------------------------------------------
+    #
+    #            soft_delete()
+    #     LIVE ----------------> DELETED
+    #          <----------------
+    #              restore()
+    #
+    # The owner deletes a list or note, or import_notes finds a note or
+    # attachment gone from the vault. The row, its shares, and its revisions
+    # stay so it can be restored; nothing purges deleted files. A deleted file
+    # doesn't occupy its name, so restore() can collide with a live file on
+    # save (IntegrityError). Both transitions change only this instance; the
+    # caller saves "deleted_at" (and "updated_at").
+
+    class Lifecycle(models.TextChoices):
+        LIVE = "live"
+        DELETED = "deleted"
+
+    @property
+    def lifecycle(self) -> Lifecycle:
+        return self.Lifecycle.LIVE if self.deleted_at is None else self.Lifecycle.DELETED
+
+    @property
+    def is_deleted(self) -> bool:
+        return self.lifecycle is self.Lifecycle.DELETED
+
+    def soft_delete(self, when=None) -> bool:
+        """LIVE -> DELETED. False, and nothing changes, if it already is."""
+        if self.is_deleted:
+            return False
+        self.deleted_at = when or timezone.now()
+        return True
+
+    def restore(self) -> bool:
+        """DELETED -> LIVE. False, and nothing changes, if it already is."""
+        if not self.is_deleted:
+            return False
+        self.deleted_at = None
+        return True
 
     @property
     def storage_key(self) -> str:
@@ -306,10 +344,24 @@ class SyncDevice(models.Model):
     pinned_bases = models.JSONField(default=list)
     folders = models.JSONField(default=None, null=True)
     last_seen = models.DateTimeField(default=timezone.now)
+    # ACTIVE -> REVOKED, once: a revoked device never acknowledges again, and
+    # its token family stops authenticating (apps.files.syncapi.oauth_token).
+    # Null while active. Change it only through revoke().
     revoked_at = models.DateTimeField(null=True, blank=True)
     # The DOT refresh-token family the device registered with. Rotation keeps the
     # family, so revoking the device can end its tokens, not only its registry row.
     token_family = models.UUIDField(null=True, blank=True, db_index=True)
+
+    @property
+    def is_revoked(self) -> bool:
+        return self.revoked_at is not None
+
+    def revoke(self) -> bool:
+        """ACTIVE -> REVOKED. Revoking again keeps the first time and returns False."""
+        if self.is_revoked:
+            return False
+        self.revoked_at = timezone.now()
+        return True
 
 
 class SyncFileIdentity(models.Model):

@@ -28,7 +28,6 @@ from dataclasses import dataclass
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
-from django.utils import timezone
 
 from . import events, notes, permissions
 from .models import File, Folder, validate_name
@@ -145,7 +144,7 @@ def delete_note(user, file_id) -> dict:
         file = _get(file_id, lock=True)
         _require_owner(user, file, "delete")
         result = {"id": str(file.id), "path": display_path(user, file), "revision": file.revision}
-        file.deleted_at = timezone.now()
+        file.soft_delete()
         file.save(update_fields=["deleted_at", "updated_at"])
         _relink(file.owner)
     return result
@@ -159,7 +158,7 @@ def restore_note(user, file_id) -> NoteState:
             if permissions.grant_role(user, file) is not None:
                 raise PermissionDenied("only the owner can restore a note")
             raise File.DoesNotExist
-        file.deleted_at = None
+        file.restore()
         try:
             with sync_atomic():
                 file.save(update_fields=["deleted_at", "updated_at"])
