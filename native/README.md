@@ -1,10 +1,9 @@
 # vj — local-first vJournal client
 
-A Rust 1.85+ workspace for the vJournal headless sync client, plus an optional native-app scaffold. **Development preview, not
-ready for irreplaceable notes.** The Django app is [`../server`](../server/README.md); the executable
-mock server makes the contract testable without an account. The real supplied Django
-source has been reconciled, and opt-in server implementation patches plus a passing
-actual-CLI/Django E2E are in [server-patches/](server-patches/README.md). Nothing is deployed.
+A Rust 1.85+ workspace for the vJournal sync client (`vj`), and the Tauri app built on
+it. **Development preview, not ready for irreplaceable notes.** The server is
+[`../server`](../server/README.md), in this repository; native sync is on in production.
+The executable mock server makes the contract testable without an account.
 
 ## Laptop quickstart
 
@@ -57,7 +56,7 @@ To install the CLI:
 
 ```sh
 cargo install --path crates/vj-cli --locked
-# Only against a disposable patched Django instance; see server-patches/README.md:
+# Against a real server. Pilot with a disposable vault first:
 vj --vault "$HOME/vJournal-test" --server https://YOUR-SERVER/ login --name laptop
 vj --vault "$HOME/vJournal-test" sync --daemon
 ```
@@ -119,36 +118,29 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
-CI runs the same commands plus a build on Linux, macOS and Windows at Rust 1.85.1.
+CI (`.forgejo/workflows/native.yml`) runs the same commands plus a build at Rust 1.85.1,
+on Linux only: the macOS and Windows paths are not exercised.
 Dependencies and Cargo.lock are pinned for the MSRV. SQLite is bundled; HTTP uses rustls.
-Read [STATUS](docs/STATUS.md) for tested/stubbed/known issues, [API-CONTRACT](../server/docs/API-CONTRACT.md)
-for SOURCE/PATCH/PROPOSED verification labels, and [SERVER-CHANGES](docs/SERVER-CHANGES.md)
-for the implemented Django design and its production-scale/security caveats.
+Read [API-CONTRACT](../server/docs/API-CONTRACT.md) for the wire format and
+[NATIVE-SYNC](../server/docs/NATIVE-SYNC.md) for the server's design and its limits.
 See [RECOVERY](docs/RECOVERY.md) before manually changing sync state. Recovery storage has no
-GC yet; it grows with retained revisions. The full source spec/review notes are preserved
+GC yet; it grows with retained revisions. The original spec and review notes are preserved
 in `docs/`.
 
-## Real Django handoff
+## Against the real server
 
-Read [server-patches/README.md](server-patches/README.md) before applying. Eight reviewable
-patches add migrations, serialized journal/watermark, per-recipient snapshots/tombstones,
-metadata CAS, file/revision/device/SSE routes and a narrowly scoped DOT/oauthlib device
-compatibility bridge. Sync is disabled by default. Production review and real
-GC/expiry policy remain necessary. Durable ACK/base pins and folder preference
-persistence are patch 0008; device token-family revocation is patch 0009. The full
-Django suite passes on PostgreSQL, including the commit-watermark lock test.
-
-The patched server passed **516 tests, 31 PostgreSQL-only skips**, including a real
-`vj` subprocess against live HTTP, SQLite and local storage: device approval, refresh,
-initial pull, local/web merge, list toggle, revisions, no-op writes and device ACK. Run it yourself:
+The server side of native sync is `../server/apps/files` (`syncapi.py`,
+`syncjournal.py`, `native_oauth.py`). One test runs the real `vj` against it over live
+HTTP: device approval, token refresh, a byte-exact pull, a local/web merge and a list
+toggle. The `contract` workflow runs it on every change to either side. To run it yourself:
 
 ```sh
 cargo build -p vj-cli --locked
-# In your patched Django checkout:
-VJ_CLI=/absolute/path/to/vj/target/debug/vj uv run pytest -q apps/files/tests/test_sync_cli.py
+cd ../server
+VJ_CLI=$PWD/../native/target/debug/vj uv run pytest -q apps/files/tests/test_sync_cli.py
 ```
 
-No production data/accounts were used. Keep backups and pilot with disposable notes.
+Keep backups and pilot with disposable notes.
 
 The daemon now exposes [private typed app IPC](docs/IPC.md) for status/sync-now,
 files/conflicts/search/backlinks and hash-guarded note editing plus change events.
@@ -159,12 +151,12 @@ title-searchable metadata-only entries, download-on-open and clean-only crash-sa
 eviction. Folder changes never silently drop existing or dirty bytes.
 
 [Device retention support](docs/RETENTION.md) publishes durable cursors/base pins and
-folder choices to patched Django. Mock GC tests protect current/feed/pinned revisions
+folder choices to Django. Mock GC tests protect current/feed/pinned revisions
 and prove 410/offline recovery. Real-server and local recovery GC remain disabled/unimplemented.
 
-## Validation / handoff
+## Validation
 
-155 Rust tests (151 on Windows), 28 UI unit tests, frontend static build and zero-warning
-svelte-check; 516 Django tests pass, 31 PostgreSQL-only skips. The real CLI/Django E2E
-passes. Native desktop build/runtime and production Postgres/S3 validation remain open.
-Start with [Aaron's morning checklist](docs/STATUS.md#aarons-morning-checklist--in-order).
+CI runs the Rust tests, the UI tests and the real `vj` against Django on every change
+(see the [root README](../README.md)). The Tauri app runs on Linux and Android; macOS and
+Windows builds and S3 failure testing remain open. [STATUS](docs/STATUS.md) is the
+handoff record from November 9, 2026.

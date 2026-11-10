@@ -1,7 +1,12 @@
 # Handoff — November 9, 2026 (MST)
 
+> **A dated record.** This is the handoff as it stood on November 9, 2026, kept for
+> its checklist results. Since November 10 the client lives in the vJournal repository
+> (`native/`) beside the server (`server/`); the patch series it mentions merged and
+> was removed. Test counts and "open" items below are from that day.
+
 **Tested development foundation, not production-ready.** Do not start with irreplaceable
-notes. The repo now lives at `git.crowdersoup.com/CrowderSoup/vj` (GitHub copy retired).
+notes. The repo then lived at `git.crowdersoup.com/CrowderSoup/vj` (GitHub copy retired).
 The spec's week of zero-lost-edit daily use has **not** started.
 
 **Update, evening of November 9:** the native sync server is in vJournal `main` and on
@@ -142,8 +147,8 @@ installs a user service or changes a deployed server.
 
 ## Reference / box notes
 
-[API verification labels](../../server/docs/API-CONTRACT.md), [source findings](SOURCE-VERIFICATION.md),
-[server design](SERVER-CHANGES.md), [IPC](IPC.md), [selective sync](SELECTIVE-SYNC.md).
+[API contract](../../server/docs/API-CONTRACT.md),
+[server design](../../server/docs/NATIVE-SYNC.md), [IPC](IPC.md), [selective sync](SELECTIVE-SYNC.md).
 System builds/tests use Rust1.85.1 without rustup. Matching official rustfmt/clippy were
 installed; lint-only isolated sysroot avoids Debian metadata differences. Laptop/CI
 use normal documented commands, no box paths. Earlier box-tool interruption recovered;

@@ -1,4 +1,5 @@
-//! Port of supplied apps/files/listfmt.py (Nov 8 2026). See source-verification.md.
+//! Port of the server's apps/files/listfmt.py. The fixtures in tests/ are computed from
+//! it (server/scripts/list_fixtures.py), so the two cannot drift unnoticed.
 //! Raw round trips preserve bytes; `serialize` explicitly emits the server's canonical format.
 use crate::note::Frontmatter;
 use regex::Regex;

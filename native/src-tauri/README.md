@@ -6,7 +6,7 @@ Tauri 2.12 needs **Rust>=1.90**, while the core stays on 1.85. It has its own Ca
 **Linux (verified November 9 on Arch, aarch64, Rust 1.99, WebKitGTK 4.1):** `cargo
 clippy -D warnings` is clean, `npm --prefix ui run tauri:build` produces
 `target/release/vj-desktop`, and the release app connected over IPC to a daemon synced
-with patched Django on PostgreSQL: it listed the vault, opened a note from the switcher,
+with Django on PostgreSQL: it listed the vault, opened a note from the switcher,
 and an edit saved with Ctrl-S reached the server. `icons/icon.png` (window and tray icon) is the web app's logo, `ui/static/logo.svg`, rendered at 512px.
 
 **Tray (verified November 9 on Arch/Hyprland with a StatusNotifierItem bar):** signed
