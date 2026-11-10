@@ -4,6 +4,6 @@
   "workspaces": [
     "packages/*",
     "native/ui",
-    "server/assets/editor"
+    "server/assets/web"
   ]
 }

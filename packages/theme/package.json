@@ -1,0 +1,14 @@
+{
+  "name": "@vjournal/theme",
+  "private": true,
+  "version": "0.1.0",
+  "exports": {
+    "./theme.css": "./theme.css",
+    "./fonts.css": "./fonts.css",
+    "./tokens.css": "./tokens.css",
+    "./editor.css": "./editor.css",
+    "./icons.svg": "./icons.svg",
+    "./logo.svg": "./logo.svg",
+    "./fonts/LICENSE.md": "./fonts/LICENSE.md"
+  }
+}

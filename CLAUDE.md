@@ -6,18 +6,19 @@
 - `native/`: the `vj` Rust workspace, Tauri shell and Svelte UI. Read
   `native/CLAUDE.md` before changing anything there.
 - `packages/editor/`: the note editor's CodeMirror extensions, used by both the
-  web app and the native app. JavaScript is one npm workspace: `npm ci` at the
-  root, then `npm -w @vjournal/editor test`, `npm -w vj-ui test`.
+  web app and the native app.
+- `packages/theme/`: the fonts, colours, editor styling, icons and logo both
+  apps share. A colour, a font or an icon changes there, never in one app.
 
-The web app serves a committed bundle, `server/static/web/editor.js`. After
-changing `packages/editor` or `server/assets/editor`, run
-`npm -w vjournal-editor run build` and commit the result; CI fails if it is out of
-date. A changed bundle is a server change, so merging it deploys.
+JavaScript is one npm workspace: `npm ci` at the root, then
+`npm -w @vjournal/editor test`, `npm -w vj-ui test`.
 
-A merge to `main` that touches `server/` deploys to production
-(`.forgejo/workflows/server.yml`). Workflows are filtered by path: when a
-change in one directory needs checking by another's tests, add the path to that
-workflow's `paths`.
+The web app runs without Node, so what it serves from the packages is
+committed: `server/static/web/editor.js`, `theme.css`, `fonts/`,
+`icons/logo.svg` and `server/templates/web/_icons.html`. Never edit those.
+After changing `packages/` or `server/assets/web`, run
+`npm -w vjournal-web-assets run build` and commit the result; CI fails if they are
+out of date. Changed built files are a server change, so merging them deploys.
 
 The server is the source of truth for the wire format and the list grammar
 (`server/apps/files/syncapi.py`, `listfmt.py`, `server/docs/API-CONTRACT.md`).

@@ -1,5 +1,5 @@
 <script lang="ts">
-  // One of the symbols in Icons.svelte.
+  // One of the symbols in the shared icon set (Icons.svelte).
   let {
     name,
     size = '',

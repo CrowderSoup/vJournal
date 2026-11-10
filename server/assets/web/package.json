@@ -1,5 +1,5 @@
 {
-  "name": "vjournal-editor",
+  "name": "vjournal-web-assets",
   "private": true,
   "type": "module",
   "scripts": {
@@ -9,7 +9,8 @@
     "@codemirror/commands": "6.11.1",
     "@codemirror/state": "6.7.6",
     "@codemirror/view": "6.43.15",
-    "@vjournal/editor": "*"
+    "@vjournal/editor": "*",
+    "@vjournal/theme": "*"
   },
   "devDependencies": {
     "esbuild": "^0.28.2"

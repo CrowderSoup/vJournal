@@ -17,7 +17,9 @@ direct UI filesystem/HTTP access or OAuth tokens in the webview. The daemon owns
 Frontend: `npm ci` at the repository root (one npm workspace), then
 `npm --prefix ui run format:check`, `npm --prefix ui run check`, `npm --prefix ui test`,
 `npm --prefix ui run build`. The editor's CodeMirror extensions are ../packages/editor,
-shared with the web app: change them there, never copy them into ui.
+shared with the web app: change them there, never copy them into ui. Fonts, colours,
+editor styling, icons and the logo are ../packages/theme, also shared; ui/src/app.css is
+only the app's own layout and components.
 SvelteKit3 config is in ui/vite.config.ts, #lib subpath imports, TypeScript6.
 Never use export-let/$: legacy reactivity. Keep dirty buffers and exact CAS hashes;
 no implicit autosave/reload over edits. Mock browser state is memory-only, not real sync.

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import logo from '@vjournal/theme/logo.svg';
   import Editor from '#lib/Editor.svelte';
   import Icon from '#lib/Icon.svelte';
   import ListView from '#lib/ListView.svelte';
@@ -605,7 +606,7 @@
     {@render hills()}
     <main class="solo">
       <div class="solo-card">
-        <h1 class="wordmark"><img src="/logo.svg" alt="" />vJournal</h1>
+        <h1 class="wordmark"><img src={logo} alt="" />vJournal</h1>
         {@render messages()}
         {#if signingIn || starting}
           {#if starting}
@@ -730,7 +731,7 @@
     <nav class="sidebar" aria-label="Notes">
       <div class="brand-row">
         <button class="brand" onclick={home}
-          ><img src="/logo.svg" alt="" />vJournal</button
+          ><img src={logo} alt="" />vJournal</button
         ><button
           class="round ghost narrow-only"
           aria-label="Close"
@@ -918,7 +919,7 @@
           <main class="main home">
             {@render messages()}
             <div class="hero">
-              <h1 class="wordmark"><img src="/logo.svg" alt="" />vJournal</h1>
+              <h1 class="wordmark"><img src={logo} alt="" />vJournal</h1>
               <label class="searchbox"
                 ><Icon name="search" /><input
                   type="search"
