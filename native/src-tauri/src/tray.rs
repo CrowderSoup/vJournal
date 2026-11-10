@@ -15,7 +15,7 @@ use tauri::{
     AppHandle, Emitter, Manager, State, Wry,
 };
 use tauri_plugin_autostart::ManagerExt;
-use vj_ipc::{Call, Client, Event};
+use vj_ipc::{Call, Client, Event, SyncState};
 
 use crate::embedded;
 
@@ -176,16 +176,16 @@ async fn follow(app: AppHandle, vault: PathBuf) {
                 });
                 // Until the engine reports, go by what is waiting to upload.
                 let mut state = match client.status().await {
-                    Ok(status) if status.queued > 0 => Some("queued".to_string()),
-                    Ok(_) => Some("idle".to_string()),
+                    Ok(status) if status.queued > 0 => Some(SyncState::Queued),
+                    Ok(_) => Some(SyncState::Idle),
                     Err(_) => None,
                 };
                 loop {
-                    set(&app, &label(&app, state.as_deref(), synced));
+                    set(&app, &label(&app, state, synced));
                     tokio::select! {
                         event = events.recv() => match event {
                             Some(Event::SyncStatus { state: new }) => {
-                                if new == "idle" {
+                                if new == SyncState::Idle {
                                     synced = Some(Instant::now());
                                 }
                                 state = Some(new);
@@ -204,23 +204,24 @@ async fn follow(app: AppHandle, vault: PathBuf) {
     }
 }
 
-fn label(app: &AppHandle, state: Option<&str>, synced: Option<Instant>) -> String {
+/// `None` until the engine has said anything.
+fn label(app: &AppHandle, state: Option<SyncState>, synced: Option<Instant>) -> String {
     match state {
-        Some("syncing") => "Syncing…".into(),
-        Some("queued") => "Changes waiting to sync".into(),
+        Some(SyncState::Syncing) => "Syncing…".into(),
+        Some(SyncState::Queued) => "Changes waiting to sync".into(),
         // The problem is only this app's engine's; a daemon reports its own.
-        Some("paused") => match problem(app).filter(|_| embedded::running(&app.state())) {
+        Some(SyncState::Paused) => match problem(app).filter(|_| embedded::running(&app.state())) {
             Some(problem) => problem,
             None => "Sync paused, retrying soon".into(),
         },
-        Some("idle") => match synced.map(|at| at.elapsed().as_secs() / 60) {
+        Some(SyncState::Idle) => match synced.map(|at| at.elapsed().as_secs() / 60) {
             None => "Up to date".into(),
             Some(0) => "Up to date, synced just now".into(),
             Some(1) => "Up to date, synced 1 min ago".into(),
             Some(minutes) if minutes < 120 => format!("Up to date, synced {minutes} min ago"),
             Some(minutes) => format!("Up to date, synced {} h ago", minutes / 60),
         },
-        _ => "Sync is on".into(),
+        Some(SyncState::Disconnected | SyncState::Unknown) | None => "Sync is on".into(),
     }
 }
 

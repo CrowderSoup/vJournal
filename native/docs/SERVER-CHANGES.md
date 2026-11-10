@@ -38,10 +38,13 @@ are covered; MCP's outer transaction acquires the clock before any file lock. Cu
 raw SQL outside these hooks is unsupported. User/ACL changes are also reconciled when
 a native request constructs its feed/snapshot.
 
-**Scaling caveat:** correctness-first reconciliation currently walks all active users
-x files, resolves inherited/list-note ACLs and reads storage under one global lock.
-This is not a production-scale design. Replace it with targeted recipient deltas and
-staged immutable uploads, preserving lock order and watermark/commit atomicity. Storage
+**Scaling (resolved upstream, vJournal #42):** tracked writes mark the files they touch
+and the outermost `sync_atomic` reconciles only those (a folder stands for everything
+under it, a list for its item-notes folders), with bulk journal writes. Writes that
+bypass the tracked models are caught up by `reconcile_native_sync`, which deploys run
+in 200-file chunks. Each person's journal image follows the explicit
+`syncjournal.transition` table (UNSEEN -> VISIBLE <-> DELETED, either -> REVOKED and
+back); the client's receiving side is `vj_sync::engine::Step`. Storage
 and SQL are not one transaction: failed uploads can leave orphan objects. No orphan GC
 runs. Never reuse an identity or overwrite an already-published revision object.
 

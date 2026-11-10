@@ -108,7 +108,7 @@ pub enum Event {
         path: String,
     },
     SyncStatus {
-        state: String,
+        state: SyncState,
     },
     Conflict {
         path: String,
@@ -117,6 +117,31 @@ pub enum Event {
     Lagged {
         missed: u64,
     },
+}
+/// The engine's sync loop, as `sync_status` events report it.
+///
+/// ```text
+///   IDLE, PAUSED --a call that wakes sync (edit, sync_now, folders)--> QUEUED
+///   IDLE, PAUSED, QUEUED --sync starts (also timer, nudge, file watch)--> SYNCING
+///   SYNCING --ok--> IDLE
+///   SYNCING --failed--> PAUSED (retried after a backoff, or sooner if woken)
+/// ```
+///
+/// Calls are served between syncs, so QUEUED never interrupts SYNCING.
+/// `Disconnected` is never sent by an engine: the app reports it once a
+/// subscription ends, and nothing follows on that subscription. A window
+/// treats it as final until it connects again.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncState {
+    Idle,
+    Queued,
+    Syncing,
+    Paused,
+    Disconnected,
+    /// A state from a newer engine than this app.
+    #[serde(other)]
+    Unknown,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RpcError {
@@ -721,7 +746,7 @@ mod tests {
                 path: "é.md".into(),
             },
             Event::SyncStatus {
-                state: "idle".into(),
+                state: SyncState::Idle,
             },
             Event::Conflict {
                 path: "Conflicts/A.md".into(),
@@ -748,6 +773,33 @@ mod tests {
         let error = client.status().await.unwrap_err();
         assert_eq!(error.downcast_ref::<RpcError>().unwrap().code, -32001);
         assert!(server.requests.is_empty());
+    }
+    #[test]
+    fn sync_states_keep_their_wire_names() {
+        for (state, name) in [
+            (SyncState::Idle, "idle"),
+            (SyncState::Queued, "queued"),
+            (SyncState::Syncing, "syncing"),
+            (SyncState::Paused, "paused"),
+            (SyncState::Disconnected, "disconnected"),
+        ] {
+            let event = serde_json::json!({"type": "sync_status", "state": name});
+            assert_eq!(
+                serde_json::to_value(Event::SyncStatus { state }).unwrap(),
+                event
+            );
+            assert_eq!(
+                serde_json::from_value::<Event>(event).unwrap(),
+                Event::SyncStatus { state }
+            );
+        }
+        let newer = serde_json::json!({"type": "sync_status", "state": "indexing"});
+        assert_eq!(
+            serde_json::from_value::<Event>(newer).unwrap(),
+            Event::SyncStatus {
+                state: SyncState::Unknown
+            }
+        );
     }
     #[tokio::test]
     async fn unicode_and_escaped_note_payload_roundtrip() {
@@ -831,7 +883,7 @@ mod tests {
         let mut events = client.events().await.unwrap();
         for _ in 0..200 {
             server.emit(Event::SyncStatus {
-                state: "working".into(),
+                state: SyncState::Syncing,
             });
         }
         assert!(matches!(events.next().await.unwrap(),Some(Event::Lagged {missed}) if missed>0));

@@ -7,6 +7,13 @@
   import { buildTree } from '#lib/tree.ts';
   import { ftsQuery } from '#lib/list.ts';
   import {
+    badge,
+    reported,
+    requested,
+    type Connection,
+    type SyncState,
+  } from '#lib/sync.ts';
+  import {
     embeddedInfo,
     embeddedLogin,
     embeddedSetFolder,
@@ -29,8 +36,7 @@
   } from '#lib/types.ts';
   let vault = $state('');
   let connectedVault = $state('');
-  let connected = $state(false);
-  let connecting = $state(false);
+  let connection = $state<Connection>('offline');
   let demo = $state(true);
   // The engine inside the app: phones always, computers when chosen.
   let embedded = $state<EmbeddedInfo | null>(null);
@@ -58,7 +64,7 @@
   let error = $state('');
   let saving = $state(false);
   let loading = $state(false);
-  let syncState = $state('idle');
+  let syncState = $state<SyncState>('idle');
   let remoteChanged = $state(false);
   let filter = $state('');
   let conflictOnly = $state(false);
@@ -115,15 +121,7 @@
     const path = `Daily/${now.getFullYear()}/${pad(now.getMonth() + 1)}/${pad(now.getDate())}.md`;
     return entries.find((entry) => entry.path === path);
   });
-  const syncInfo = $derived.by(() => {
-    if (syncState === 'syncing') return { text: 'Syncing…', dot: 'busy' };
-    if (syncState === 'queued' || status.queued)
-      return { text: 'Waiting to sync', dot: 'busy' };
-    if (syncState === 'paused') return { text: 'Sync paused', dot: 'off' };
-    if (syncState === 'disconnected')
-      return { text: 'Not syncing', dot: 'off' };
-    return { text: demo ? 'Demo vault' : 'Synced', dot: '' };
-  });
+  const syncInfo = $derived(badge(syncState, status.queued, demo));
   /** Back to the home screen. Unsaved text stays in its draft. */
   function home() {
     query = '';
@@ -268,7 +266,7 @@
     error = '';
     try {
       await rpc({ method: 'sync_now' });
-      if (syncState !== 'syncing') syncState = 'queued';
+      syncState = requested(syncState);
       await refresh();
     } catch (cause) {
       error = describe(cause);
@@ -302,7 +300,8 @@
     }
   }
   function event(message: DaemonEvent) {
-    if (message.type === 'sync_status') syncState = message.state;
+    if (message.type === 'sync_status')
+      syncState = reported(syncState, message.state);
     if (message.type === 'file_changed' || message.type === 'conflict')
       void reloadClean(message.path);
     if (refreshTimer) clearTimeout(refreshTimer);
@@ -324,8 +323,7 @@
     opening++;
     cancel();
     if (refreshTimer) clearTimeout(refreshTimer);
-    connecting = true;
-    connected = false;
+    connection = 'connecting';
     error = '';
     note = null;
     buffer = '';
@@ -348,7 +346,7 @@
         return;
       }
       cancel = subscription;
-      connected = true;
+      connection = 'online';
       const policy = await rpc<string[] | null>({ method: 'get_folders' });
       allFolders = policy === null;
       picks = (policy ?? []).join('\n');
@@ -356,7 +354,8 @@
     } catch (cause) {
       if (own === session) error = describe(cause);
     } finally {
-      if (own === session) connecting = false;
+      if (own === session && connection === 'connecting')
+        connection = 'offline';
     }
   }
   async function applyFolders() {
@@ -374,7 +373,7 @@
         },
       });
       settings = false;
-      syncState = 'queued';
+      syncState = requested(syncState);
       await refresh();
     } catch (cause) {
       error = describe(cause);
@@ -468,12 +467,14 @@
     }, 120);
     return () => clearTimeout(timer);
   });
+  // A function, so a check after an await re-reads it.
+  const online = () => connection === 'online';
   const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
   async function connectEmbedded() {
     // The first sync after sign-in downloads every note, and calls wait behind
     // it, so keep trying while the engine runs instead of failing.
     starting = 'Starting sync…';
-    for (let attempt = 0; attempt < 120 && !connected; attempt++) {
+    for (let attempt = 0; attempt < 120 && !online(); attempt++) {
       const info = await embeddedInfo();
       if (!info) break;
       embedded = info;
@@ -483,7 +484,7 @@
       }
       vault = info.vault;
       await connect();
-      if (connected) break;
+      if (online()) break;
       error = '';
       starting = 'Downloading your notes…';
       await pause(2000);
@@ -599,7 +600,7 @@
     </div>{/if}
 {/snippet}
 
-{#if !connected}
+{#if connection !== 'online'}
   <div class="scene">
     {@render hills()}
     <main class="solo">
@@ -697,8 +698,10 @@
                   placeholder="/home/you/vJournal"
                   required
                 /></label
-              >{/if}<button class="btn wide" disabled={connecting}
-              >{connecting
+              >{/if}<button
+              class="btn wide"
+              disabled={connection === 'connecting'}
+              >{connection === 'connecting'
                 ? 'Connecting…'
                 : demo
                   ? 'Open the demo vault'
@@ -972,7 +975,7 @@
   </div>
 {/if}
 
-{#if switcher && connected}<dialog
+{#if switcher && connection === 'online'}<dialog
     class="sheet top switcher"
     use:modal
     oncancel={() => (switcher = false)}

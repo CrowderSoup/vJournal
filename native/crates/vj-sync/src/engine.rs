@@ -132,14 +132,7 @@ impl Engine {
                 state.meta.path = p.clone();
             }
             state.local_hash = h;
-            state.state = if state.local_hash != state.meta.content_hash
-                || state.meta.revision == 0
-                || state.meta.path != state.base_path
-            {
-                State::Dirty
-            } else {
-                State::Clean
-            };
+            state.state = State::scanned(&state.meta, &state.base_path, &state.local_hash);
             if previous_path != state.meta.path
                 || previous_hash != state.local_hash
                 || previous_state != state.state
@@ -399,15 +392,6 @@ impl Engine {
     }
     async fn apply_remote(&mut self, meta: FileMeta, report: &mut SyncReport) -> Result<()> {
         let old = self.index.get(&meta.id.to_string())?;
-        if old.as_ref().is_some_and(|f| {
-            if f.meta.version > 0 && meta.version > 0 {
-                f.meta.version > meta.version
-            } else {
-                f.meta.revision > meta.revision
-            }
-        }) {
-            return Ok(());
-        }
         let local = if let Some(f) = &old {
             self.vault.read(&f.meta.path)?
         } else {
@@ -419,30 +403,11 @@ impl Engine {
                 .is_some_and(|b| hash(b) != f.meta.content_hash)
                 || f.meta.path != f.base_path
         });
-        if meta.role == Role::Revoked {
-            if edited {
-                if let Some(bytes) = &local {
-                    self.save_conflict(&meta, bytes, report)?;
-                }
-            }
-            if let Some(f) = old {
-                self.vault.remove(&f.meta.path)?;
-                self.index.remove(&meta.id.to_string())?;
-            }
-            return Ok(());
-        }
-        if meta.deleted {
-            if edited && meta.role != Role::Owner {
-                if let Some(bytes) = &local {
-                    self.save_conflict(&meta, bytes, report)?;
-                }
-                if let Some(f) = old {
-                    self.vault.remove(&f.meta.path)?;
-                    self.index.remove(&meta.id.to_string())?;
-                }
-                return Ok(());
-            }
-            if edited {
+        let selected = self.selected(&meta.path).ok();
+        match step(old.as_ref(), &meta, edited, selected)? {
+            Step::Stale | Step::Unchanged => return Ok(()),
+            Step::Forget => return self.forget(&meta, old, local, edited, report),
+            Step::Restore => {
                 if let (Some(bytes), Some(f)) = (local, old) {
                     let body = WriteRequest {
                         path: f.meta.path.clone(),
@@ -457,40 +422,18 @@ impl Engine {
                     self.install(doc, Some(&f.meta.path), State::Clean)?;
                     report.pushed += 1;
                 }
-            } else if let Some(f) = old {
-                self.vault.remove(&f.meta.path)?;
-                self.index.remove(&meta.id.to_string())?;
+                return Ok(());
             }
-            return Ok(());
-        }
-        if path::normalize(&meta.path).is_err() && path::normalize_for(&meta.path, false).is_ok() {
-            // A fine name elsewhere that this system can't hold (e.g. `?` on
-            // Windows). Skip only this file: any local copy stays where it is,
-            // and the rest of the batch still syncs instead of retrying forever.
-            // A path unsafe everywhere (`..`, `.vj`) still stops the sync below.
-            report.skipped.push(meta.path.clone());
-            return Ok(());
-        }
-        if old.as_ref().is_some_and(|f| {
-            f.meta.revision == meta.revision && f.meta.content_hash != meta.content_hash
-        }) {
-            bail!("server mutated content hash without a revision increment");
-        }
-        if old.as_ref().is_some_and(|f| {
-            f.meta.revision == meta.revision
-                && f.meta.version == meta.version
-                && f.meta.role == meta.role
-                && f.base_path == meta.path
-                && (f.state != State::MetadataOnly || !self.selected(&meta.path).unwrap_or(true))
-        }) {
-            return Ok(());
-        }
-        if old.as_ref().is_none_or(|f| f.state == State::MetadataOnly)
-            && !self.selected(&meta.path)?
-        {
-            self.ensure_target(&meta.path, meta.id, None)?;
-            self.index.save_metadata(&meta)?;
-            return Ok(());
+            Step::Skip => {
+                report.skipped.push(meta.path.clone());
+                return Ok(());
+            }
+            Step::Track => {
+                self.ensure_target(&meta.path, meta.id, None)?;
+                self.index.save_metadata(&meta)?;
+                return Ok(());
+            }
+            Step::Fetch => {}
         }
         let remote = match self.fetch(&meta).await {
             Ok(remote) => remote,
@@ -500,16 +443,7 @@ impl Engine {
                     .is_some_and(|e| matches!(e,ApiError::Status(s) if s.as_u16()==403)) =>
             {
                 // A later ACL revocation may invalidate historical events still in this page.
-                if edited {
-                    if let Some(bytes) = &local {
-                        self.save_conflict(&meta, bytes, report)?;
-                    }
-                }
-                if let Some(f) = old {
-                    self.vault.remove(&f.meta.path)?;
-                    self.index.remove(&meta.id.to_string())?;
-                }
-                return Ok(());
+                return self.forget(&meta, old, local, edited, report);
             }
             Err(error) => return Err(error),
         };
@@ -559,6 +493,27 @@ impl Engine {
             self.install(remote, None, State::Clean)?;
         }
         report.pulled += 1;
+        Ok(())
+    }
+    /// The file is no longer this device's to hold: keep any edits as a
+    /// conflict copy, then drop the file and its row.
+    fn forget(
+        &mut self,
+        meta: &FileMeta,
+        old: Option<FileState>,
+        local: Option<Vec<u8>>,
+        edited: bool,
+        report: &mut SyncReport,
+    ) -> Result<()> {
+        if edited {
+            if let Some(bytes) = &local {
+                self.save_conflict(meta, bytes, report)?;
+            }
+        }
+        if let Some(f) = old {
+            self.vault.remove(&f.meta.path)?;
+            self.index.remove(&meta.id.to_string())?;
+        }
         Ok(())
     }
     fn ensure_target(&self, path: &str, id: Uuid, old_path: Option<&str>) -> Result<()> {
@@ -861,6 +816,89 @@ impl Engine {
     }
 }
 use crate::merge;
+
+/// What this device does with one remote image of a file.
+///
+/// The server journals each person's view of a file as a small machine
+/// (vJournal `syncjournal.Seen`): UNSEEN -> VISIBLE <-> DELETED, either ->
+/// REVOKED and back again. These are the receiving side's moves, decided from
+/// the image, what this device holds, and whether it holds edits;
+/// `Engine::apply_remote` carries them out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// Older than what's held: a replay, or a reordered page.
+    Stale,
+    /// REVOKED, or DELETED with nothing of ours to restore: edits go to a
+    /// conflict copy, then the file and its row go.
+    Forget,
+    /// DELETED, but this device owns it and holds edits: they win, so push
+    /// them back with an explicit restore.
+    Restore,
+    /// VISIBLE under a name fine elsewhere that this system can't hold (e.g.
+    /// `?` on Windows): skip only this file, and any local copy stays put.
+    Skip,
+    /// VISIBLE, and nothing this device holds would change.
+    Unchanged,
+    /// VISIBLE outside the selected folders: hold its metadata only.
+    Track,
+    /// VISIBLE: fetch the revision, then install or merge it.
+    Fetch,
+}
+
+/// `selected` is whether the image's path is in the selected folders, `None`
+/// if the path can't be judged.
+fn step(
+    old: Option<&FileState>,
+    meta: &FileMeta,
+    edited: bool,
+    selected: Option<bool>,
+) -> Result<Step> {
+    if old.is_some_and(|f| {
+        if f.meta.version > 0 && meta.version > 0 {
+            f.meta.version > meta.version
+        } else {
+            f.meta.revision > meta.revision
+        }
+    }) {
+        return Ok(Step::Stale);
+    }
+    if meta.role == Role::Revoked {
+        return Ok(Step::Forget);
+    }
+    if meta.deleted {
+        return Ok(if edited && meta.role == Role::Owner {
+            Step::Restore
+        } else {
+            Step::Forget
+        });
+    }
+    // A path unsafe everywhere (`..`, `.vj`) still stops the sync, at fetch.
+    if path::normalize(&meta.path).is_err() && path::normalize_for(&meta.path, false).is_ok() {
+        return Ok(Step::Skip);
+    }
+    if old.is_some_and(|f| {
+        f.meta.revision == meta.revision && f.meta.content_hash != meta.content_hash
+    }) {
+        bail!("server mutated content hash without a revision increment");
+    }
+    if old.is_some_and(|f| {
+        f.meta.revision == meta.revision
+            && f.meta.version == meta.version
+            && f.meta.role == meta.role
+            && f.base_path == meta.path
+            && (f.state != State::MetadataOnly || !selected.unwrap_or(true))
+    }) {
+        return Ok(Step::Unchanged);
+    }
+    if old.is_none_or(|f| f.state == State::MetadataOnly) {
+        match selected {
+            Some(false) => return Ok(Step::Track),
+            Some(true) => {}
+            None => bail!("invalid server path {}", meta.path),
+        }
+    }
+    Ok(Step::Fetch)
+}
 fn new_state(path: &str, kind: Kind, bytes: &[u8]) -> FileState {
     FileState {
         meta: FileMeta {
@@ -1036,5 +1074,122 @@ mod recovery_tests {
         }
         assert!(Engine::open(d.path(), api(), "test").is_err());
         assert!(!d.path().join("N.md").exists());
+    }
+}
+
+#[cfg(test)]
+mod step_tests {
+    use super::*;
+    fn image(f: impl FnOnce(&mut FileMeta)) -> FileMeta {
+        let mut meta = FileMeta {
+            title: None,
+            version: 5,
+            id: Uuid::nil(),
+            path: "Plan.md".into(),
+            kind: Kind::Note,
+            revision: 2,
+            content_hash: hash(b"base"),
+            modified_at: 0,
+            role: Role::Owner,
+            deleted: false,
+        };
+        f(&mut meta);
+        meta
+    }
+    fn held(state: State) -> FileState {
+        FileState {
+            meta: image(|_| {}),
+            base_path: "Plan.md".into(),
+            base_content: b"base".to_vec(),
+            local_hash: hash(b"base"),
+            state,
+        }
+    }
+    #[test]
+    fn step_table() {
+        use Step::*;
+        let clean = held(State::Clean);
+        let lazy = held(State::MetadataOnly);
+        let newer = |m: &mut FileMeta| {
+            m.version = 6;
+            m.revision = 3;
+            m.content_hash = hash(b"new");
+        };
+        let cases = [
+            // UNSEEN on this device
+            (None, image(|_| {}), false, Some(true), Fetch),
+            (None, image(|_| {}), false, Some(false), Track),
+            (None, image(|m| m.deleted = true), false, None, Forget),
+            (None, image(|m| m.role = Role::Revoked), false, None, Forget),
+            // "Who dis?" is only unholdable on Windows.
+            (
+                None,
+                image(|m| m.path = "Who dis?.md".into()),
+                false,
+                Some(true),
+                if cfg!(windows) { Skip } else { Fetch },
+            ),
+            // held, and the image is VISIBLE
+            (Some(&clean), image(|_| {}), false, Some(true), Unchanged),
+            (Some(&clean), image(newer), false, Some(true), Fetch),
+            (
+                Some(&clean),
+                image(|m| m.version = 4),
+                false,
+                Some(true),
+                Stale,
+            ),
+            (
+                Some(&clean),
+                image(|m| m.role = Role::Read),
+                false,
+                Some(true),
+                Fetch,
+            ),
+            (Some(&lazy), image(|_| {}), false, Some(false), Unchanged),
+            (Some(&lazy), image(|_| {}), false, Some(true), Fetch),
+            (Some(&lazy), image(newer), false, Some(false), Track),
+            // held, and the image is DELETED or REVOKED
+            (
+                Some(&clean),
+                image(|m| m.deleted = true),
+                true,
+                None,
+                Restore,
+            ),
+            (
+                Some(&clean),
+                image(|m| {
+                    m.deleted = true;
+                    m.role = Role::Write;
+                }),
+                true,
+                None,
+                Forget,
+            ),
+            (
+                Some(&clean),
+                image(|m| m.role = Role::Revoked),
+                true,
+                None,
+                Forget,
+            ),
+        ];
+        for (old, meta, edited, selected, want) in cases {
+            assert_eq!(
+                step(old, &meta, edited, selected).unwrap(),
+                want,
+                "{meta:?}"
+            );
+        }
+    }
+    #[test]
+    fn step_refuses_a_changed_hash_at_the_same_revision() {
+        let clean = held(State::Clean);
+        let meta = image(|m| m.content_hash = hash(b"other"));
+        assert!(step(Some(&clean), &meta, false, Some(true)).is_err());
+        // Unsafe everywhere: never skipped quietly, so the sync stops.
+        let meta = image(|m| m.path = "../Plan.md".into());
+        assert!(step(None, &meta, false, None).is_err());
     }
 }
