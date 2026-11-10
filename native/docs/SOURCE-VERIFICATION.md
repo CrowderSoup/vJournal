@@ -4,6 +4,8 @@ Inspected November 8, 2026 (MST). Server source is kept local, not vendored or u
 A local-only pristine git baseline exists at `/workspace/vjournal-src/vjournal`.
 Eight implementation commits are exported as diffs in `server-patches/`; a clean
 `git am` onto the pristine local baseline reproduces the tested tree.
+Since November 9 the series is merged into vJournal `main` (PR #39), so PATCH items are
+now upstream source there; the labels below record what was verified at the time.
 
 ## Verified against source
 

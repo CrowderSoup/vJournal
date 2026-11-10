@@ -1,5 +1,11 @@
 # Native sync server patch series
 
+> **Historical.** This series merged into vJournal `main` on November 9 (PR #39) and is
+> deployed with `NATIVE_SYNC_ENABLED=true` (#43). vJournal `main` is now the source of
+> truth, including later work not exported here: incremental reconcile (#42), which
+> replaces the full fan-out described under "Migrations and invariants", and the
+> explicit state machines commit. Don't `git am` these onto a current vJournal.
+
 These are **implementation diffs only** against the vJournal Django app. Since
 November 9 they are cut from the `crowdersoup/native-sync` branch of
 `git.crowdersoup.com/CrowderSoup/vJournal`, based on upstream `main` at `6dff643`.

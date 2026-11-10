@@ -2,9 +2,16 @@
 
 **Tested development foundation, not production-ready.** Do not start with irreplaceable
 notes. The repo now lives at `git.crowdersoup.com/CrowderSoup/vj` (GitHub copy retired).
-Server changes live on the vJournal branch `crowdersoup/native-sync` (PR, **not merged**:
-a merge to vJournal `main` deploys). No deployment, real vault, collaborator or Android
-code was changed. The spec's week of zero-lost-edit daily use has **not** started.
+The spec's week of zero-lost-edit daily use has **not** started.
+
+**Update, evening of November 9:** the native sync server is in vJournal `main` and on
+in production. PR #39 merged it, #42 replaced the all-users x all-files reconcile with
+incremental reconcile (plus a `reconcile_native_sync` catch-up the deploy runs), and #43
+set `NATIVE_SYNC_ENABLED=true`. The native app runs on the Android phone. The server's
+"make implicit state machines explicit" commit changed no wire format; the client
+already handled every transition its journal table spells out (restore arrives as
+`update`, `role: "revoked"` keeps the last image, revoked can come back as
+`share_change` or `delete`). The checklist below is the morning's record.
 
 ## Yesterday's checklist — results
 
@@ -36,9 +43,7 @@ code was changed. The spec's week of zero-lost-edit daily use has **not** starte
 
 ## Still yours, in order
 
-1. Review and merge the vJournal `crowdersoup/native-sync` PR **when you mean to
-   deploy**: run `register_native_client`, set `PUBLIC_URL`, keep
-   `NATIVE_SYNC_ENABLED=false` in production until staging passes. Back up first.
+1. ~~Review and merge the vJournal `crowdersoup/native-sync` PR.~~ Done (#39, #42, #43).
 2. Staging: ASGI SSE behind kamal-proxy, S3 immutable storage failures, and an
    idle-connection check through the proxy (one local login hit a transport race; the
    CLI now retries, but confirm through the real proxy).

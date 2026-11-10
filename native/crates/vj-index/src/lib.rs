@@ -3,23 +3,51 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 use vj_model::{note, path, FileMeta};
+/// Where one file stands between this device and the server.
+///
+/// ```text
+///                      scan: bytes differ from the base,
+///          install     renamed, or never uploaded
+///   (pull) ------> CLEAN -----------------------> DIRTY
+///                    ^  <-----------------------   |  \
+///                    |   scan: back to the base    |   \ scan: gone from disk
+///                    |                         push |    v
+///                    +------------------------------+  PENDING_DELETE --push--> (row removed)
+///                    |
+///                    | materialize (folder selected, or opened)
+///                    |
+///              METADATA_ONLY  <--evict (clean, unselected)-- CLEAN
+///                             <--pull outside the selected folders
+/// ```
+///
+/// A pull that merges remote bytes under local edits installs DIRTY directly.
+/// A revoked or deleted remote image removes the row from any state. Change
+/// CLEAN/DIRTY only through [`State::scanned`]; the others are set by the
+/// engine step named on each arrow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum State {
     Clean,
     Dirty,
-    Conflicted,
     PendingDelete,
     MetadataOnly,
 }
 impl State {
+    /// What a scan that found the file's bytes on disk makes of it.
+    pub fn scanned(meta: &FileMeta, base_path: &str, local_hash: &str) -> Self {
+        if local_hash != meta.content_hash || meta.revision == 0 || meta.path != base_path {
+            Self::Dirty
+        } else {
+            Self::Clean
+        }
+    }
+    /// Waiting to be pushed.
     pub fn is_queued(self) -> bool {
-        !matches!(self, Self::Clean | Self::MetadataOnly)
+        matches!(self, Self::Dirty | Self::PendingDelete)
     }
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Clean => "clean",
             Self::Dirty => "dirty",
-            Self::Conflicted => "conflicted",
             Self::PendingDelete => "pending_delete",
             Self::MetadataOnly => "metadata_only",
         }
@@ -27,8 +55,8 @@ impl State {
     fn parse(s: &str) -> Result<Self> {
         Ok(match s {
             "clean" => Self::Clean,
-            "dirty" => Self::Dirty,
-            "conflicted" => Self::Conflicted,
+            // Never written; an old row reading it is still queued work.
+            "dirty" | "conflicted" => Self::Dirty,
             "pending_delete" => Self::PendingDelete,
             "metadata_only" => Self::MetadataOnly,
             _ => bail!("unknown sync state {s}"),

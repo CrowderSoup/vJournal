@@ -13,7 +13,7 @@ use std::{
 };
 use tauri::{ipc::Channel, Manager, State, WebviewWindow};
 use tokio::sync::Mutex;
-use vj_ipc::{Call, Client, Event};
+use vj_ipc::{Call, Client, Event, SyncState};
 
 #[derive(Default)]
 struct Subscriptions {
@@ -87,7 +87,7 @@ async fn subscribe(
             }
         }
         let _ = channel.send(Event::SyncStatus {
-            state: "disconnected".into(),
+            state: SyncState::Disconnected,
         });
         shared.lock().await.remove(&completed_id);
     });

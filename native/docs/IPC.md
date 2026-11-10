@@ -37,7 +37,10 @@ Typed calls: `status`, `sync_now`, `conflicts`, `files`, `search {query}`,
 Status reports `metadata_only` separately from queued writes.
 `subscribe` acknowledges then streams JSON-RPC `event` notifications:
 `file_changed {path}`, `sync_status {state}`, `conflict {path}`, `lagged {missed}`.
-Sync states: queued/syncing/idle/paused. Events are hints, not a replication log.
+Sync states (`vj_ipc::SyncState`, which documents the transitions): idle, queued,
+syncing, paused, plus `disconnected`, which only the app sends once a subscription ends
+and which a window treats as final until it reconnects. An app ignores a state it
+doesn't know. Events are hints, not a replication log.
 
 `sync_now` acknowledges a **queued wake**, returning current persisted Status; it does
 not claim the network batch already completed. RPC operations are serialized between

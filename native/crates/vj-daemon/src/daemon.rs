@@ -5,9 +5,10 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     time::Duration,
 };
+use tokio::time::Instant;
 use vj_api::ApiError;
 use vj_index::Index;
-use vj_ipc::{Call, Conflict, Entry, Event, Note, RpcError, SearchHit, Server, Status};
+use vj_ipc::{Call, Conflict, Entry, Event, Note, RpcError, SearchHit, Server, Status, SyncState};
 use vj_model::{hash, path, Kind};
 use vj_sync::{
     engine::{backoff, kind_for_path},
@@ -40,10 +41,9 @@ pub async fn run(
             None
         }
     };
-    let mut attempts = 0;
-    let mut due = tokio::time::Instant::now();
+    let mut pace = Pace::new(Duration::from_secs(interval), Instant::now());
     loop {
-        if tokio::time::Instant::now() >= due {
+        if pace.is_due(Instant::now()) {
             let before = images(&engine.index)?;
             let conflicts: BTreeSet<_> = engine
                 .index
@@ -52,21 +52,20 @@ pub async fn run(
                 .map(|(p, _)| p)
                 .collect();
             ipc.emit(Event::SyncStatus {
-                state: "syncing".into(),
+                state: SyncState::Syncing,
             });
             let result = tokio::select! {r=engine.sync_once()=>r,_=&mut shutdown=>return Ok(())};
             match result {
                 Ok(report) => {
                     notify(Notice::Synced(report));
-                    attempts = 0;
-                    due = tokio::time::Instant::now() + Duration::from_secs(interval);
+                    pace.synced(Instant::now());
                     ipc.emit(Event::SyncStatus {
-                        state: "idle".into(),
+                        state: SyncState::Idle,
                     });
                 }
                 Err(error) => {
                     ipc.emit(Event::SyncStatus {
-                        state: "paused".into(),
+                        state: SyncState::Paused,
                     });
                     if error.downcast_ref::<ApiError>().is_some_and(|e| {
                         matches!(e, ApiError::Unauthorized | ApiError::CredentialStorage)
@@ -74,8 +73,7 @@ pub async fn run(
                         bail!("authorization lost; run vj login again");
                     }
                     notify(Notice::Paused(format!("{error:#}")));
-                    due = tokio::time::Instant::now() + backoff(attempts);
-                    attempts = attempts.saturating_add(1);
+                    pace.failed(Instant::now());
                 }
             }
             for path in changed_paths(before, images(&engine.index)?) {
@@ -91,22 +89,64 @@ pub async fn run(
         let cursor = engine.index.cursor()?;
         tokio::select! {
             _=&mut shutdown=>return Ok(()),
-            _=tokio::time::sleep_until(due)=>{},
-            _=async {if let Some(w)=&mut watcher {w.changed().await;}else {std::future::pending::<()>().await;}}=>{due=tokio::time::Instant::now();},
+            _=tokio::time::sleep_until(pace.due)=>{},
+            _=async {if let Some(w)=&mut watcher {w.changed().await;}else {std::future::pending::<()>().await;}}=>pace.wake(Instant::now()),
             nudge=api.next_nudge(cursor)=>{
-                if nudge.is_ok() {due=tokio::time::Instant::now();}
+                if nudge.is_ok() {pace.wake(Instant::now());}
                 else { // Avoid hot reconnect loops while still servicing IPC during backoff.
-                    let wait=tokio::time::Instant::now()+Duration::from_secs(interval);
-                    if wait<due {due=wait;}
+                    pace.within_interval(Instant::now());
                     tokio::select! {
                         _=&mut shutdown=>return Ok(()),
-                        _=tokio::time::sleep_until(due)=>{},
-                        request=ipc.next()=>if let Some(request)=request {if dispatch(engine,&ipc,request).await {due=tokio::time::Instant::now();}},
+                        _=tokio::time::sleep_until(pace.due)=>{},
+                        request=ipc.next()=>if let Some(request)=request {if dispatch(engine,&ipc,request).await {pace.wake(Instant::now());}},
                     }
                 }
             },
-            request=ipc.next()=>if let Some(request)=request {if dispatch(engine,&ipc,request).await {due=tokio::time::Instant::now();}},
+            request=ipc.next()=>if let Some(request)=request {if dispatch(engine,&ipc,request).await {pace.wake(Instant::now());}},
         }
+    }
+}
+
+/// When the loop syncs next.
+///
+/// ```text
+///   WAITING --interval over, or woken--> DUE --ok--> WAITING (a full interval)
+///   DUE --failed--> BACKING_OFF (1 s, 2 s, 4 s, ... up to 256 s)
+///   BACKING_OFF --backoff over, or woken--> DUE
+/// ```
+///
+/// Being woken (an edit, a call, a file change, a server nudge) makes it due
+/// at once, even mid-backoff. Only a successful sync resets the backoff.
+struct Pace {
+    interval: Duration,
+    due: Instant,
+    failures: u32,
+}
+impl Pace {
+    fn new(interval: Duration, now: Instant) -> Self {
+        Self {
+            interval,
+            due: now,
+            failures: 0,
+        }
+    }
+    fn is_due(&self, now: Instant) -> bool {
+        now >= self.due
+    }
+    fn wake(&mut self, now: Instant) {
+        self.due = now;
+    }
+    fn synced(&mut self, now: Instant) {
+        self.failures = 0;
+        self.due = now + self.interval;
+    }
+    fn failed(&mut self, now: Instant) {
+        self.due = now + backoff(self.failures);
+        self.failures = self.failures.saturating_add(1);
+    }
+    /// The nudge stream dropped: sync no later than an interval from now.
+    fn within_interval(&mut self, now: Instant) {
+        self.due = self.due.min(now + self.interval);
     }
 }
 async fn dispatch(engine: &mut Engine, ipc: &Server, request: vj_ipc::Incoming) -> bool {
@@ -135,7 +175,7 @@ async fn dispatch(engine: &mut Engine, ipc: &Server, request: vj_ipc::Incoming) 
             }
             if wake {
                 ipc.emit(Event::SyncStatus {
-                    state: "queued".into(),
+                    state: SyncState::Queued,
                 });
             }
             request.respond(Ok::<_, RpcError>(result));
@@ -456,6 +496,30 @@ mod tests {
             ),
             vec!["New.md", "Old.md"]
         );
+    }
+    #[test]
+    fn pace_backs_off_until_a_sync_succeeds_or_it_is_woken() {
+        let interval = Duration::from_secs(300);
+        let now = Instant::now();
+        let mut pace = Pace::new(interval, now);
+        assert!(pace.is_due(now));
+        pace.failed(now);
+        pace.failed(now);
+        assert_eq!(pace.due - now, backoff(1));
+        assert!(!pace.is_due(now));
+        pace.wake(now);
+        assert!(pace.is_due(now));
+        pace.failed(now);
+        assert_eq!(pace.due - now, backoff(2), "waking keeps the backoff");
+        pace.synced(now);
+        assert_eq!(pace.due - now, interval);
+        pace.failed(now);
+        assert_eq!(pace.due - now, backoff(0));
+        pace.within_interval(now);
+        assert_eq!(pace.due - now, backoff(0), "never later");
+        pace.synced(now);
+        pace.within_interval(now + Duration::from_secs(60));
+        assert_eq!(pace.due - now, interval, "never later than it was");
     }
     #[tokio::test]
     async fn metadata_only_create_attempt_never_installs_a_fake_base() {
