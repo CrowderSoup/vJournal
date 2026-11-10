@@ -30,7 +30,9 @@ on:
 
 jobs:
   app:
-    runs-on: macbook-m1pro
+    # A label of the MacBook runner (macbook-m1pro): it runs the job on macOS
+    # itself. Its docker-arm64 and linux-arm64 labels are for Linux jobs.
+    runs-on: macos-arm64
     timeout-minutes: 60
     env:
       # As android.yml: the Tauri shell needs Rust >= 1.90.
