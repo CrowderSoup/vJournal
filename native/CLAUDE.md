@@ -2,7 +2,7 @@
 Rust 1.85 minimum. Work core-first: model → index/vault/API → sync → CLI; UI is thin.
 No network/disk calls in UI. The scaffold uses: Svelte 5 **runes only**, TypeScript,
 SvelteKit static adapter, CodeMirror 6, Tauri v2; iOS out of scope.
-Read docs/SPEC.md, docs/REVIEW-NOTES.md and docs/API-CONTRACT.md before changes.
+Read docs/SPEC.md, docs/REVIEW-NOTES.md and ../server/docs/API-CONTRACT.md before changes.
 The Django source is ../server, in this repository, and is the source of truth for
 the list grammar, auth and model. server-patches/ is the historical series, not the
 source of truth.

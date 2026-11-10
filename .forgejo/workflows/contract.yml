@@ -1,0 +1,66 @@
+name: contract
+
+# The client against the server: builds the real `vj` and runs it against this
+# Django (server/apps/files/tests/test_sync_cli.py), and checks the list
+# fixtures the native app tests against are what the server's listfmt produces.
+# Runs when either side changes, so neither can move without the other.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "server/**"
+      - "native/crates/**"
+      - "native/Cargo.toml"
+      - "native/Cargo.lock"
+      - ".forgejo/workflows/contract.yml"
+  pull_request:
+    paths:
+      - "server/**"
+      - "native/crates/**"
+      - "native/Cargo.toml"
+      - "native/Cargo.lock"
+      - ".forgejo/workflows/contract.yml"
+
+jobs:
+  e2e:
+    # The NUC runner's default image, node:22-bookworm, as in server.yml and
+    # native.yml.
+    runs-on: docker
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.2-pg18
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: vjournal
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/vjournal
+      RUST_TOOLCHAIN: 1.85.1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: |
+          curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal \
+            --default-toolchain "$RUST_TOOLCHAIN"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Build vj
+        working-directory: native
+        run: |
+          cargo build -p vj-cli --locked
+          # The test skips itself without VJ_CLI, so make sure it's there.
+          test -x target/debug/vj
+          echo "VJ_CLI=$PWD/target/debug/vj" >> "$GITHUB_ENV"
+      - name: Install uv
+        run: |
+          curl -LsSf https://astral.sh/uv/0.12.24/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Run vj against Django
+        working-directory: server
+        run: |
+          uv sync --locked
+          uv run pytest -q -rs apps/files/tests/test_sync_cli.py apps/files/tests/test_list_fixtures.py

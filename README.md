@@ -19,6 +19,9 @@ Workflows in `.forgejo/workflows/` run only for the paths they cover:
 - `server.yml` tests `server/` and, on `main`, deploys it with Kamal. A
   change outside `server/` does not deploy.
 - `native.yml` checks the Rust workspace; `ui.yml` checks the app's UI.
+- `contract.yml` runs the real `vj` against Django, and checks the list
+  fixtures the app tests against are what the server produces. It runs when
+  either side changes.
 - `android.yml` builds and signs the Android APK on `main`.
 
 The native app's history was imported from the former `vj` repository, under

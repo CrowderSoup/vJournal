@@ -120,7 +120,7 @@ registered-device cursor/base pins/folder ACK.
 It uses an ephemeral HTTP server, test users, isolated credentials and storage;
 never production credentials.
 
-See [API-CONTRACT](../docs/API-CONTRACT.md),
+See [API-CONTRACT](../../server/docs/API-CONTRACT.md),
 [SERVER-CHANGES](../docs/SERVER-CHANGES.md) and [STATUS](../docs/STATUS.md).
 
 Validation on November 9 (upstream `6dff643` + 0001–0009, PostgreSQL 18 with

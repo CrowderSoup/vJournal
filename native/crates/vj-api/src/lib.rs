@@ -1,4 +1,4 @@
-//! Typed, rustls-only HTTP boundary. All JSON/header assumptions are in API-CONTRACT.md.
+//! Typed, rustls-only HTTP boundary. All JSON/header assumptions are in server/docs/API-CONTRACT.md.
 use eventsource_stream::Eventsource;
 use futures_util::StreamExt;
 use reqwest::{Client as HttpClient, Method, RequestBuilder, Response, StatusCode};
