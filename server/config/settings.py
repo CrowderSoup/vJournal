@@ -153,7 +153,7 @@ DAILY_NOTES_FORMAT = env("DAILY_NOTES_FORMAT", default="YYYY/MM/DD")
 DAILY_NOTES_TEMPLATE = env("DAILY_NOTES_TEMPLATE", default="_Templates/daily")
 TEMPLATES_FOLDER = env("TEMPLATES_FOLDER", default="_Templates")
 
-# The Android app (android/), for /.well-known/assetlinks.json. The
+# The Android app, for /.well-known/assetlinks.json. The
 # fingerprint is the SHA-256 of the key that signs the APK
 # (keytool -list -keystore ...), comma-separated if there's more than one.
 ANDROID_PACKAGE = env("ANDROID_PACKAGE", default="com.crowdersoup.vjournal")

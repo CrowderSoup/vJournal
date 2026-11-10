@@ -48,3 +48,19 @@ close-with-unsaved-buffer behavior on each platform before shipping.
 The server's existing `android/` remains an untouched TWA/Chrome wrapper. It does not
 supply offline Rust sync, WorkManager or DocumentsProvider. Tauri Android is future
 separate integration; no Android build or source changes are claimed.
+
+## Android signing key
+
+`.forgejo/workflows/android.yml` builds and signs the APK on `main`. The key is
+`~/.config/vjournal/android/release.jks` (password next to it), on Aaron's laptop.
+Back it up: an APK signed with a different key won't install over this one, so losing
+it means uninstalling the app on every phone. CI gets it from two Forgejo secrets:
+
+```sh
+base64 -w0 ~/.config/vjournal/android/release.jks   # ANDROID_KEYSTORE_B64
+cat ~/.config/vjournal/android/password             # ANDROID_KEYSTORE_PASSWORD
+```
+
+The same key signed the earlier web-wrapper app, so the site still lists its
+fingerprint at `/.well-known/assetlinks.json` (`ANDROID_CERT_SHA256` in
+`server/config/deploy.yml`).

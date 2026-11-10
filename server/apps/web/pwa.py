@@ -1,5 +1,5 @@
 """Installable on a phone: a web app manifest, a small service worker, and
-the Digital Asset Links that let the Android app (android/) open the site
+the Digital Asset Links that let the Android app open the site
 full screen.
 
 The service worker caches only static files (they're content-hashed, so a

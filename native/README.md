@@ -1,7 +1,7 @@
 # vj — local-first vJournal client
 
 A Rust 1.85+ workspace for the vJournal headless sync client, plus an optional native-app scaffold. **Development preview, not
-ready for irreplaceable notes.** The Django app is not in this repository; the executable
+ready for irreplaceable notes.** The Django app is [`../server`](../server/README.md); the executable
 mock server makes the contract testable without an account. The real supplied Django
 source has been reconciled, and opt-in server implementation patches plus a passing
 actual-CLI/Django E2E are in [server-patches/](server-patches/README.md). Nothing is deployed.
@@ -12,8 +12,8 @@ Prerequisites: Git, Rust/Cargo **1.85.1 or newer**, a C compiler (bundled SQLite
 No Node, OpenSSL, database service, Tauri dependencies or account needed for Phase 0.
 
 ```sh
-git clone ssh://git@git.crowdersoup.com:2222/CrowderSoup/vj.git
-cd vj
+git clone ssh://git@git.crowdersoup.com:2222/CrowderSoup/vJournal.git
+cd vJournal/native
 cargo test --workspace --locked
 cargo build --workspace --locked
 cargo run -p vj-mockserver
@@ -126,7 +126,7 @@ for SOURCE/PATCH/PROPOSED verification labels, and [SERVER-CHANGES](docs/SERVER-
 for the implemented Django design and its production-scale/security caveats.
 See [RECOVERY](docs/RECOVERY.md) before manually changing sync state. Recovery storage has no
 GC yet; it grows with retained revisions. The full source spec/review notes are preserved
-in `docs/`. The existing Django `android/` is an unchanged TWA wrapper, not offline Rust.
+in `docs/`.
 
 ## Real Django handoff
 

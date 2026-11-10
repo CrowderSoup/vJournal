@@ -5,7 +5,17 @@ name: rust
 on:
   push:
     branches: [main]
+    paths:
+      - "native/**"
+      - ".forgejo/workflows/native.yml"
   pull_request:
+    paths:
+      - "native/**"
+      - ".forgejo/workflows/native.yml"
+
+defaults:
+  run:
+    working-directory: native
 
 jobs:
   test:

@@ -1,9 +1,21 @@
-name: test
+name: server
 
+# The Django app (server/). Only server changes run it, so a merge that touches
+# just the native app doesn't redeploy the site.
 on:
   push:
     branches: [main]
+    paths:
+      - "server/**"
+      - ".forgejo/workflows/server.yml"
   pull_request:
+    paths:
+      - "server/**"
+      - ".forgejo/workflows/server.yml"
+
+defaults:
+  run:
+    working-directory: server
 
 jobs:
   test:
@@ -47,7 +59,8 @@ jobs:
       BUILDX_VERSION: 0.20.1
       DROPLET: 64.23.247.60
       # The job container has no Docker daemon, so the CLI uses the droplet's.
-      # Kamal builds there anyway (builder.remote in config/deploy.yml).
+      # Kamal builds there anyway (builder.remote in config/deploy.yml). Run from
+      # server/, Kamal builds with that directory as the image's context.
       DOCKER_HOST: ssh://deploy@64.23.247.60
       # Read by .kamal/secrets (written below), which Kamal interpolates.
       KAMAL_REGISTRY_PASSWORD: ${{ secrets.KAMAL_REGISTRY_PASSWORD }}
