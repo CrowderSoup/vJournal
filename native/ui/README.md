@@ -4,9 +4,9 @@ Svelte **5 runes only**, SvelteKit3 static SPA, TypeScript6 and CodeMirror6. Nod
 No filesystem, database, OAuth or server HTTP access in the webview.
 
 ```sh
-npm ci
+(cd ../.. && npm ci)   # one npm workspace, installed at the repository root
 npm run check       # svelte-check, zero errors/warnings
-npm test            # 42 tests: Python list fixtures, CRLF, the live-preview editor
+npm test            # Python list fixtures, CRLF, the tree and sync helpers
 npm run build      # static build/; no native/system dependencies
 npm run dev        # http://127.0.0.1:5173, isolated memory-only demo
 ```
@@ -31,8 +31,8 @@ private endpoint capability or OAuth credentials to JavaScript.
 - The web app's look (vJournal `static/web/app.css`): its colours, Plus Jakarta Sans and
   Literata (OFL, `static/fonts/`), logo and icons, light and dark. A sidebar on wide
   windows, a drawer and floating bar on phones, a home screen with today's note and lists.
-- The web app's live-preview editor (`src/lib/editor/`, ported from vJournal
-  `assets/editor/src` with its tests): Markdown drawn as it reads, marks shown only
+- The web app's live-preview editor (`@vjournal/editor`, `../../packages/editor`, the
+  same source the web app bundles): Markdown drawn as it reads, marks shown only
   under the cursor, list continuation and Mod-B/I/E. Images stay a label: the app
   loads nothing from the network. Plus `[[wikilink]]` path completion and backlinks.
 - `.list` checkbox view: toggles just the checkbox character, leaving IDs/raw rest alone.

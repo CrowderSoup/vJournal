@@ -5,9 +5,16 @@ import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { EditorState } from "@codemirror/state";
 import { drawSelection, dropCursor, EditorView, keymap, placeholder } from "@codemirror/view";
 
-import { continueList, indentList, outdentList, toggleBold, toggleCode, toggleItalic } from "./keys.js";
-import { journalMarkdown } from "./markdown.js";
-import { livePreview } from "./preview.js";
+import {
+  continueList,
+  indentList,
+  journalMarkdown,
+  livePreview,
+  outdentList,
+  toggleBold,
+  toggleCode,
+  toggleItalic,
+} from "@vjournal/editor";
 
 const theme = EditorView.theme({
   "&": { backgroundColor: "transparent", color: "inherit", height: "auto" },
@@ -37,7 +44,7 @@ const theme = EditorView.theme({
 function extensions(textarea) {
   return [
     journalMarkdown(),
-    livePreview(),
+    livePreview({ remoteImages: true }),
     history(),
     drawSelection(),
     dropCursor(),

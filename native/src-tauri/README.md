@@ -32,7 +32,7 @@ this crate's formatting.
      distro instructions. Core API transport uses rustls, not OpenSSL.
 2. From repo root, build/install `vj`; start the mock server and
    `vj --vault /absolute/disposable-vault sync --daemon` in separate terminals.
-3. `npm --prefix ui ci`, then `npm --prefix ui run tauri:dev`. Enter that absolute vault.
+3. `npm ci` at the repository root, then `npm --prefix ui run tauri:dev`. Enter that absolute vault.
 4. `npm --prefix ui run tauri:build` for a release binary in `src-tauri/target/release/`.
    Bundling/installers are disabled in the config; signing/updaters are not set up.
 

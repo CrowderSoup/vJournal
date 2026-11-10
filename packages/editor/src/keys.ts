@@ -1,6 +1,5 @@
 // Typing shortcuts. The note stays Markdown; these only wrap a selection
 // or continue a list the way a notes editor should.
-// From the web app's editor (vJournal assets/editor/src/keys.js).
 
 import {
   EditorSelection,
@@ -131,12 +130,17 @@ export const continueList: StateCommand = ({ state, dispatch }) => {
   const num = /^(\d+)([.)])$/.exec(marker);
   const next = num ? String(Number(num[1]) + 1) + num[2] : marker;
   const box = task ? task.replace(/\[[xX]\]/, '[ ]') : '';
-  // The note's own line break, so a CRLF note stays CRLF.
-  const insert = `${state.lineBreak}${indent}${next}${space}${box}`;
+  // The note's own line break, so a CRLF note stays CRLF. In the document
+  // a line break is one position, however many characters it is written as.
+  const start = `${indent}${next}${space}${box}`;
   dispatch(
     state.update({
-      changes: { from: range.from, to: range.from, insert },
-      selection: EditorSelection.cursor(range.from + insert.length),
+      changes: {
+        from: range.from,
+        to: range.from,
+        insert: state.lineBreak + start,
+      },
+      selection: EditorSelection.cursor(range.from + 1 + start.length),
       userEvent: 'input',
     }),
   );

@@ -14,8 +14,10 @@ unmerged edits. Keep API assumptions explicit. No credentials in logs or commits
 App/daemon communication belongs in vj-ipc: private bounded local JSON-RPC, never
 direct UI filesystem/HTTP access or OAuth tokens in the webview. The daemon owns the engine.
 
-Frontend: `npm --prefix ui ci`, `npm --prefix ui run format:check`,
-`npm --prefix ui run check`, `npm --prefix ui test`, `npm --prefix ui run build`.
+Frontend: `npm ci` at the repository root (one npm workspace), then
+`npm --prefix ui run format:check`, `npm --prefix ui run check`, `npm --prefix ui test`,
+`npm --prefix ui run build`. The editor's CodeMirror extensions are ../packages/editor,
+shared with the web app: change them there, never copy them into ui.
 SvelteKit3 config is in ui/vite.config.ts, #lib subpath imports, TypeScript6.
 Never use export-let/$: legacy reactivity. Keep dirty buffers and exact CAS hashes;
 no implicit autosave/reload over edits. Mock browser state is memory-only, not real sync.

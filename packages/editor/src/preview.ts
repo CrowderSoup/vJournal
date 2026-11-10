@@ -2,13 +2,15 @@
 // draw it the way it will read: headings larger, bold actually bold.
 // The marks (** , #, -) stay visible while the cursor is in them, and
 // step aside when it leaves, the way Obsidian's editor does.
-// From the web app's editor (vJournal assets/editor/src/preview.js). Unlike
-// the web, images stay a label: the app loads nothing from the network.
+// Images are a label unless the host asks for them (`remoteImages`): the
+// native app loads nothing from the network, the web app shows them.
 
 import { syntaxTree } from '@codemirror/language';
 import {
+  Facet,
   StateField,
   type EditorState,
+  type Extension,
   type Range,
   type Text,
 } from '@codemirror/state';
@@ -131,17 +133,36 @@ export class PropsWidget extends WidgetType {
   }
 }
 
+// Whether an http(s) image is fetched and shown. Off unless a host turns
+// it on; any one asking is enough.
+export const remoteImages = Facet.define<boolean, boolean>({
+  combine: (values) => values.some(Boolean),
+});
+
 export class ImageWidget extends WidgetType {
   constructor(
     readonly src: string,
     readonly alt: string,
+    readonly remote = false,
   ) {
     super();
   }
   eq(other: ImageWidget) {
-    return other.src === this.src && other.alt === this.alt;
+    return (
+      other.src === this.src &&
+      other.alt === this.alt &&
+      other.remote === this.remote
+    );
   }
   toDOM() {
+    if (this.remote && /^https?:\/\//.test(this.src)) {
+      const img = document.createElement('img');
+      img.className = 'cm-img';
+      img.src = this.src;
+      img.alt = this.alt || '';
+      img.loading = 'lazy';
+      return img;
+    }
     const chip = document.createElement('span');
     chip.className = 'cm-embed';
     chip.textContent = this.alt || this.src || 'image';
@@ -589,7 +610,9 @@ function decorate(node: SyntaxNodeRef, b: Builder): boolean | void {
   if (name === 'Image') {
     if (!active(state, node.from, node.to)) {
       const { alt, src } = imageParts(b.text(node.from, node.to));
-      b.replace(node.from, node.to, { widget: new ImageWidget(src, alt) });
+      b.replace(node.from, node.to, {
+        widget: new ImageWidget(src, alt, state.facet(remoteImages)),
+      });
     } else {
       for (let child = node.node.firstChild; child; child = child.nextSibling) {
         if (child.name === 'LinkMark' || child.name === 'URL')
@@ -634,6 +657,11 @@ export const previewField = StateField.define<DecorationSet>({
   provide: (field) => EditorView.decorations.from(field),
 });
 
-export function livePreview() {
-  return previewField;
+export type LivePreviewOptions = {
+  // Fetch and show http(s) images. Off by default.
+  remoteImages?: boolean;
+};
+
+export function livePreview(options: LivePreviewOptions = {}): Extension {
+  return [previewField, remoteImages.of(Boolean(options.remoteImages))];
 }

@@ -1,0 +1,9 @@
+{
+  "name": "vjournal",
+  "private": true,
+  "workspaces": [
+    "packages/*",
+    "native/ui",
+    "server/assets/editor"
+  ]
+}
