@@ -1,70 +1,106 @@
 name: android
 
-# Builds the Android app (android/), a Trusted Web Activity around the site.
-# On main the APK is signed with the release key and kept as an artifact:
-# download it from the run and install it on the phones.
+# Builds the Android app: the Tauri shell with the sync engine inside it
+# (native/src-tauri, native/ui, native/crates). On the NUC because Google ships the Android build
+# tools for x86 Linux only. It replaces the old web-wrapper app, so it uses the
+# same app ID and signing key, and version codes above that app's run numbers.
+# Download `vjournal-native-apk` from the run and open the .apk on the phone.
 on:
   push:
     branches: [main]
-    paths: ["android/**", ".forgejo/workflows/android.yml"]
-  pull_request:
-    paths: ["android/**", ".forgejo/workflows/android.yml"]
+    paths:
+      - "native/crates/**"
+      - "native/src-tauri/**"
+      - "native/ui/**"
+      - "native/Cargo.lock"
+      - ".forgejo/workflows/android.yml"
   workflow_dispatch:
 
 jobs:
   apk:
-    # The NUC runner's default image, node:22-bookworm (amd64: Google ships
-    # the Android build tools for x86 Linux only).
     runs-on: docker
+    container:
+      image: node:24-bookworm
+    timeout-minutes: 90
     env:
       ANDROID_HOME: /opt/android-sdk
       CMDLINE_TOOLS: commandlinetools-linux-11076708_latest.zip
       CMDLINE_TOOLS_SHA256: 2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258
-      GRADLE_VERSION: "8.13"
-      GRADLE_SHA256: 20f1b1176237254a6fc204d8434196fa11a4cfb387567519c61556e8710aed78
+      NDK_VERSION: 27.2.12479018
+      BUILD_TOOLS: 35.0.0
+      RUST_TOOLCHAIN: 1.99.1
+      # Matches ui's @tauri-apps/cli. The cargo-installed CLI, because the
+      # Android project records the command it was generated with and Gradle
+      # calls it back from src-tauri; `cargo tauri` resolves there.
+      TAURI_CLI: 2.12.4
     steps:
       - uses: actions/checkout@v4
       - name: Install the JDK
         run: |
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends openjdk-17-jdk-headless unzip
-      - name: Install the Android SDK
+          echo "JAVA_HOME=$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")" >> "$GITHUB_ENV"
+      - name: Install the Android SDK and NDK
         run: |
           curl -fsSLo /tmp/tools.zip "https://dl.google.com/android/repository/$CMDLINE_TOOLS"
           echo "$CMDLINE_TOOLS_SHA256  /tmp/tools.zip" | sha256sum -c -
           mkdir -p "$ANDROID_HOME/cmdline-tools"
           unzip -q /tmp/tools.zip -d "$ANDROID_HOME/cmdline-tools"
           mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
-          # yes dies of SIGPIPE once sdkmanager stops reading; under pipefail
-          # that fails the step, so ignore it.
           { yes || true; } | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;35.0.0" > /dev/null
-      - name: Install Gradle
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platform-tools" "platforms;android-36" "build-tools;$BUILD_TOOLS" "ndk;$NDK_VERSION" > /dev/null
+          echo "NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/build-tools/$BUILD_TOOLS" >> "$GITHUB_PATH"
+      - name: Install Rust
         run: |
-          curl -fsSLo /tmp/gradle.zip "https://services.gradle.org/distributions/gradle-$GRADLE_VERSION-bin.zip"
-          echo "$GRADLE_SHA256  /tmp/gradle.zip" | sha256sum -c -
-          unzip -q /tmp/gradle.zip -d /opt
-          echo "/opt/gradle-$GRADLE_VERSION/bin" >> "$GITHUB_PATH"
-      - name: Unpack the signing key
-        # Main only: pull requests build unsigned, which is enough to check them.
-        if: github.event_name != 'pull_request'
+          curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal \
+            --default-toolchain "$RUST_TOOLCHAIN" --target aarch64-linux-android
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Install the Tauri CLI
+        run: cargo install --locked "tauri-cli@$TAURI_CLI"
+      - name: Build the UI
+        run: |
+          npm --prefix native/ui ci
+          npm --prefix native/ui run build
+      - name: Generate the Android project
+        working-directory: native/src-tauri
+        run: |
+          cargo tauri android init --ci
+          # The launcher icon: the logo on paper, adaptive with a themed
+          # (monochrome) layer, from icons/android/icon.json.
+          cargo tauri icon icons/android/icon.json -o /tmp/icons
+          cp -r /tmp/icons/android/. gen/android/app/src/main/res/
+      - name: Build
+        working-directory: native/src-tauri
+        run: |
+          # Above every earlier build: the web wrapper's codes were this repo's
+          # run numbers, and the native app's were 100000 plus the old vj
+          # repo's. Run numbers carried on from neither when the repos merged.
+          code=$((200000 + ${{ github.run_number }}))
+          # The UI is already built above.
+          cargo tauri android build --apk --target aarch64 --ci \
+            --config "{\"build\":{\"beforeBuildCommand\":\"\"},\"bundle\":{\"android\":{\"versionCode\":$code}}}"
+      - name: Sign
         env:
           ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
-          if [ -z "$ANDROID_KEYSTORE_B64" ]; then echo "No ANDROID_KEYSTORE_B64 secret: building unsigned."; exit 0; fi
-          echo "$ANDROID_KEYSTORE_B64" | base64 -d > "/tmp/release.jks"
-          echo "VJOURNAL_KEYSTORE=/tmp/release.jks" >> "$GITHUB_ENV"
-          echo "VJOURNAL_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
-      - name: Build
-        env:
-          VJOURNAL_VERSION_CODE: ${{ github.run_number }}
-        run: gradle --no-daemon -p android assembleRelease
-      - name: Name the APK
-        run: |
-          apk=$(ls android/app/build/outputs/apk/release/*.apk)
-          cp "$apk" "vjournal-${{ github.run_number }}.apk"
+          apk=$(find native/src-tauri/gen/android/app/build/outputs/apk -name '*release*.apk' | head -n1)
+          test -n "$apk" || { echo "no release APK built"; exit 1; }
+          if [ -z "$ANDROID_KEYSTORE_B64" ]; then
+            echo "No ANDROID_KEYSTORE_B64 secret: the APK is unsigned and won't install."
+            cp "$apk" "vjournal-native-${{ github.run_number }}-unsigned.apk"
+            exit 0
+          fi
+          echo "$ANDROID_KEYSTORE_B64" | base64 -d > /tmp/release.jks
+          zipalign -f -p 4 "$apk" /tmp/aligned.apk
+          apksigner sign --ks /tmp/release.jks --ks-key-alias vjournal \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEYSTORE_PASSWORD \
+            --out "vjournal-native-${{ github.run_number }}.apk" /tmp/aligned.apk
+          rm -f /tmp/release.jks
+          apksigner verify --print-certs "vjournal-native-${{ github.run_number }}.apk" | grep -i 'SHA-256'
       - uses: actions/upload-artifact@v3
         with:
-          name: vjournal-apk
-          path: vjournal-*.apk
+          name: vjournal-native-apk
+          path: vjournal-native-*.apk

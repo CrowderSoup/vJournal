@@ -1,0 +1,29 @@
+[package]
+name = "vj-daemon"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+vj-ipc.workspace = true
+anyhow.workspace = true
+vj-model.workspace = true
+vj-index.workspace = true
+vj-vault.workspace = true
+vj-api.workspace = true
+vj-sync.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "=3.6.3", features = ["linux-native-sync-persistent", "crypto-rust", "vendored"] }
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "=3.6.3", features = ["apple-native"] }
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = { version = "=3.6.3", features = ["windows-native"] }
+
+[dev-dependencies]
+uuid.workspace = true

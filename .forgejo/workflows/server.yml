@@ -1,0 +1,142 @@
+name: server
+
+# The Django app (server/). Only server changes run it, so a merge that touches
+# just the native app doesn't redeploy the site.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "server/**"
+      - ".forgejo/workflows/server.yml"
+  pull_request:
+    paths:
+      - "server/**"
+      - ".forgejo/workflows/server.yml"
+
+defaults:
+  run:
+    working-directory: server
+
+jobs:
+  test:
+    # The NUC runner's default image, node:22-bookworm. checkout needs Node;
+    # uv brings its own Python 3.13.
+    runs-on: docker
+    services:
+      postgres:
+        # Postgres with pgvector, for semantic search.
+        image: pgvector/pgvector:0.8.2-pg18
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: vjournal
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      # Postgres, so the row-lock test runs too.
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/vjournal
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install uv
+        run: |
+          curl -LsSf https://astral.sh/uv/0.12.24/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - run: uv sync --locked
+      - run: uv run python manage.py makemigrations --check --dry-run
+      - run: uv run pytest -q -rs
+
+  deploy:
+    # After a merge to main, once the tests pass. Runs on the NUC runner, the
+    # one that holds the deploy secrets (the Forge spec's "trusted" work).
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: docker
+    env:
+      KAMAL_VERSION: 2.12.0
+      DOCKER_VERSION: 27.5.1
+      BUILDX_VERSION: 0.20.1
+      DROPLET: 64.23.247.60
+      # The job container has no Docker daemon, so the CLI uses the droplet's.
+      # Kamal builds there anyway (builder.remote in config/deploy.yml). Run from
+      # server/, Kamal builds with that directory as the image's context.
+      DOCKER_HOST: ssh://deploy@64.23.247.60
+      # Read by .kamal/secrets (written below), which Kamal interpolates.
+      KAMAL_REGISTRY_PASSWORD: ${{ secrets.KAMAL_REGISTRY_PASSWORD }}
+      SECRET_KEY: ${{ secrets.SECRET_KEY }}
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      FILE_STORE_S3_ACCESS_KEY_ID: ${{ secrets.FILE_STORE_S3_ACCESS_KEY_ID }}
+      FILE_STORE_S3_SECRET_ACCESS_KEY: ${{ secrets.FILE_STORE_S3_SECRET_ACCESS_KEY }}
+      POCKET_ID_CLIENT_ID: ${{ secrets.POCKET_ID_CLIENT_ID }}
+      POCKET_ID_CLIENT_SECRET: ${{ secrets.POCKET_ID_CLIENT_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Kamal and the Docker CLI
+        run: |
+          case "$(uname -m)" in
+            x86_64) docker_arch=x86_64 buildx_arch=amd64 ;;
+            aarch64) docker_arch=aarch64 buildx_arch=arm64 ;;
+          esac
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends ruby-full openssh-client
+          gem install --no-document kamal -v "$KAMAL_VERSION"
+          curl -fsSL "https://download.docker.com/linux/static/stable/$docker_arch/docker-$DOCKER_VERSION.tgz" \
+            | tar xz -C /usr/local/bin --strip-components=1 docker/docker
+          mkdir -p ~/.docker/cli-plugins
+          curl -fsSL -o ~/.docker/cli-plugins/docker-buildx \
+            "https://github.com/docker/buildx/releases/download/v$BUILDX_VERSION/buildx-v$BUILDX_VERSION.linux-$buildx_arch"
+          chmod +x ~/.docker/cli-plugins/docker-buildx
+      - name: Set up SSH to the droplet
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.CROWDER_CLOUD_SSH_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          # Kamal reads ~/.ssh/crowder-cloud (config/deploy.yml). Plain ssh,
+          # which the Docker CLI uses, finds the same key at its default
+          # path. No ~/.ssh/config: ssh refuses one whose owner or mode it
+          # doesn't like, and the runner's container trips that check.
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/crowder-cloud
+          chmod 600 ~/.ssh/crowder-cloud
+          cp ~/.ssh/crowder-cloud ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          # The droplet's host keys, pinned rather than trusted on first use.
+          cat > ~/.ssh/known_hosts <<KEYS
+          $DROPLET ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHWr1ZGPQoOy4esry+LW+nkrpcLEp3F9epnzVmBeqYwl
+          $DROPLET ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBIdEvUZJW2WKjua8lY6SFDgg8ePsbxYl2qlodWW6tR4BE75KXLMBfBFKVGRy5+vnuCbFCDpzlyu/wYXkkW9jqMY=
+          KEYS
+          chmod 644 ~/.ssh/known_hosts
+      - name: Write Kamal secrets
+        run: |
+          cat > .kamal/secrets <<'SECRETS'
+          KAMAL_REGISTRY_PASSWORD=$KAMAL_REGISTRY_PASSWORD
+          SECRET_KEY=$SECRET_KEY
+          DATABASE_URL=$DATABASE_URL
+          FILE_STORE_S3_ACCESS_KEY_ID=$FILE_STORE_S3_ACCESS_KEY_ID
+          FILE_STORE_S3_SECRET_ACCESS_KEY=$FILE_STORE_S3_SECRET_ACCESS_KEY
+          POCKET_ID_CLIENT_ID=$POCKET_ID_CLIENT_ID
+          POCKET_ID_CLIENT_SECRET=$POCKET_ID_CLIENT_SECRET
+          SECRETS
+      - name: Deploy
+        run: kamal deploy
+      # Migrations run on boot. Notes indexed by an older parser (or never)
+      # are re-indexed from the file store; when none are stale this reads
+      # nothing and takes a moment.
+      - name: Re-index stale notes
+        run: kamal app exec --reuse "python manage.py reindex_notes"
+      # Then embed the chunks that have no embedding yet, for semantic
+      # search. After the first deploy with it, that's only what a
+      # restart interrupted.
+      - name: Embed notes
+        run: kamal app exec --reuse "python manage.py embed_notes"
+      # The public device-grant client vj logs in with. Idempotent; it refuses
+      # to change an existing client of a different type rather than mutate it.
+      - name: Register the native sync client
+        run: kamal app exec --reuse "python manage.py register_native_client"
+      # Catch native sync up with anything writes didn't reconcile themselves:
+      # files written while it was off, titles the re-index above changed, a
+      # renamed user. Chunked, so the site keeps taking writes; a no-op while
+      # native sync is off.
+      - name: Reconcile native sync
+        run: kamal app exec --reuse "python manage.py reconcile_native_sync"

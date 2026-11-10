@@ -1,0 +1,441 @@
+//! Contained filesystem access, durable atomic writes, polling safety net and native hints.
+use anyhow::{bail, Context, Result};
+use fs2::FileExt;
+use notify::{RecursiveMode, Watcher};
+use std::{
+    collections::HashMap,
+    fs::{self, File, OpenOptions},
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+use unicode_normalization::UnicodeNormalization;
+use vj_model::{hash, path};
+pub struct Vault {
+    root: PathBuf,
+    echoes: HashMap<String, String>,
+}
+pub struct EngineLock {
+    _file: File,
+}
+impl Vault {
+    pub fn open(root: impl AsRef<Path>) -> Result<Self> {
+        fs::create_dir_all(root.as_ref())?;
+        let root = fs::canonicalize(root)?;
+        let state = root.join(".vj");
+        if state
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink())
+        {
+            bail!(".vj must not be a symlink");
+        }
+        fs::create_dir_all(&state)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&state, fs::Permissions::from_mode(0o700))?;
+        }
+        Ok(Self {
+            root,
+            echoes: HashMap::new(),
+        })
+    }
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+    pub fn state_dir(&self) -> PathBuf {
+        self.root.join(".vj")
+    }
+    /// Reject symlinks at every existing component, including the final file.
+    pub fn resolve(&self, relative: &str) -> Result<PathBuf> {
+        let normalized = path::normalize(relative)?;
+        let mut p = self.root.clone();
+        for part in normalized.split('/') {
+            let direct = p.join(part);
+            if direct.symlink_metadata().is_ok() {
+                p = direct;
+            } else {
+                // Linux can retain NFD names while the logical index is NFC. macOS usually
+                // resolves them directly. Never turn that normalization difference into deletion.
+                let mut equivalent = Vec::new();
+                if p.is_dir() {
+                    for entry in fs::read_dir(&p)? {
+                        let entry = entry?;
+                        if entry
+                            .file_name()
+                            .to_str()
+                            .is_some_and(|n| n.nfc().collect::<String>() == part)
+                        {
+                            equivalent.push(entry.path());
+                        }
+                    }
+                }
+                if equivalent.len() > 1 {
+                    bail!("ambiguous Unicode-normalized path");
+                }
+                p = equivalent.pop().unwrap_or(direct);
+            }
+            if p.symlink_metadata()
+                .is_ok_and(|m| m.file_type().is_symlink())
+            {
+                bail!("symlink in vault path");
+            }
+        }
+        Ok(p)
+    }
+    pub fn read(&self, path: &str) -> Result<Option<Vec<u8>>> {
+        let p = self.resolve(path)?;
+        let file = match File::open(p) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let mut bytes = Vec::new();
+        file.take(vj_model::MAX_ATTACHMENT_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() > vj_model::MAX_ATTACHMENT_BYTES {
+            bail!("vault file exceeds 25 MiB limit; not read or uploaded");
+        }
+        Ok(Some(bytes))
+    }
+    pub fn write(&mut self, path: &str, bytes: &[u8]) -> Result<()> {
+        let p = self.resolve(path)?;
+        let parent = p.parent().context("missing parent")?;
+        fs::create_dir_all(parent)?;
+        if let Some(previous) = self.read(path)? {
+            if previous != bytes {
+                self.preserve(path, &previous)?;
+            }
+        }
+        let mut tmp = tempfile::Builder::new()
+            .prefix(".vj-tmp-")
+            .tempfile_in(parent)?;
+        tmp.write_all(bytes)?;
+        tmp.as_file().sync_all()?;
+        // Windows cannot replace a read-only destination. Clear only for this write.
+        if p.exists() {
+            self.set_readonly(path, false)?;
+        }
+        tmp.persist(&p).map_err(|e| e.error)?;
+        #[cfg(unix)]
+        File::open(parent)?.sync_all()?;
+        self.echoes.insert(path::normalize(path)?, hash(bytes));
+        Ok(())
+    }
+    pub fn remove(&mut self, path: &str) -> Result<()> {
+        let p = self.resolve(path)?;
+        if p.exists() {
+            if let Some(bytes) = self.read(path)? {
+                self.preserve(path, &bytes)?;
+            }
+            self.set_readonly(path, false)?;
+            fs::remove_file(p)?;
+        }
+        self.echoes.remove(path);
+        Ok(())
+    }
+    /// Local preimages are durable safety backups, not a substitute for server revisions.
+    fn preserve(&self, relative: &str, bytes: &[u8]) -> Result<()> {
+        let digest = self.stage(bytes)?;
+        let recovery = self.state_dir().join("recovery");
+        let journal_path = recovery.join("journal.tsv");
+        if journal_path
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink())
+        {
+            bail!("recovery journal is a symlink");
+        }
+        let mut journal = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(journal_path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            journal.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+        writeln!(journal, "{digest}\t{relative}")?;
+        journal.sync_all()?;
+        #[cfg(unix)]
+        File::open(recovery)?.sync_all()?;
+        Ok(())
+    }
+    /// Content-addressed bytes for an apply intent and local preimage recovery.
+    pub fn stage(&self, bytes: &[u8]) -> Result<String> {
+        let recovery = self.state_dir().join("recovery");
+        if recovery
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink())
+        {
+            bail!("recovery directory is a symlink");
+        }
+        fs::create_dir_all(&recovery)?;
+        let digest = hash(bytes);
+        let target = recovery.join(&digest);
+        if target
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink())
+        {
+            bail!("recovery blob is a symlink");
+        }
+        if target.exists() && hash(&fs::read(&target)?) != digest {
+            bail!("existing recovery blob integrity failure; working file preserved");
+        }
+        if !target.exists() {
+            let mut tmp = tempfile::NamedTempFile::new_in(&recovery)?;
+            tmp.write_all(bytes)?;
+            tmp.as_file().sync_all()?;
+            match tmp.persist_noclobber(&target) {
+                Ok(_) => {}
+                Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e.error.into()),
+            }
+            #[cfg(unix)]
+            File::open(&recovery)?.sync_all()?;
+        }
+        Ok(digest)
+    }
+    pub fn staged(&self, digest: &str) -> Result<Vec<u8>> {
+        if digest.len() != 64 || !digest.bytes().all(|c| c.is_ascii_hexdigit()) {
+            bail!("invalid recovery blob hash");
+        }
+        let p = self.state_dir().join("recovery").join(digest);
+        if p.symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink())
+        {
+            bail!("recovery blob is a symlink");
+        }
+        let bytes = fs::read(p)?;
+        if hash(&bytes) != digest {
+            bail!("recovery blob integrity failure");
+        }
+        Ok(bytes)
+    }
+    fn state_path(&self, name: &str) -> Result<PathBuf> {
+        if name.is_empty()
+            || name.contains("..")
+            || !name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+        {
+            bail!("invalid internal state name");
+        }
+        let p = self.state_dir().join(name);
+        if p.symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink())
+        {
+            bail!("internal state symlink");
+        }
+        Ok(p)
+    }
+    pub fn read_state(&self, name: &str) -> Result<Option<Vec<u8>>> {
+        match fs::read(self.state_path(name)?) {
+            Ok(b) => Ok(Some(b)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+    pub fn write_state(&self, name: &str, bytes: &[u8]) -> Result<()> {
+        let p = self.state_path(name)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(self.state_dir())?;
+        tmp.write_all(bytes)?;
+        tmp.as_file().sync_all()?;
+        tmp.persist(p).map_err(|e| e.error)?;
+        #[cfg(unix)]
+        File::open(self.state_dir())?.sync_all()?;
+        Ok(())
+    }
+    pub fn remove_state(&self, name: &str) -> Result<()> {
+        let p = self.state_path(name)?;
+        if p.exists() {
+            fs::remove_file(p)?;
+        }
+        #[cfg(unix)]
+        File::open(self.state_dir())?.sync_all()?;
+        Ok(())
+    }
+    pub fn same_file(&self, a: &str, b: &str) -> Result<bool> {
+        let (a, b) = (self.resolve(a)?, self.resolve(b)?);
+        if !a.exists() || !b.exists() {
+            return Ok(false);
+        }
+        Ok(same_file::is_same_file(a, b)?)
+    }
+    pub fn set_readonly(&self, path: &str, readonly: bool) -> Result<()> {
+        let p = self.resolve(path)?;
+        let mut permissions = fs::metadata(&p)?.permissions();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = permissions.mode();
+            permissions.set_mode(if readonly {
+                mode & !0o222
+            } else {
+                mode | 0o200
+            });
+        }
+        #[cfg(not(unix))]
+        permissions.set_readonly(readonly);
+        fs::set_permissions(p, permissions)?;
+        Ok(())
+    }
+    pub fn is_echo(&self, path: &str, bytes: &[u8]) -> bool {
+        path::normalize(path)
+            .ok()
+            .and_then(|p| self.echoes.get(&p))
+            .is_some_and(|h| *h == hash(bytes))
+    }
+    pub fn scan(&self) -> Result<Vec<String>> {
+        let mut paths = Vec::new();
+        for entry in walkdir::WalkDir::new(&self.root)
+            .follow_links(false)
+            .into_iter()
+            .filter_entry(|e| {
+                e.depth() == 0 || !ignored(e.path().strip_prefix(&self.root).unwrap_or(e.path()))
+            })
+        {
+            let e = entry?;
+            if e.file_type().is_symlink() {
+                continue;
+            }
+            if e.file_type().is_file() {
+                let relative = e
+                    .path()
+                    .strip_prefix(&self.root)?
+                    .to_str()
+                    .context("non UTF-8 vault path")?
+                    .replace(std::path::MAIN_SEPARATOR, "/");
+                paths.push(path::normalize(&relative)?);
+            }
+        }
+        paths.sort();
+        Ok(paths)
+    }
+    pub fn lock(&self) -> Result<EngineLock> {
+        let p = self.state_dir().join("engine.lock");
+        if p.symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink())
+        {
+            bail!("lock is symlink");
+        }
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(p)?;
+        file.try_lock_exclusive()
+            .context("another vj engine is running for this vault")?;
+        Ok(EngineLock { _file: file })
+    }
+}
+pub fn ignored(path: &Path) -> bool {
+    path.components().any(|c| {
+        let name = c.as_os_str().to_string_lossy();
+        name.starts_with('.')
+            || name.ends_with('~')
+            || name.ends_with(".swp")
+            || name.ends_with(".tmp")
+    })
+}
+pub struct Watch {
+    _watcher: notify::RecommendedWatcher,
+    receiver: tokio::sync::mpsc::Receiver<()>,
+    last: Option<Instant>,
+}
+impl Watch {
+    pub fn start(root: &Path) -> Result<Self> {
+        let (sender, receiver) = tokio::sync::mpsc::channel(1);
+        let watch_root = root.to_path_buf();
+        let mut watcher =
+            notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+                if event.is_ok_and(|e| {
+                    !matches!(e.kind, notify::EventKind::Access(_))
+                        && e.paths.iter().any(|p| {
+                            p.strip_prefix(&watch_root).is_ok_and(|relative| {
+                                !relative.as_os_str().is_empty() && !ignored(relative)
+                            })
+                        })
+                }) {
+                    let _ = sender.try_send(());
+                }
+            })?;
+        watcher.watch(root, RecursiveMode::Recursive)?;
+        Ok(Self {
+            _watcher: watcher,
+            receiver,
+            last: None,
+        })
+    }
+    /// Coalesces bursts into one scan after 500ms quiet; bounded channel avoids storms.
+    pub async fn changed(&mut self) -> bool {
+        if self.receiver.recv().await.is_none() {
+            return false;
+        }
+        self.last = Some(Instant::now());
+        loop {
+            match tokio::time::timeout(Duration::from_millis(500), self.receiver.recv()).await {
+                Ok(Some(())) => self.last = Some(Instant::now()),
+                _ => return true,
+            }
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn atomic_and_echo() {
+        let d = tempfile::tempdir().unwrap();
+        let mut v = Vault::open(d.path()).unwrap();
+        v.write("a/n.md", b"first").unwrap();
+        v.write("a/n.md", b"second").unwrap();
+        assert_eq!(v.read("a/n.md").unwrap().unwrap(), b"second");
+        assert!(v.is_echo("a/n.md", b"second"));
+        assert_eq!(
+            fs::read(v.state_dir().join("recovery").join(hash(b"first"))).unwrap(),
+            b"first"
+        );
+        assert!(!v.is_echo("a/n.md", b"third"));
+        assert_eq!(v.scan().unwrap(), ["a/n.md"]);
+    }
+    #[test]
+    fn lock_excludes_second() {
+        let d = tempfile::tempdir().unwrap();
+        let v = Vault::open(d.path()).unwrap();
+        let lock = v.lock().unwrap();
+        assert!(v.lock().is_err());
+        drop(lock);
+        assert!(v.lock().is_ok());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn refuses_symlink() {
+        let d = tempfile::tempdir().unwrap();
+        let v = Vault::open(d.path()).unwrap();
+        std::os::unix::fs::symlink("/tmp", d.path().join("outside")).unwrap();
+        assert!(v.read("outside/file").is_err());
+    }
+    #[test]
+    fn rejects_traversal() {
+        let d = tempfile::tempdir().unwrap();
+        let mut v = Vault::open(d.path()).unwrap();
+        assert!(v.write("../escape", b"no").is_err());
+    }
+    #[test]
+    fn ignore_editor_debris() {
+        assert!(ignored(Path::new("a/.git/b")));
+        assert!(ignored(Path::new("a/x.swp")));
+        assert!(!ignored(Path::new("a/Note.md")));
+    }
+    #[test]
+    fn corrupted_preimage_blob_cannot_authorize_overwrite() {
+        let d = tempfile::tempdir().unwrap();
+        let mut v = Vault::open(d.path()).unwrap();
+        v.write("N.md", b"original").unwrap();
+        let digest = v.stage(b"original").unwrap();
+        fs::write(v.state_dir().join("recovery").join(digest), b"corrupt").unwrap();
+        assert!(v.write("N.md", b"replacement").is_err());
+        assert_eq!(v.read("N.md").unwrap().unwrap(), b"original");
+    }
+}

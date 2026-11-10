@@ -1,0 +1,98 @@
+import { invoke, Channel } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import { createMock } from './mock';
+import type { Call, DaemonEvent } from './types';
+const demo = createMock();
+export const native = () =>
+  typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+function failure(error: unknown): Error {
+  if (typeof error === 'object' && error !== null && 'message' in error)
+    return new Error(
+      ('code' in error ? String(error.code) + ': ' : '') +
+        String(error.message),
+    );
+  return error instanceof Error ? error : new Error(String(error));
+}
+export async function request<T>(vault: string, call: Call): Promise<T> {
+  try {
+    return native()
+      ? await invoke<T>('rpc', { vault, call })
+      : await demo.request<T>(call);
+  } catch (error) {
+    throw failure(error);
+  }
+}
+export async function subscribe(
+  vault: string,
+  listener: (event: DaemonEvent) => void,
+): Promise<() => void> {
+  if (!native()) return demo.subscribe(listener);
+  const channel = new Channel<DaemonEvent>();
+  channel.onmessage = listener;
+  let id: string;
+  try {
+    id = await invoke<string>('subscribe', { vault, channel });
+  } catch (error) {
+    throw failure(error);
+  }
+  return () => {
+    void invoke('unsubscribe', { id }).catch(() => {});
+  };
+}
+/** The sync engine built into the app (phones; computers signed in here). */
+export type EmbeddedInfo = {
+  vault: string;
+  signed_in: boolean;
+  server: string | null;
+  running: boolean;
+  problem: string | null;
+  mobile: boolean;
+};
+export type LoginStep =
+  | { step: 'code'; user_code: string; verification_uri: string }
+  | { step: 'done' }
+  | { step: 'failed'; message: string };
+export async function embeddedInfo(): Promise<EmbeddedInfo | null> {
+  if (!native()) return null;
+  try {
+    return await invoke<EmbeddedInfo>('embedded_info');
+  } catch {
+    return null;
+  }
+}
+export async function embeddedLogin(
+  server: string,
+  name: string,
+  onStep: (step: LoginStep) => void,
+): Promise<void> {
+  const channel = new Channel<LoginStep>();
+  channel.onmessage = onStep;
+  try {
+    await invoke('embedded_login', { server, name, channel });
+  } catch (error) {
+    throw failure(error);
+  }
+}
+/** Computers: the folder to sync. Starts syncing if it is already signed in. */
+export async function embeddedSetFolder(folder: string): Promise<EmbeddedInfo> {
+  try {
+    return await invoke<EmbeddedInfo>('embedded_set_folder', { folder });
+  } catch (error) {
+    throw failure(error);
+  }
+}
+/** Computers: the tray asks the window before quitting over unsaved notes. */
+export function setUnsaved(count: number) {
+  if (native()) void invoke('set_unsaved', { count }).catch(() => {});
+}
+export async function onQuitRequested(
+  listener: (unsaved: number) => void,
+): Promise<() => void> {
+  if (!native()) return () => {};
+  return await listen<number>('quit-requested', (event) =>
+    listener(event.payload),
+  );
+}
+export function quitApp() {
+  void invoke('quit_app').catch(() => {});
+}

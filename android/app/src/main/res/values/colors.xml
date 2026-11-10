@@ -1,6 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <!-- The site's theme colors (templates/base.html). -->
-    <color name="paper">#F2EDE6</color>
-    <color name="night">#11161D</color>
-</resources>

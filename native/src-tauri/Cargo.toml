@@ -1,0 +1,32 @@
+[package]
+name = "vj-desktop"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.90"
+publish = false
+
+# Deliberately separate: Phase 0/daemon continues to compile on Rust 1.85.
+[workspace]
+
+[lib]
+name = "vj_desktop_lib"
+# Android loads the app as a shared library; desktop links the rlib.
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "=2.7.4", features = [] }
+
+[dependencies]
+tauri = { version = "=2.12.5", features = ["tray-icon"] }
+anyhow = "=1.0.95"
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.137"
+tokio = { version = "=1.43.0", features = ["sync", "rt", "time", "macros"] }
+vj-ipc = { path = "../crates/vj-ipc" }
+vj-daemon = { path = "../crates/vj-daemon" }
+tauri-plugin-opener = "=2.7.2"
+
+# The tray app on computers: one instance, optionally started at login.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-autostart = "=2.5.1"
+tauri-plugin-single-instance = "=2.4.5"

@@ -1,0 +1,44 @@
+name: ui
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "native/ui/**"
+      - "native/src-tauri/**"
+      - "native/crates/vj-model/tests/server-list-fixtures.json"
+      - ".forgejo/workflows/ui.yml"
+  pull_request:
+    paths:
+      - "native/ui/**"
+      - "native/src-tauri/**"
+      - "native/crates/vj-model/tests/server-list-fixtures.json"
+      - ".forgejo/workflows/ui.yml"
+
+jobs:
+  ui:
+    runs-on: docker
+    # The UI needs Node >=24; the runner's default image is Node 22.
+    container:
+      image: node:24-bookworm
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: native/ui
+    steps:
+      - uses: actions/checkout@v4
+      - run: npm ci
+      - run: npm run format:check
+      - run: npm run check
+      - run: npm test
+      - run: npm run build
+      # The excluded native shell needs Rust >=1.90 and system WebKit/GTK.
+      # Keep its source parse/format checked without claiming a native build.
+      - name: Install rustfmt
+        working-directory: native
+        run: |
+          curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal \
+            --default-toolchain 1.85.1 --component rustfmt
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - run: rustfmt --edition 2021 --check src-tauri/src/*.rs src-tauri/build.rs
+        working-directory: native

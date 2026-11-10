@@ -1,0 +1,1031 @@
+From 937d97294feb2d602160793861e8f4e61b63883f Mon Sep 17 00:00:00 2001
+From: CrowderSoupBot <CrowderSoupBot@users.noreply.github.com>
+Date: Sun, 8 Nov 2026 21:58:34 -0700
+Subject: [PATCH 4/9] feat(sync): source-compatible native API with metadata
+ CAS, ACLs and SSE
+
+---
+ apps/files/syncapi.py                     | 477 ++++++++++++++++++++++
+ apps/files/syncurls.py                    |  13 +
+ apps/files/tests/test_syncapi.py          | 440 ++++++++++++++++++++
+ apps/mcp_server/tests/test_native_sync.py |  22 +
+ apps/mcp_server/tools.py                  |   3 +-
+ config/urls.py                            |   1 +
+ 6 files changed, 955 insertions(+), 1 deletion(-)
+ create mode 100644 apps/files/syncapi.py
+ create mode 100644 apps/files/syncurls.py
+ create mode 100644 apps/files/tests/test_syncapi.py
+ create mode 100644 apps/mcp_server/tests/test_native_sync.py
+
+diff --git a/apps/files/syncapi.py b/apps/files/syncapi.py
+new file mode 100644
+index 0000000..9c556b1
+--- /dev/null
++++ b/apps/files/syncapi.py
+@@ -0,0 +1,477 @@
++"""Opt-in native sync API; legacy /api/vault remains unchanged.
++
++Authentication mirrors the existing MCP verifier: DOT hash, scope, expiry, active
++user and RFC8707 audience. This API does not accept personal vault-push tokens.
++All metadata/content reads use the clock lock for a consistent view. Production
++optimization: a materialized snapshot/read transaction rather than a global writer
++lock around storage I/O, without weakening watermark or ACL guarantees.
++"""
++
++from __future__ import annotations
++
++import asyncio
++import base64
++import binascii
++import hashlib
++import json
++import re
++import unicodedata
++from functools import wraps
++
++from asgiref.sync import sync_to_async
++from django.conf import settings
++from django.contrib.auth.decorators import login_not_required
++from django.core.exceptions import PermissionDenied, ValidationError
++from django.db import IntegrityError, close_old_connections, transaction
++from django.http import HttpResponseNotAllowed, JsonResponse, StreamingHttpResponse
++from django.utils import timezone
++from django.views.decorators.csrf import csrf_exempt
++from oauth2_provider.models import get_access_token_model
++
++from . import editing, events, listfmt, notes, permissions
++from .models import (
++    ChangeLog,
++    File,
++    Folder,
++    SyncClock,
++    SyncDevice,
++    SyncFileIdentity,
++    SyncFileState,
++    validate_name,
++)
++from .paths import display_path
++from .sharing import UnknownUser, find_user
++from .storage import get_store, revision_key
++from .syncjournal import metadata, reconcile, sync_atomic
++
++MAX_BYTES = 25 * 1024 * 1024
++MAX_JSON = 36 * 1024 * 1024
++MAX_COUNTER = (1 << 63) - 1
++
++
++class ApiProblem(Exception):
++    def __init__(self, status, message):
++        self.status, self.message = status, message
++
++
++def oauth_user(request):
++    scheme, _, token = request.headers.get("Authorization", "").partition(" ")
++    if scheme.lower() != "bearer" or not token:
++        return None
++    checksum = hashlib.sha256(token.encode()).hexdigest()
++    found = (
++        get_access_token_model()
++        .objects.select_related("user")
++        .filter(token_checksum=checksum)
++        .first()
++    )
++    if (
++        found is None
++        or found.user is None
++        or not found.user.is_active
++        or not found.is_valid(["vjournal"])
++    ):
++        return None
++    audience = settings.NATIVE_SYNC_RESOURCE_URL
++    if not found.allows_audience(audience):
++        return None
++    return found.user
++
++
++def api(view):
++    @login_not_required
++    @csrf_exempt
++    @wraps(view)
++    def run(request, *args, **kwargs):
++        if not settings.NATIVE_SYNC_ENABLED:
++            return JsonResponse({"error": "native sync is not enabled"}, status=503)
++        user = oauth_user(request)
++        if user is None:
++            return JsonResponse(
++                {"error": "valid scoped OAuth bearer required"},
++                status=401,
++                headers={"WWW-Authenticate": 'Bearer scope="vjournal"'},
++            )
++        try:
++            response = view(request, user, *args, **kwargs)
++            response["Cache-Control"] = "private, no-store"
++            return response
++        except ApiProblem as exc:
++            return JsonResponse({"error": exc.message}, status=exc.status)
++        except File.DoesNotExist:
++            return JsonResponse({"error": "not found"}, status=404)
++        except PermissionDenied:
++            return JsonResponse({"error": "permission denied"}, status=403)
++        except (ValidationError, listfmt.ListFormatError, UnknownUser, IntegrityError):
++            return JsonResponse(
++                {"error": "invalid path, list or collision"}, status=422
++            )
++
++    return run
++
++
++def _json(request):
++    try:
++        data = request.read(MAX_JSON + 1)
++        if len(data) > MAX_JSON:
++            raise ApiProblem(413, "request too large")
++        body = json.loads(data)
++        if not isinstance(body, dict):
++            raise ValueError
++        return body
++    except (ValueError, UnicodeError):
++        raise ApiProblem(400, "expected a JSON object") from None
++
++
++def _counter(raw, status=400):
++    if not isinstance(raw, str) or re.fullmatch(r"[0-9]+", raw) is None:
++        raise ApiProblem(status, "invalid integer precondition or cursor")
++    value = int(raw)
++    if value > MAX_COUNTER:
++        raise ApiProblem(status, "counter out of range")
++    return value
++
++
++def _preconditions(request):
++    tag = request.headers.get("If-Match", "")
++    if re.fullmatch(r'"[0-9]+"', tag) is None:
++        raise ApiProblem(428, "quoted If-Match revision required")
++    return _counter(tag[1:-1], 428), _counter(request.headers.get("X-VJ-Version"), 428)
++
++
++def _visible(user, file_id):
++    file = File.objects.select_related("folder", "owner").filter(pk=file_id).first()
++    if file is None or not permissions.can_read(user, file):
++        if SyncFileState.objects.filter(user=user, file_id=file_id).exists():
++            raise PermissionDenied
++        raise File.DoesNotExist
++    return file
++
++
++def _document(user, file, number=None):
++    number = file.revision if number is None else number
++    image = metadata(user, file, revision=number)
++    if image is None:
++        raise File.DoesNotExist
++    return {
++        "meta": image,
++        "content": base64.b64encode(
++            get_store().get(revision_key(file.id, number))
++        ).decode(),
++    }
++
++
++@api
++def changes(request, user):
++    if request.method != "GET":
++        return HttpResponseNotAllowed(["GET"])
++    cursor = _counter(request.GET.get("cursor", "0"))
++    limit = _counter(request.GET.get("limit", "100"))
++    if not 1 <= limit <= 1000:
++        raise ApiProblem(400, "limit must be 1..1000")
++    with sync_atomic() as clock:
++        reconcile(
++            clock
++        )  # bootstraps pre-existing files and preserves former recipients
++        if cursor < clock.retention_floor:
++            raise ApiProblem(410, "cursor expired; snapshot required")
++        if cursor > clock.watermark:
++            raise ApiProblem(400, "cursor is ahead of server")
++        rows = list(
++            ChangeLog.objects.filter(
++                user=user, seq__gt=cursor, seq__lte=clock.watermark
++            )[: limit + 1]
++        )
++        more = len(rows) > limit
++        selected = rows[:limit]
++        return JsonResponse(
++            {
++                "changes": [
++                    {"seq": c.seq, "op": c.op, "file": c.metadata} for c in selected
++                ],
++                "cursor": selected[-1].seq if more else clock.watermark,
++                "has_more": more,
++            }
++        )
++
++
++@api
++def snapshot(request, user):
++    if request.method != "GET":
++        return HttpResponseNotAllowed(["GET"])
++    with sync_atomic() as clock:
++        reconcile(clock)
++        images = list(
++            SyncFileState.objects.filter(user=user).values_list("metadata", flat=True)
++        )
++        return JsonResponse({"files": images, "cursor": clock.watermark})
++
++
++def _portable_path(path):
++    if not isinstance(path, str) or not path or len(path.encode()) > 4096:
++        raise ApiProblem(422, "invalid path")
++    path = unicodedata.normalize("NFC", path)
++    parts = path.split("/")
++    for part in parts:
++        validate_name(part)
++        if (
++            len(part.encode()) > 255
++            or part.lower() in (".vj", ".git")
++            or part.endswith((".", " "))
++            or re.search(r'[<>:"|?*\\\x00-\x1f\x7f-\x9f]', part)
++            or re.fullmatch(
++                r"(?i)(con|prn|aux|nul|com[1-9]|lpt[1-9])", part.split(".")[0]
++            )
++        ):
++            raise ApiProblem(422, "path is not portable")
++    return path
++
++
++def _target(user, path):
++    parts = path.split("/")
++    owner = user
++    if parts[0] == "Shared":
++        if len(parts) < 3:
++            raise ApiProblem(422, "invalid Shared path")
++        owner = find_user(parts[1])
++        if owner.pk == user.pk:
++            raise ApiProblem(422, "own paths do not use Shared")
++        parts = parts[2:]
++    folder = None
++    for name in parts[:-1]:
++        existing = next(
++            (
++                f
++                for f in Folder.objects.filter(owner=owner, parent=folder)
++                if unicodedata.normalize("NFC", f.name).lower() == name.lower()
++            ),
++            None,
++        )
++        if existing is None:
++            if owner.pk != user.pk and not permissions.can_add_to_folder(user, folder):
++                raise PermissionDenied
++            existing = Folder.objects.create(owner=owner, parent=folder, name=name)
++        folder = existing
++    if owner.pk != user.pk and not permissions.can_add_to_folder(user, folder):
++        raise PermissionDenied
++    return owner, folder, parts[-1]
++
++
++def _write_content(body):
++    kind = body.get("kind")
++    path = _portable_path(body.get("path"))
++    if (
++        kind not in File.Kind.values
++        or not isinstance(body.get("content"), str)
++        or type(body.get("restore", False)) is not bool
++    ):
++        raise ApiProblem(422, "invalid file envelope")
++    if (kind == File.Kind.NOTE and not path.lower().endswith(".md")) or (
++        kind == File.Kind.LIST and not path.lower().endswith(".list")
++    ):
++        raise ApiProblem(422, "kind and extension disagree")
++    try:
++        data = base64.b64decode(body["content"], validate=True)
++    except (ValueError, binascii.Error):
++        raise ApiProblem(422, "invalid base64") from None
++    if len(data) > MAX_BYTES or (
++        kind == File.Kind.NOTE and len(data) > editing.MAX_NOTE_BYTES
++    ):
++        raise ApiProblem(413, "file too large")
++    if kind in (File.Kind.NOTE, File.Kind.LIST):
++        try:
++            raw = data.decode("utf-8")
++        except UnicodeError:
++            raise ApiProblem(422, "text must be UTF-8") from None
++        if kind == File.Kind.LIST:
++            doc = listfmt.parse(raw)
++            # Preserve byte-identical existing IDs; only hand-written drafts normalize.
++            if not all(
++                re.search(r" \^[a-z0-9]+$", line)
++                for line in raw.replace("\r\n", "\n").split("\n")
++                if line.startswith("- [")
++            ):
++                data = listfmt.serialize(doc).encode()
++    return path, kind, data
++
++
++@api
++def file(request, user, file_id):
++    if request.method == "GET":
++        with sync_atomic() as clock:
++            reconcile(clock)
++            return JsonResponse(_document(user, _visible(user, file_id)))
++    if request.method not in ("PUT", "DELETE"):
++        return HttpResponseNotAllowed(["GET", "PUT", "DELETE"])
++    base, version = _preconditions(request)
++    body = _json(request) if request.method == "PUT" else None
++    parsed = _write_content(body) if body is not None else None
++    with sync_atomic() as clock:
++        reconcile(clock)
++        current = (
++            File.objects.select_for_update(of=("self",))
++            .select_related("owner", "folder")
++            .filter(pk=file_id)
++            .first()
++        )
++        if current is None:
++            if SyncFileIdentity.objects.filter(id=file_id).exists():
++                raise ApiProblem(422, "a retired UUID cannot be reused")
++            if request.method == "DELETE" or base != 0 or version != 0:
++                raise File.DoesNotExist
++        else:
++            role = permissions.grant_role(user, current)
++            if role not in (permissions.OWNER, permissions.EDIT):
++                if SyncFileState.objects.filter(user=user, file_id=file_id).exists():
++                    raise PermissionDenied
++                raise File.DoesNotExist
++            if current.deleted_at is not None and role != permissions.OWNER:
++                raise PermissionDenied
++            image = metadata(user, current)
++            if current.revision != base or image["version"] != version:
++                return JsonResponse(_document(user, current), status=409)
++        if request.method == "DELETE":
++            if current.owner_id != user.pk:
++                raise PermissionDenied
++            if current.deleted_at is None:
++                current.deleted_at = timezone.now()
++                current.save(update_fields=["deleted_at", "updated_at"])
++        else:
++            path, kind, data = parsed
++            if current is not None and current.kind != kind:
++                raise ApiProblem(422, "file kind is immutable")
++            current_path = (
++                unicodedata.normalize("NFC", display_path(user, current))
++                if current
++                else None
++            )
++            if (
++                current is not None
++                and current.deleted_at is not None
++                and not body.get("restore", False)
++            ):
++                raise ApiProblem(410, "explicit restore required")
++            if current is not None and path == current_path:
++                owner, folder, name = current.owner, current.folder, current.name
++            else:
++                if current is not None and current.owner_id != user.pk:
++                    raise PermissionDenied
++                owner, folder, name = _target(user, path)
++                if current is not None and owner.pk != current.owner_id:
++                    raise PermissionDenied
++            owner_path = f"{folder.path}/{name}" if folder else name
++            collision = unicodedata.normalize("NFC", owner_path).lower()
++            if any(
++                f.id != file_id
++                and unicodedata.normalize("NFC", f.path).lower() == collision
++                for f in File.objects.filter(
++                    owner=owner, deleted_at__isnull=True
++                ).select_related("folder")
++            ):
++                raise ApiProblem(422, "case/NFC path collision")
++            if current is None:
++                current = File.objects.create(
++                    id=file_id,
++                    owner=owner,
++                    folder=folder,
++                    name=name,
++                    kind=kind,
++                    revision=1,
++                )
++                notes._put_revision(current, 1, data, user, [{"op": "sync_create"}])
++            else:
++                fields = []
++                if notes.current_sha256(current) != hashlib.sha256(data).hexdigest():
++                    current.revision += 1
++                    notes._put_revision(
++                        current, current.revision, data, user, [{"op": "sync_write"}]
++                    )
++                    fields.append("revision")
++                if (
++                    current.folder_id != (folder.pk if folder else None)
++                    or current.name != name
++                ):
++                    current.folder, current.name = folder, name
++                    fields += ["folder", "name"]
++                if current.deleted_at is not None:
++                    current.deleted_at = None
++                    fields.append("deleted_at")
++                if fields:
++                    current.save(update_fields=fields + ["updated_at"])
++            if kind == File.Kind.NOTE:
++                notes.index_note(current, data)
++        notes.resolve_links(current.owner)
++        file_key, number = current.id, current.revision
++        owner_key = events.vault_key(current.owner_id)
++        transaction.on_commit(lambda: events.publish(file_key, number), robust=True)
++        transaction.on_commit(lambda: events.publish(owner_key, 0), robust=True)
++        reconcile(clock)
++        return JsonResponse(_document(user, current))
++
++
++@api
++def revision(request, user, file_id, number):
++    if request.method != "GET":
++        return HttpResponseNotAllowed(["GET"])
++    with sync_atomic() as clock:
++        reconcile(clock)
++        return JsonResponse(_document(user, _visible(user, file_id), number))
++
++
++@api
++def devices(request, user):
++    if request.method != "POST":
++        return HttpResponseNotAllowed(["POST"])
++    name = _json(request).get("name")
++    if not isinstance(name, str) or not name.strip() or len(name) > 100:
++        raise ApiProblem(422, "device name must be 1..100 characters")
++    d = SyncDevice.objects.create(user=user, name=name.strip())
++    return JsonResponse({"id": str(d.id), "name": d.name})
++
++
++@api
++def device(request, user, device_id):
++    if request.method != "DELETE":
++        return HttpResponseNotAllowed(["DELETE"])
++    if not SyncDevice.objects.filter(user=user, id=device_id).update(
++        revoked_at=timezone.now()
++    ):
++        raise File.DoesNotExist
++    return JsonResponse({"revoked": True})
++
++
++async def _stream(user_id, cursor, request):
++    # Bounded connection; clients reconnect. Polling is a fallback, not a correctness cursor.
++    for _ in range(30):
++        await asyncio.sleep(1)
++
++        def watermark():
++            close_old_connections()
++            try:
++                active = oauth_user(request)
++                if active is None or active.pk != user_id:
++                    return None
++                return SyncClock.objects.get(pk=1).watermark
++            finally:
++                close_old_connections()
++
++        current = await sync_to_async(watermark)()
++        if current is None:
++            return
++        if current > cursor:
++            yield f"event: change\nid: {current}\ndata: {current}\n\n"
++            cursor = current
++        else:
++            yield ": keepalive\n\n"
++
++
++@api
++def stream(request, user):
++    if request.method != "GET":
++        return HttpResponseNotAllowed(["GET"])
++    cursor = _counter(request.headers.get("Last-Event-ID", "0"))
++    response = StreamingHttpResponse(
++        _stream(user.pk, cursor, request), content_type="text/event-stream"
++    )
++    response["X-Accel-Buffering"] = "no"
++    return response
+diff --git a/apps/files/syncurls.py b/apps/files/syncurls.py
+new file mode 100644
+index 0000000..f4053da
+--- /dev/null
++++ b/apps/files/syncurls.py
+@@ -0,0 +1,13 @@
++from django.urls import path
++
++from . import syncapi
++
++urlpatterns = [
++    path("api/sync/changes", syncapi.changes),
++    path("api/sync/snapshot", syncapi.snapshot),
++    path("api/sync/stream", syncapi.stream),
++    path("api/files/<uuid:file_id>", syncapi.file),
++    path("api/files/<uuid:file_id>/revisions/<int:number>", syncapi.revision),
++    path("api/devices", syncapi.devices),
++    path("api/devices/<uuid:device_id>", syncapi.device),
++]
+diff --git a/apps/files/tests/test_syncapi.py b/apps/files/tests/test_syncapi.py
+new file mode 100644
+index 0000000..159e549
+--- /dev/null
++++ b/apps/files/tests/test_syncapi.py
+@@ -0,0 +1,440 @@
++import base64
++import hashlib
++import json
++import uuid
++from datetime import timedelta
++from urllib.parse import urlencode
++
++import pytest
++from django.core.management import call_command
++from django.test import Client
++from django.utils import timezone
++from oauth2_provider.models import (
++    get_access_token_model,
++    get_application_model,
++    get_device_grant_model,
++)
++
++from apps.files import editing, services
++from apps.files.models import ChangeLog, File, Share, SyncClock, SyncFileState
++from apps.files.storage import get_store, revision_key
++from apps.users.models import User
++
++pytestmark = pytest.mark.django_db
++
++
++@pytest.fixture(autouse=True)
++def enabled(settings, db):
++    settings.NATIVE_SYNC_ENABLED = True
++    SyncClock.objects.get_or_create(pk=1)
++
++
++@pytest.fixture
++def owner():
++    return User.objects.create_user("native-owner")
++
++
++@pytest.fixture
++def reader():
++    return User.objects.create_user("native-reader")
++
++
++def authenticated(user, *, scope="vjournal", audience=None):
++    token = "synthetic-native-test-" + uuid.uuid4().hex
++    app = get_application_model().objects.create(
++        name="test", client_type="public", authorization_grant_type="authorization-code"
++    )
++    get_access_token_model().objects.create(
++        user=user,
++        application=app,
++        token=token,
++        expires=timezone.now() + timedelta(hours=1),
++        scope=scope,
++        resource=[] if audience is None else [audience],
++    )
++    return Client(headers={"Authorization": "Bearer " + token})
++
++
++def write(
++    c, id, path="N.md", text="one", revision=0, version=0, kind="note", restore=False
++):
++    data = text if isinstance(text, bytes) else text.encode()
++    return c.put(
++        f"/api/files/{id}",
++        json.dumps(
++            {
++                "path": path,
++                "kind": kind,
++                "content": base64.b64encode(data).decode(),
++                "restore": restore,
++            }
++        ),
++        content_type="application/json",
++        headers={"If-Match": f'"{revision}"', "X-VJ-Version": str(version)},
++    )
++
++
++def test_oauth_scope_audience_expiry_and_opt_in(owner, settings):
++    assert Client().get("/api/sync/changes").status_code == 401
++    assert (
++        authenticated(owner, scope="unrelated").get("/api/sync/changes").status_code
++        == 401
++    )
++    assert (
++        authenticated(owner, audience="https://elsewhere.invalid/mcp")
++        .get("/api/sync/changes")
++        .status_code
++        == 401
++    )
++    c = authenticated(owner)
++    assert c.get("/api/sync/changes").status_code == 200
++    get_access_token_model().objects.filter(user=owner).update(
++        expires=timezone.now() - timedelta(seconds=1)
++    )
++    assert c.get("/api/sync/changes").status_code == 401
++    settings.NATIVE_SYNC_ENABLED = False
++    assert c.get("/api/sync/snapshot").status_code == 503
++
++
++def test_create_exact_bytes_immutable_revision_and_conflict(owner):
++    c = authenticated(owner)
++    id = uuid.uuid4()
++    raw = b"---\r\ntitle: Exact\r\n---\r\nhello [[N]] #tag\r\n"
++    response = write(c, id, text=raw)
++    assert response.status_code == 200
++    doc = response.json()
++    v = doc["meta"]["version"]
++    assert doc["meta"]["role"] == "owner" and v > 0
++    assert base64.b64decode(doc["content"]) == raw
++    file = File.objects.get(id=id)
++    assert get_store().get(revision_key(id, 1)) == raw
++    updated = write(c, id, text="two", revision=1, version=v)
++    assert updated.status_code == 200 and updated.json()["meta"]["revision"] == 2
++    conflict = write(c, id, text="stale", revision=1, version=v)
++    assert conflict.status_code == 409 and conflict.json() == updated.json()
++    assert (
++        base64.b64decode(c.get(f"/api/files/{id}/revisions/1").json()["content"]) == raw
++    )
++    assert c.get(f"/api/files/{id}/revisions/900").status_code == 404
++    assert (
++        c.put(f"/api/files/{id}", "{}", content_type="application/json").status_code
++        == 428
++    )
++
++
++def test_metadata_cas_stops_stale_move_delete_and_noop_keeps_revision(owner):
++    c = authenticated(owner)
++    id = uuid.uuid4()
++    doc = write(c, id).json()
++    v = doc["meta"]["version"]
++    noop = write(c, id, revision=1, version=v).json()
++    assert noop["meta"]["revision"] == 1 and noop["meta"]["version"] == v
++    moved = write(c, id, path="New.md", revision=1, version=v).json()
++    assert moved["meta"]["revision"] == 1 and moved["meta"]["version"] > v
++    assert write(c, id, revision=1, version=v).status_code == 409
++    stale = c.delete(
++        f"/api/files/{id}", headers={"If-Match": '"1"', "X-VJ-Version": str(v)}
++    )
++    assert stale.status_code == 409 and not stale.json()["meta"]["deleted"]
++    deleted = c.delete(
++        f"/api/files/{id}",
++        headers={"If-Match": '"1"', "X-VJ-Version": str(moved["meta"]["version"])},
++    )
++    assert deleted.status_code == 200 and deleted.json()["meta"]["revision"] == 1
++    assert deleted.json()["meta"]["deleted"]
++    dv = deleted.json()["meta"]["version"]
++    assert write(c, id, path="New.md", revision=1, version=dv).status_code == 410
++    restored = write(c, id, path="New.md", revision=1, version=dv, restore=True)
++    assert restored.status_code == 200 and not restored.json()["meta"]["deleted"]
++    assert restored.json()["meta"]["revision"] == 1
++
++
++def test_changes_pagination_invisible_gaps_and_bootstrap(owner, reader, settings):
++    settings.NATIVE_SYNC_ENABLED = False
++    editing.create_note(owner, "Before.md", "before enable")
++    editing.create_note(reader, "Invisible.md", "not shared")
++    settings.NATIVE_SYNC_ENABLED = True
++    c = authenticated(owner)
++    first = c.get("/api/sync/changes?cursor=0&limit=1").json()
++    assert (
++        len(first["changes"]) == 1
++        and first["changes"][0]["file"]["path"] == "Before.md"
++    )
++    assert not first["has_more"]
++    assert first["cursor"] == SyncClock.objects.get(pk=1).watermark
++    assert first["cursor"] > first["changes"][0]["seq"]  # other principal's later seq
++    editing.create_note(owner, "Second.md", "second")
++    editing.create_note(owner, "Third.md", "third")
++    page = c.get(f"/api/sync/changes?cursor={first['cursor']}&limit=1").json()
++    assert page["has_more"] and len(page["changes"]) == 1
++    final = c.get(f"/api/sync/changes?cursor={page['cursor']}&limit=1").json()
++    assert not final["has_more"] and final["cursor"] > page["cursor"]
++    assert c.get("/api/sync/changes?cursor=999999").status_code == 400
++    assert c.get("/api/sync/changes?limit=0").status_code == 400
++
++
++def test_read_edit_roles_shared_paths_and_revoke_snapshot(owner, reader):
++    n = editing.create_note(owner, "N.md", "secret")
++    share = Share.objects.create(file=n.file, user=reader, role="read")
++    c = authenticated(reader)
++    snap = c.get("/api/sync/snapshot").json()
++    m = snap["files"][0]
++    assert m["path"] == "Shared/native-owner/N.md" and m["role"] == "read"
++    assert (
++        write(
++            c, n.file.id, path=m["path"], revision=1, version=m["version"]
++        ).status_code
++        == 403
++    )
++    share.role = "edit"
++    share.save()
++    meta = c.get(f"/api/files/{n.file.id}").json()["meta"]
++    updated = write(
++        c,
++        n.file.id,
++        path=meta["path"],
++        text="shared edit",
++        revision=1,
++        version=meta["version"],
++    )
++    assert updated.status_code == 200 and updated.json()["meta"]["role"] == "edit"
++    assert (
++        c.delete(
++            f"/api/files/{n.file.id}",
++            headers={
++                "If-Match": '"2"',
++                "X-VJ-Version": str(updated.json()["meta"]["version"]),
++            },
++        ).status_code
++        == 403
++    )
++    share.delete()
++    assert c.get(f"/api/files/{n.file.id}/revisions/1").status_code == 403
++    snap = c.get("/api/sync/snapshot").json()
++    assert snap["files"][0]["role"] == "revoked"
++    assert c.get(f"/api/files/{uuid.uuid4()}").status_code == 404
++
++
++def test_lists_follow_real_grammar_assign_ids_and_preserve_existing_bytes(owner):
++    c = authenticated(owner)
++    id = uuid.uuid4()
++    raw = b"---\r\ntype: list\r\ntitle: T\r\n---\r\n- [X] Tent [[Trips/Plan|alias]] ^existinglongid\r\n"
++    doc = write(c, id, path="T.list", kind="list", text=raw)
++    assert doc.status_code == 200 and base64.b64decode(doc.json()["content"]) == raw
++    assigned = write(
++        c,
++        uuid.uuid4(),
++        path="Draft.list",
++        kind="list",
++        text="---\ntype: list\ntitle: Draft\n---\n- [ ] Missing\n",
++    )
++    assert assigned.status_code == 200
++    body = base64.b64decode(assigned.json()["content"]).decode()
++    assert len(body.rstrip().split("^")[-1]) == 6
++    assert (
++        write(
++            c,
++            uuid.uuid4(),
++            path="Bad.list",
++            kind="list",
++            text="---\ntitle: Missing type\n---\n",
++        ).status_code
++        == 422
++    )
++
++
++@pytest.mark.parametrize(
++    "path",
++    [
++        "../escape.md",
++        "/absolute.md",
++        "a\\b.md",
++        ".vj/private.md",
++        "CON.md",
++        "Bad?.md",
++        "Empty//N.md",
++    ],
++)
++def test_portable_paths_rejected(owner, path):
++    assert write(authenticated(owner), uuid.uuid4(), path=path).status_code == 422
++
++
++def test_case_nfc_collision_and_device_ownership(owner, reader):
++    c = authenticated(owner)
++    assert write(c, uuid.uuid4(), path="Café.md").status_code == 200
++    assert write(c, uuid.uuid4(), path="CAFE\u0301.md").status_code == 422
++    d = c.post(
++        "/api/devices", json.dumps({"name": "laptop"}), content_type="application/json"
++    ).json()
++    assert authenticated(reader).delete(f"/api/devices/{d['id']}").status_code == 404
++    assert c.delete(f"/api/devices/{d['id']}").status_code == 200
++
++
++def test_real_dot_device_grant_and_rotating_refresh_reuse_protection(owner, settings):
++    call_command("register_native_client", verbosity=0)
++    browser = Client()
++
++    def form(path, data):
++        return browser.post(
++            path, urlencode(data), content_type="application/x-www-form-urlencoded"
++        )
++
++    response = form(
++        "/o/device-authorization/", {"client_id": "vj-cli", "scope": "vjournal"}
++    )
++    assert response.status_code == 200, (
++        response.json().get("error"),
++        response.json().get("error_description"),
++    )
++    code = response.json()
++    get_device_grant_model().objects.filter(device_code=code["device_code"]).update(
++        last_checked=timezone.now() - timedelta(seconds=10)
++    )
++    pending = form(
++        "/o/token/",
++        {
++            "client_id": "vj-cli",
++            "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
++            "device_code": code["device_code"],
++        },
++    )
++    assert (
++        pending.status_code == 400
++        and pending.json()["error"] == "authorization_pending"
++    )
++    grant = get_device_grant_model().objects.get(device_code=code["device_code"])
++    grant.user = owner
++    grant.status = grant.AUTHORIZED
++    grant.save()
++    # Test authorization changes only this synthetic test grant; no user session/SSO is used.
++    approved = form(
++        "/o/token/",
++        {
++            "client_id": "vj-cli",
++            "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
++            "device_code": code["device_code"],
++        },
++    )
++    assert approved.status_code == 200
++    first = approved.json()
++    replay = form(
++        "/o/token/",
++        {
++            "client_id": "vj-cli",
++            "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
++            "device_code": code["device_code"],
++        },
++    )
++    assert replay.status_code == 400
++    auth = Client(headers={"Authorization": "Bearer " + first["access_token"]})
++    assert auth.get("/api/sync/changes").status_code == 200
++    rotated = form(
++        "/o/token/",
++        {
++            "client_id": "vj-cli",
++            "grant_type": "refresh_token",
++            "refresh_token": first["refresh_token"],
++        },
++    )
++    assert rotated.status_code == 200
++    second = rotated.json()
++    different = (
++        hashlib.sha256(second["refresh_token"].encode()).digest()
++        != hashlib.sha256(first["refresh_token"].encode()).digest()
++    )
++    assert different
++    reused = form(
++        "/o/token/",
++        {
++            "client_id": "vj-cli",
++            "grant_type": "refresh_token",
++            "refresh_token": first["refresh_token"],
++        },
++    )
++    assert reused.status_code == 400
++    assert (
++        Client(headers={"Authorization": "Bearer " + second["access_token"]})
++        .get("/api/sync/changes")
++        .status_code
++        == 401
++    )
++
++
++@pytest.mark.parametrize("state", ["wrong-client", "expired", "inactive-user"])
++def test_device_grants_are_client_bound_expire_and_require_active_user(owner, state):
++    call_command("register_native_client", verbosity=0)
++    c = Client()
++    response = c.post(
++        "/o/device-authorization/",
++        urlencode({"client_id": "vj-cli", "scope": "vjournal"}),
++        content_type="application/x-www-form-urlencoded",
++    )
++    assert response.status_code == 200
++    code = response.json()["device_code"]
++    grant = get_device_grant_model().objects.get(device_code=code)
++    grant.status = grant.AUTHORIZED
++    grant.user = owner
++    grant.save()
++    client_id = "vj-cli"
++    if state == "wrong-client":
++        client_id = "another-native-client"
++        call_command("register_native_client", client_id=client_id, verbosity=0)
++    elif state == "expired":
++        get_device_grant_model().objects.filter(pk=grant.pk).update(
++            expires=timezone.now() - timedelta(seconds=1)
++        )
++    else:
++        owner.is_active = False
++        owner.save()
++    result = c.post(
++        "/o/token/",
++        urlencode(
++            {
++                "client_id": client_id,
++                "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
++                "device_code": code,
++            }
++        ),
++        content_type="application/x-www-form-urlencoded",
++    )
++    assert result.status_code == 400
++    assert "access_token" not in result.json()
++
++
++def test_retired_uuid_cannot_overwrite_immutable_storage(owner):
++    c = authenticated(owner)
++    id = uuid.uuid4()
++    assert write(c, id, text="original bytes").status_code == 200
++    File.objects.get(pk=id).delete()
++    assert write(c, id, text="replacement bytes").status_code == 422
++    assert get_store().get(revision_key(id, 1)) == b"original bytes"
++
++
++@pytest.mark.django_db(transaction=True)
++def test_sse_nudge_and_midstream_oauth_revocation(owner, monkeypatch):
++    import asyncio
++    from asgiref.sync import sync_to_async
++    from apps.files import syncapi
++
++    c = authenticated(owner)
++    editing.create_note(owner, "SSE.md", "change")
++    response = c.get("/api/sync/stream", headers={"Last-Event-ID": "0"})
++    assert response.status_code == 200 and response.is_async
++
++    async def no_wait(_):
++        pass
++
++    monkeypatch.setattr(syncapi.asyncio, "sleep", no_wait)
++
++    async def consume():
++        iterator = response.streaming_content
++        data = await anext(iterator)
++        assert b"event: change" in data
++        await sync_to_async(
++            lambda: get_access_token_model().objects.filter(user=owner).delete()
++        )()
++        with pytest.raises(StopAsyncIteration):
++            await anext(iterator)
++        await iterator.aclose()
++
++    asyncio.run(consume())
+diff --git a/apps/mcp_server/tests/test_native_sync.py b/apps/mcp_server/tests/test_native_sync.py
+new file mode 100644
+index 0000000..2c4abaf
+--- /dev/null
++++ b/apps/mcp_server/tests/test_native_sync.py
+@@ -0,0 +1,22 @@
++"""A real MCP/PKCE call must land in the same native journal as web/API writes."""
++
++import pytest
++
++from apps.files.models import ChangeLog, SyncClock
++from apps.users.models import User
++
++
++def test_mcp_create_and_edit_publish_native_changes(
++    transactional_db, settings, connect
++):
++    settings.NATIVE_SYNC_ENABLED = True
++    SyncClock.objects.get_or_create(pk=1)
++    user = User.objects.create_user("native-mcp-test")
++    mcp = connect(user)
++    made = mcp.call("create_note", path="MCP.md", text="one")
++    first = ChangeLog.objects.filter(user=user).latest("seq")
++    assert first.metadata["id"] == made["id"]
++    assert first.metadata["path"] == "MCP.md"
++    mcp.call("update_note", note="MCP.md", text="two", base_revision=1)
++    latest = ChangeLog.objects.filter(user=user).latest("seq")
++    assert latest.seq > first.seq and latest.metadata["revision"] == 2
+diff --git a/apps/mcp_server/tools.py b/apps/mcp_server/tools.py
+index 1bb6c67..b86e5ff 100644
+--- a/apps/mcp_server/tools.py
++++ b/apps/mcp_server/tools.py
+@@ -25,6 +25,7 @@ from django.conf import settings
+ from django.contrib.auth import get_user_model
+ from django.core.exceptions import PermissionDenied, ValidationError
+ from django.db import close_old_connections, transaction
++from apps.files.syncjournal import sync_atomic
+ from mcp.server.auth.middleware.auth_context import get_access_token
+ from mcp.server.auth.settings import AuthSettings
+ from mcp.server.mcpserver import MCPServer
+@@ -124,7 +125,7 @@ def _run(fn, args, kwargs):
+     try:
+         # One transaction per tool call: a tool that does two things (create a
+         # folder, then share it) does both or neither.
+-        with transaction.atomic():
++        with sync_atomic():
+             return fn(user, *args, **kwargs)
+     except services.Conflict as exc:
+         raise ToolError(
+diff --git a/config/urls.py b/config/urls.py
+index f5efc5f..69d618b 100644
+--- a/config/urls.py
++++ b/config/urls.py
+@@ -13,6 +13,7 @@ def healthz(request):
+ 
+ 
+ urlpatterns = [
++    path("", include("apps.files.syncurls")),
+     path("o/token/", NativeTokenView.as_view()),
+     path("o/device-authorization/", NativeDeviceAuthorizationView.as_view()),
+     path("healthz", healthz),
+-- 
+2.56.0
+

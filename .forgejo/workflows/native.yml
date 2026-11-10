@@ -1,0 +1,38 @@
+name: rust
+
+# Linux only: the NUC runner has no macOS or Windows hosts. The Windows
+# pipe and macOS socket-path code are no longer exercised in CI.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "native/**"
+      - ".forgejo/workflows/native.yml"
+  pull_request:
+    paths:
+      - "native/**"
+      - ".forgejo/workflows/native.yml"
+
+defaults:
+  run:
+    working-directory: native
+
+jobs:
+  test:
+    # The NUC runner's default image, node:22-bookworm: checkout needs Node,
+    # and it has curl and a C compiler for bundled SQLite and ring.
+    runs-on: docker
+    timeout-minutes: 30
+    env:
+      RUST_TOOLCHAIN: 1.85.1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: |
+          curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal \
+            --default-toolchain "$RUST_TOOLCHAIN" --component rustfmt,clippy
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: cargo build --workspace --locked
