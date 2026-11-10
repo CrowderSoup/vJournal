@@ -1,0 +1,90 @@
+name: macos
+
+# Builds the macOS app (vJournal.app, Apple silicon) on the MacBook runner.
+# Jobs there run on the laptop itself, as its user, not in a container, and
+# only while it is awake: a run waits until then. So this builds on main and
+# by hand, not for every pull request.
+#
+# The app is not signed with an Apple Developer ID: it has an ad-hoc signature
+# (Apple silicon won't run code without one) and is not notarised. See
+# native/src-tauri/README.md for opening it.
+# Download `vjournal-macos` from the run and unzip it twice.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "native/crates/**"
+      - "native/src-tauri/**"
+      - "native/ui/**"
+      - "native/Cargo.lock"
+      - "packages/**"
+      - "package-lock.json"
+      - ".forgejo/workflows/macos.yml"
+  # A pull request that changes how the app is built for macOS is checked by
+  # building it.
+  pull_request:
+    paths:
+      - ".forgejo/workflows/macos.yml"
+      - "native/src-tauri/tauri.macos.conf.json"
+  workflow_dispatch:
+
+jobs:
+  app:
+    runs-on: macbook-m1pro
+    timeout-minutes: 60
+    env:
+      # As android.yml: the Tauri shell needs Rust >= 1.90.
+      RUST_TOOLCHAIN: 1.99.1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the Mac
+        run: |
+          sw_vers
+          test "$(uname -m)" = arm64 || { echo "expected an Apple silicon Mac"; exit 1; }
+          # The compiler and linker. This can't be installed unattended.
+          xcode-select -p || { echo "Install the Xcode command line tools: xcode-select --install"; exit 1; }
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      # Rust and the build cache live in one folder of their own, so the job
+      # leaves the laptop owner's own Rust and shell profile alone, and the
+      # next build only compiles what changed. Delete the folder to reclaim
+      # the space; the next run puts it back.
+      - name: Install Rust
+        run: |
+          tools="$HOME/Library/Caches/vjournal-ci"
+          export RUSTUP_HOME="$tools/rustup" CARGO_HOME="$tools/cargo"
+          if [ ! -x "$CARGO_HOME/bin/rustup" ]; then
+            curl -fsSL https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal \
+              --default-toolchain "$RUST_TOOLCHAIN"
+          fi
+          "$CARGO_HOME/bin/rustup" toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          "$CARGO_HOME/bin/rustup" default "$RUST_TOOLCHAIN"
+          {
+            echo "RUSTUP_HOME=$RUSTUP_HOME"
+            echo "CARGO_HOME=$CARGO_HOME"
+            echo "CARGO_TARGET_DIR=$tools/target"
+          } >> "$GITHUB_ENV"
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+      - run: npm ci
+      - name: Build
+        run: |
+          rm -rf "$CARGO_TARGET_DIR/release/bundle"
+          # The run number in the version, to tell builds apart in About.
+          npm -w vj-ui run tauri:build -- \
+            --config "{\"version\":\"0.1.${{ github.run_number }}\"}"
+      - name: Check and package the app
+        run: |
+          app="$CARGO_TARGET_DIR/release/bundle/macos/vJournal.app"
+          test -d "$app" || { echo "no app was built"; ls -R "$CARGO_TARGET_DIR/release/bundle" || true; exit 1; }
+          lipo -archs "$app/Contents/MacOS/"*
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign -dv "$app" 2>&1 | grep -E "Identifier|Signature|TeamIdentifier"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$app/Contents/Info.plist"
+          # ditto keeps what makes it an app (the signature, symlinks); zip alone doesn't.
+          ditto -c -k --sequesterRsrc --keepParent "$app" "vJournal-macos-arm64-${{ github.run_number }}.zip"
+          shasum -a 256 vJournal-macos-arm64-*.zip
+      - uses: actions/upload-artifact@v3
+        with:
+          name: vjournal-macos
+          path: vJournal-macos-arm64-*.zip
