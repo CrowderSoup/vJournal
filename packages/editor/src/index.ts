@@ -1,0 +1,21 @@
+// The note editor's CodeMirror extensions, shared by the web app
+// (server/assets/editor) and the native app (native/ui). The hosts own the
+// view, the theme and the saving; this is what makes Markdown read as it is
+// typed.
+
+export {
+  continueList,
+  indentList,
+  outdentList,
+  toggleBold,
+  toggleCode,
+  toggleItalic,
+} from './keys';
+export { frontmatterEnd, journalMarkdown } from './markdown';
+export {
+  buildDecorations,
+  livePreview,
+  previewField,
+  remoteImages,
+  type LivePreviewOptions,
+} from './preview';

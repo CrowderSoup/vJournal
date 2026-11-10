@@ -2,7 +2,6 @@
 // YAML frontmatter, [[wikilinks]], and #tags. CommonMark plus tables,
 // task lists, and strikethrough. Bare URLs stay plain text, matching
 // the web app's note page (it does not linkify).
-// From the web app's editor (vJournal assets/editor/src/markdown.js).
 
 import { markdown } from '@codemirror/lang-markdown';
 import type { Input } from '@lezer/common';

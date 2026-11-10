@@ -1,18 +1,31 @@
 name: ui
 
+# The JavaScript: the shared editor (packages/), the native app's UI
+# (native/ui) and the web app's editor bundle (server/assets/editor). One npm
+# workspace, one lockfile at the root.
 on:
   push:
     branches: [main]
     paths:
+      - "packages/**"
       - "native/ui/**"
       - "native/src-tauri/**"
       - "native/crates/vj-model/tests/server-list-fixtures.json"
+      - "server/assets/editor/**"
+      - "server/static/web/editor.js"
+      - "package.json"
+      - "package-lock.json"
       - ".forgejo/workflows/ui.yml"
   pull_request:
     paths:
+      - "packages/**"
       - "native/ui/**"
       - "native/src-tauri/**"
       - "native/crates/vj-model/tests/server-list-fixtures.json"
+      - "server/assets/editor/**"
+      - "server/static/web/editor.js"
+      - "package.json"
+      - "package-lock.json"
       - ".forgejo/workflows/ui.yml"
 
 jobs:
@@ -22,20 +35,32 @@ jobs:
     container:
       image: node:24-bookworm
     timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: native/ui
     steps:
       - uses: actions/checkout@v4
       - run: npm ci
-      - run: npm run format:check
-      - run: npm run check
-      - run: npm test
-      - run: npm run build
+      - name: Shared editor
+        run: |
+          npm -w @vjournal/editor run format:check
+          npm -w @vjournal/editor run check
+          npm -w @vjournal/editor test
+      - name: Native UI
+        run: |
+          npm -w vj-ui run format:check
+          npm -w vj-ui run check
+          npm -w vj-ui test
+          npm -w vj-ui run build
+      # The web app serves a committed bundle (the image has no Node). Build
+      # it again and fail if the committed file isn't what the source makes.
+      - name: Web editor bundle is up to date
+        run: |
+          npm -w vjournal-editor run build
+          git diff --exit-code --stat -- server/static/web/editor.js || {
+            echo "server/static/web/editor.js is out of date: run 'npm -w vjournal-editor run build' and commit it."
+            exit 1
+          }
       # The excluded native shell needs Rust >=1.90 and system WebKit/GTK.
       # Keep its source parse/format checked without claiming a native build.
       - name: Install rustfmt
-        working-directory: native
         run: |
           curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal \
             --default-toolchain 1.85.1 --component rustfmt

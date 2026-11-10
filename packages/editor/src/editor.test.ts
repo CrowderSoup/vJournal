@@ -1,17 +1,22 @@
-// The web app's editor tests (vJournal assets/editor/test/preview.test.js).
 import { assert, test } from 'vitest';
 
 import { syntaxTree } from '@codemirror/language';
 import {
   EditorSelection,
   EditorState,
+  type Extension,
   type StateCommand,
   type Transaction,
 } from '@codemirror/state';
 
 import { continueList, indentList, toggleBold, toggleItalic } from './keys';
 import { journalMarkdown } from './markdown';
-import { buildDecorations, previewField } from './preview';
+import {
+  ImageWidget,
+  buildDecorations,
+  livePreview,
+  previewField,
+} from './preview';
 
 // Decorations keep their widget on an untyped field.
 const widgetOf = (value: unknown) => (value as { widget?: object }).widget;
@@ -331,4 +336,49 @@ test('bold and italic wrap the word, unwrap, and stack', () => {
 
 test('tab indents a list item', () => {
   assert.equal(apply(indentList, '- peas\n', 3), '  - peas\n');
+});
+
+test('enter keeps a CRLF note CRLF', () => {
+  const crlf = EditorState.create({
+    doc: '- peas',
+    selection: EditorSelection.cursor('- peas'.length),
+    extensions: [journalMarkdown(), EditorState.lineSeparator.of('\r\n')],
+  });
+  let next: Transaction | undefined;
+  continueList({ state: crlf, dispatch: (tr) => (next = tr) });
+  assert.equal(next!.newDoc.sliceString(0, undefined, '\r\n'), '- peas\r\n- ');
+  // The cursor is after the new marker: the line break counts once.
+  assert.equal(next!.newSelection.main.head, next!.newDoc.length);
+  // In the middle of a note too, where an off-by-one lands on the next line.
+  const middle = EditorState.create({
+    doc: '- peas\r\nafter',
+    selection: EditorSelection.cursor('- peas'.length),
+    extensions: [journalMarkdown(), EditorState.lineSeparator.of('\r\n')],
+  });
+  continueList({ state: middle, dispatch: (tr) => (next = tr) });
+  assert.equal(next!.newDoc.line(2).text, '- ');
+  assert.equal(next!.newSelection.main.head, next!.newDoc.line(2).to);
+});
+
+test('an image is a label unless the host asks for remote images', () => {
+  const doc = 'text\n\n![a cat](https://example.com/cat.png)\n';
+  const image = (extensions: Extension[]) => {
+    const editor = EditorState.create({
+      doc,
+      selection: EditorSelection.cursor(0),
+      extensions: [journalMarkdown(), ...extensions],
+    });
+    const found: ImageWidget[] = [];
+    editor.field(previewField).between(0, doc.length, (_from, _to, value) => {
+      const widget = widgetOf(value.spec);
+      if (widget instanceof ImageWidget) found.push(widget);
+    });
+    assert.equal(found.length, 1);
+    return found[0];
+  };
+  assert.equal(image([livePreview()]).remote, false);
+  assert.equal(image([livePreview({ remoteImages: false })]).remote, false);
+  const shown = image([livePreview({ remoteImages: true })]);
+  assert.equal(shown.remote, true);
+  assert.equal(shown.src, 'https://example.com/cat.png');
 });

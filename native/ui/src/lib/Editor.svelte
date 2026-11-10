@@ -15,16 +15,16 @@
     autocompletion,
     type CompletionContext,
   } from '@codemirror/autocomplete';
-  import { journalMarkdown } from './editor/markdown';
-  import { livePreview } from './editor/preview';
   import {
     continueList,
     indentList,
+    journalMarkdown,
+    livePreview,
     outdentList,
     toggleBold,
     toggleCode,
     toggleItalic,
-  } from './editor/keys';
+  } from '@vjournal/editor';
   import { wikiCandidates } from './list';
   import type { Entry } from './types';
   let {

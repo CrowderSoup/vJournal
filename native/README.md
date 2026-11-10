@@ -72,7 +72,7 @@ Nothing in this repo installs a service automatically.
 Node **24**; no Tauri/system libraries needed to try the isolated browser demo:
 
 ```sh
-npm --prefix ui ci
+(cd .. && npm ci)   # one npm workspace, installed at the repository root
 npm --prefix ui run check
 npm --prefix ui test
 npm --prefix ui run build
