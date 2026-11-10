@@ -1,6 +1,12 @@
 # Native client/server contract
 
-Reconciled November 8, 2026 (MST). Verification labels:
+What `apps/files/syncapi.py` serves and `native/crates/vj-api` expects. It lives
+with the server because the server is the source of truth; change this file in the
+pull request that changes the wire format. The `contract` workflow runs the real
+`vj` against this Django on every change to either side.
+
+Reconciled November 8, 2026 (MST). The series the labels call PATCH has since merged
+and is deployed, so PATCH now means "in `server/`". Verification labels:
 
 - **SOURCE** — verified against the supplied Django snapshot and locked dependencies.
 - **PATCH** — newly implemented/tested in `server-patches/`, not a claim about the
@@ -19,8 +25,8 @@ Reconciled November 8, 2026 (MST). Verification labels:
 | Real-server retention GC | PROPOSED |
 
 No production server, account or real vault was changed. See
-[SOURCE-VERIFICATION](SOURCE-VERIFICATION.md), [SERVER-CHANGES](SERVER-CHANGES.md)
-and the [patch application guide](../server-patches/README.md).
+[SOURCE-VERIFICATION](../../native/docs/SOURCE-VERIFICATION.md), [SERVER-CHANGES](../../native/docs/SERVER-CHANGES.md)
+and the [patch application guide](../../native/server-patches/README.md).
 
 ## Transport and shared types
 

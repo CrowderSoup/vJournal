@@ -50,7 +50,7 @@ runs. Never reuse an identity or overwrite an already-published revision object.
 
 ## HTTP and ACL semantics (implemented)
 
-See [API-CONTRACT](API-CONTRACT.md) for exact envelopes/headers/statuses.
+See [API-CONTRACT](../../server/docs/API-CONTRACT.md) for exact envelopes/headers/statuses.
 
 - changes/snapshot capture a consistent recipient view and watermark under the clock.
   Page cursor may advance through invisible events to W, but never skips a visible row.

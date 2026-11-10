@@ -121,7 +121,7 @@ cargo test --workspace --locked
 
 CI runs the same commands plus a build on Linux, macOS and Windows at Rust 1.85.1.
 Dependencies and Cargo.lock are pinned for the MSRV. SQLite is bundled; HTTP uses rustls.
-Read [STATUS](docs/STATUS.md) for tested/stubbed/known issues, [API-CONTRACT](docs/API-CONTRACT.md)
+Read [STATUS](docs/STATUS.md) for tested/stubbed/known issues, [API-CONTRACT](../server/docs/API-CONTRACT.md)
 for SOURCE/PATCH/PROPOSED verification labels, and [SERVER-CHANGES](docs/SERVER-CHANGES.md)
 for the implemented Django design and its production-scale/security caveats.
 See [RECOVERY](docs/RECOVERY.md) before manually changing sync state. Recovery storage has no

@@ -142,7 +142,7 @@ installs a user service or changes a deployed server.
 
 ## Reference / box notes
 
-[API verification labels](API-CONTRACT.md), [source findings](SOURCE-VERIFICATION.md),
+[API verification labels](../../server/docs/API-CONTRACT.md), [source findings](SOURCE-VERIFICATION.md),
 [server design](SERVER-CHANGES.md), [IPC](IPC.md), [selective sync](SELECTIVE-SYNC.md).
 System builds/tests use Rust1.85.1 without rustup. Matching official rustfmt/clippy were
 installed; lint-only isolated sysroot avoids Debian metadata differences. Laptop/CI
