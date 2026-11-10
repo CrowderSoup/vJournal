@@ -2,11 +2,12 @@
 
 This is a private development preview; no license or public package release has been chosen.
 All crates set `publish = false`. Test only against the included loopback mock or a disposable
-Django test vault after verifying the proposed contract. Do not retire existing backups yet.
+vault on the real server. Do not retire existing backups yet.
 
 - No credentials in source, logs or test fixtures. OAuth access/refresh values are stored in
-  a native credential store, or an explicitly permitted private file. Production refresh,
-  PKCE and device-bound token enforcement still require server work.
+  a native credential store, or an explicitly permitted private file. The server binds each
+  device to its refresh-token family and revokes the family with the device. An app PKCE
+  flow is not implemented.
 - HTTPS for non-loopback servers, no URL credentials, no redirects, rustls only. JSON response
   and file read sizes are bounded. SQLite is bundled, not a network service.
 - Incoming paths must be relative/portable; traversal and symlinks are rejected. Every existing

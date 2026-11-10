@@ -2,10 +2,10 @@
 
 Implemented: typed client ACK/state API, end-of-cycle durable cursor/base-pin ACK,
 lazy-download pin publication, per-device folder preferences, authorized Django ACK
-endpoint (patch0008), and library-only mock GC tests. **Real Django feed/blob GC and
+endpoint, and library-only mock GC tests. **Real Django feed/blob GC and
 local recovery GC are not implemented or enabled.** Nothing pruned production data.
 
-## Wire contract (new PATCH additions)
+## Wire contract
 
 `GET api/devices/{uuid}` returns:
 
@@ -26,10 +26,10 @@ Unknown/non-owned device404, revoked403, ahead cursor400, regressing cursor409,
 invalid/unknown/duplicate pin or folder422. ACK409 is a normal error envelope, **not**
 a file Document. GET/PUT/DELETE file conflict handling remains separate.
 
-The stock client maps revoked-device ACK403 to terminal authorization loss. Since patch
-0009 a device is bound to the DOT refresh-token family it registered with; revoking it
+The stock client maps revoked-device ACK403 to terminal authorization loss. A device
+is bound to the DOT refresh-token family it registered with; revoking it
 revokes that family and the bearer check rejects any token in it, so a lost device can
-no longer push. Devices registered before 0009 are unbound and keep registry-only
+no longer push. Devices registered before that binding are unbound and keep registry-only
 revocation; re-login them. Do not copy `.vj` between devices.
 
 ## Client safety
@@ -62,7 +62,7 @@ retained feed revisions, current bytes, failed pull ACK prevention, revoked ACK,
 
 ## Real-server GC still needed
 
-The supplied `FileStore` has put/get/get_many, **no delete interface**. Do not invent
+The server's `FileStore` (`server/apps/files/storage.py`) has put/get/get_many, **no delete interface**. Do not invent
 one or silently unlink objects. Extend/test local/S3 deletion, introduce a durable
 post-commit deletion queue and recheck reachability under the same clock before
 removing blobs. Preserve current + all active pins + retained feed references and

@@ -4,9 +4,8 @@ No network/disk calls in UI. The scaffold uses: Svelte 5 **runes only**, TypeScr
 SvelteKit static adapter, CodeMirror 6, Tauri v2; iOS out of scope.
 Read docs/SPEC.md, docs/REVIEW-NOTES.md and ../server/docs/API-CONTRACT.md before changes.
 The Django source is ../server, in this repository, and is the source of truth for
-the list grammar, auth and model. server-patches/ is the historical series, not the
-source of truth.
-Read docs/SOURCE-VERIFICATION.md and keep SOURCE/PATCH/PROPOSED labels honest.
+the list grammar, auth and model; its design is ../server/docs/NATIVE-SYNC.md. Say only
+what the code does: when a doc and the server disagree, the doc is wrong.
 Run `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`
 and `cargo test --workspace --locked`. Preserve raw revisions, never silently overwrite
 unmerged edits. Keep API assumptions explicit. No credentials in logs or commits.

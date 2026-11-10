@@ -5,28 +5,20 @@ with the server because the server is the source of truth; change this file in t
 pull request that changes the wire format. The `contract` workflow runs the real
 `vj` against this Django on every change to either side.
 
-Reconciled November 8, 2026 (MST). The series the labels call PATCH has since merged
-and is deployed, so PATCH now means "in `server/`". Verification labels:
+Everything here is implemented in `server/` and on in production, except what
+"Not implemented / not claimed" lists. What holds each part in place:
 
-- **SOURCE** — verified against the supplied Django snapshot and locked dependencies.
-- **PATCH** — newly implemented/tested in `server-patches/`, not a claim about the
-  currently deployed service. Clean `git am` reproduces the tested local tree.
-- **PROPOSED** — no implementation yet; do not depend on it.
-
-| Area | Verification |
+| Area | Checked by |
 |---|---|
-| UUID file/folder IDs, kinds, immutable revisions/storage keys, ACL roles, Shared paths, flat `.list` grammar | SOURCE; Python differential fixtures in vj-model |
-| `/o/` routes, scope, refresh rotation/reuse protection, PKCE settings | SOURCE; device compatibility bridge is PATCH |
-| Existing `/api/vault/{plan,push,ack,wait}` personal-token protocol | SOURCE; separate protocol, not used by this client |
-| All native `/api/sync/*`, `/api/files/*`, `/api/devices*` routes and JSON/header/status contracts below | PATCH; real Rust CLI E2E + Django tests |
-| Commit-ordered journal, metadata CAS, recipient tombstones, UUID graveyard | PATCH; PostgreSQL concurrency test passes on PostgreSQL 18 |
-| Device ACK/base pins and folder preference persistence | PATCH0008; typed client/mock tests |
-| Device/token-family binding and revocation | PATCH0009; Django tests + live CLI pilot |
-| Real-server retention GC | PROPOSED |
+| The `.list` grammar | Fixtures computed from `listfmt.py` (`scripts/list_fixtures.py`), tested by `vj-model` and the app's UI |
+| `/api/sync/*`, `/api/files/*`, `/api/devices*`: routes, envelopes, headers, statuses | `apps/files/tests/test_syncapi.py`, and the real `vj` against Django in `test_sync_cli.py` |
+| Commit-ordered journal, metadata CAS, recipient tombstones, UUID graveyard | `test_syncjournal.py`, including a two-writer test on PostgreSQL |
+| Device ACK, base pins, folder preferences, device and token-family revocation | `test_syncapi.py`; typed client and mock tests in `vj-api` and `vj-sync` |
+| The OAuth device grant under `/o/` | django-oauth-toolkit, with the bridge in `apps/files/native_oauth.py` |
+| Server-side retention GC | Not implemented |
 
-No production server, account or real vault was changed. See
-[SOURCE-VERIFICATION](../../native/docs/SOURCE-VERIFICATION.md), [SERVER-CHANGES](../../native/docs/SERVER-CHANGES.md)
-and the [patch application guide](../../native/server-patches/README.md).
+The older `/api/vault/{plan,push,ack,wait}` personal-token protocol is separate and not
+used by this client. The server's design is in [NATIVE-SYNC](NATIVE-SYNC.md).
 
 ## Transport and shared types
 
@@ -54,8 +46,8 @@ string for metadata-only search; filename/path fallback when omitted):
 ```
 
 `Document` is `{"meta": FileMeta, "content": "<standard padded base64>"}`.
-Base64 is an explicit **PATCH** design choice for byte-exact CRLF/binary content,
-not an original production API. The real Django local-store E2E exercises this envelope.
+Base64 is a deliberate choice, for byte-exact CRLF/binary content. The real-CLI E2E
+exercises this envelope.
 
 ## Endpoint inventory
 
@@ -87,8 +79,8 @@ to the selected credential backend before publication/retry; omitted refresh tok
 previous value. Refresh rejection, a second 401, or credential-storage failure is terminal.
 The current CLI uses client ID `vj-cli`; `--name` is the device display name, not an OAuth client ID.
 No proactive expiry refresh yet. Browser/app PKCE is future work. Native tokens request the `/api/sync` resource audience;
-refresh inherits it. The supplied DOT/oauthlib combination needs the reviewed compatibility
-bridge in the server patch for device issuance, expiry, client binding and single-use codes.
+refresh inherits it. DOT 3.4.1 with oauthlib 4 needs the compatibility bridge in
+`apps/files/native_oauth.py` for device issuance, expiry, client binding and single-use codes.
 
 Unexpected statuses become a status-only error; response bodies and credentials are not
 logged. Transport errors are displayed generically. The mock uses optional synthetic bearer enforcement with refresh rotation; it is not
@@ -97,7 +89,7 @@ real OAuth or production multi-user isolation. It must only listen on loopback.
 ## Ordering, snapshots and recovery
 
 1. Change `seq` is **commit ordered**, not merely PostgreSQL sequence ordered. Use the
-   serialized SyncClock write path in SERVER-CHANGES.md. A visible watermark guarantees
+   serialized SyncClock write path in [NATIVE-SYNC](NATIVE-SYNC.md). A visible watermark guarantees
    that no lower seq can commit after the client advances past it.
 2. `changes` is strictly seq-ascending and each seq is `old_cursor < seq <= returned_cursor`.
    `has_more` pages must advance the cursor. An empty final page may advance through invisible
@@ -128,7 +120,7 @@ real OAuth or production multi-user isolation. It must only listen on loopback.
 
 - New local files get client-generated UUIDs, persisted before upload. `PUT` with `If-Match:
   "0"` creates that UUID idempotently. Existing files use their exact agreed revision.
-  **PATCH verified:** caller UUID creation is implemented. Retired native-known UUIDs are
+  Caller UUID creation is implemented. Retired native-known UUIDs are
   rejected (422) so an old immutable storage namespace cannot be reused. Uninitialized legacy
   revision-zero rows are not native documents (404).
 - DELETE soft-deletes without changing the content revision. Edit-vs-delete restores through PUT at the tombstone's
@@ -141,7 +133,8 @@ real OAuth or production multi-user isolation. It must only listen on loopback.
   Trailing `[[path|alias]]` is a separate note reference when preceded by item text.
   Parsing preserves raw bytes; explicit canonical serialization matches Python, including
   title quoting, extra-key order, empty-section removal and unsectioned items first.
-  Parser limits differ from edit-helper limits; see SOURCE-VERIFICATION.md.
+  Parser limits differ from edit-helper limits: a parsed item may be longer than the
+  editing helpers (`clean_text`, `clean_note` in `listfmt.py`) let one be made.
 - Draft uploads may omit IDs; server assigns permanent IDs and returns the normalized file.
   Existing clean revisions are written byte-for-byte. Newly merged/draft revisions are
   serialized once; this is not a promise that edited lists preserve all whitespace.
@@ -173,18 +166,19 @@ real OAuth or production multi-user isolation. It must only listen on loopback.
 
 ## Not implemented / not claimed
 
-No native PATCH list-item client/route, app PKCE flow, real-server GC, offline Android
-implementation or FCM. A Svelte/Tauri scaffold exists, but native compilation/runtime
-are unverified (Rust1.90/platform-library prerequisite); frontend build/tests pass. Device ACK/base pins and selective sync/lazy fetch are implemented
-([RETENTION.md](RETENTION.md), [SELECTIVE-SYNC.md](SELECTIVE-SYNC.md)). Local IPC is implemented separately
-([IPC.md](IPC.md)); it is not an HTTP/Django endpoint. Django migrations
-and endpoints **are implemented as opt-in patches**, not deployed. The mock's `seed/edit/set_role/...` helpers are library-only test controls,
+No native PATCH list-item client/route, app PKCE flow, real-server GC or FCM. The Tauri
+app builds and runs on Linux and Android; macOS and Windows are unverified. Device
+ACK/base pins and selective sync/lazy fetch are implemented
+([RETENTION](../../native/docs/RETENTION.md), [SELECTIVE-SYNC](../../native/docs/SELECTIVE-SYNC.md)).
+Local IPC is implemented separately ([IPC](../../native/docs/IPC.md)); it is not an
+HTTP/Django endpoint. The mock's `seed/edit/set_role/...` helpers are library-only test controls,
 not HTTP endpoints. `pause_next_write()` is a deterministic library-only barrier for testing
 edits made while PUT is in flight. Its state and revision history disappear on restart.
 
-## PATCH-specific deployment and authorization details
+## Deployment and authorization details
 
 - `NATIVE_SYNC_ENABLED=false` by default: native endpoints return 503 until enabled.
+  Production enables it in `config/deploy.yml`.
 - Bearers require hashed-token lookup, unexpired access, active user, `vjournal`
   scope and DOT `allows_audience(NATIVE_SYNC_RESOURCE_URL)`. **Verified DOT behavior:**
   empty resource lists are unrestricted/backward-compatible; scoped nonempty audiences
@@ -200,9 +194,11 @@ edits made while PUT is in flight. Its state and revision history disappear on r
   `Shared/<owner.username>/...` maps to the owner's namespace with existing ACL checks.
 - Native writes use clock-before-file locks and existing immutable revision storage.
   No-op content/path/ACL writes retain both revision and metadata version.
-- Device names are trimmed, 1–100 characters. DELETE device is **advisory registry
-  revocation only**, not bearer-family revocation; do not present it as a security
-  logout. GET-by-ID and ACK/pin/folder snapshot are implemented; no GET device-list yet.
+- Device names are trimmed, 1–100 characters. DELETE device revokes the device and the
+  refresh-token family it registered with; the bearer check rejects any token in a
+  revoked device's family. A device registered before that binding has no family and
+  keeps registry-only revocation. GET-by-ID and ACK/pin/folder snapshot are
+  implemented; no GET device-list yet.
 - SSE sends a nudge/keepalive each second, rechecks token authorization every poll
   and closes after 30 seconds. Run under ASGI; clients reconnect. It uses a global
   watermark nudge (no other principal's metadata), not an event/content stream.
@@ -214,12 +210,12 @@ edits made while PUT is in flight. Its state and revision history disappear on r
 - No GC is enabled: existing revision bytes, ChangeLog, recipient state and recovery
   blobs remain retained. 410 handling is tested using both explicit floors and actual mock GC;
   ACK/pins are implemented, but real pruning still requires deletion queue/storage,
-  device binding, explicit expiry policy and deployment review. Mock GC is test-only.
+  explicit expiry policy and deployment review. Mock GC is test-only.
 
 ## App boundary (client-only, not Django)
 
-`ui/` calls Tauri Rust commands which use `vj-ipc`; no HTTP, SQLite, filesystem or
+`native/ui/` calls Tauri Rust commands which use `vj-ipc`; no HTTP, SQLite, filesystem or
 OAuth API is exposed to the webview. IPC status/files/search/backlinks/conflicts,
-read/write with exact `if_hash`, selection and events are documented in [IPC](IPC.md).
+read/write with exact `if_hash`, selection and events are documented in [IPC](../../native/docs/IPC.md).
 The browser fallback is memory-only demo state, not a new server protocol. UI checkbox
 helpers never replace the authoritative verified list parser/validator in vj-model.
