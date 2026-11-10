@@ -1,0 +1,15 @@
+/target/
+.vj/
+*.sqlite*
+.env
+.DS_Store
+
+/demo-vault/
+/vJournal/
+
+/ui/node_modules/
+/ui/.svelte-kit/
+/ui/build/
+/ui/coverage/
+/src-tauri/target/
+/src-tauri/gen/

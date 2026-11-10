@@ -1,0 +1,14 @@
+# Copy to ~/.config/systemd/user/vj.service, edit paths, then:
+# systemctl --user daemon-reload && systemctl --user enable --now vj
+[Unit]
+Description=vJournal sync daemon
+After=network-online.target
+[Service]
+ExecStart=%h/.cargo/bin/vj --vault %h/vJournal sync --daemon
+Restart=on-failure
+RestartSec=30
+UMask=0077
+NoNewPrivileges=true
+# Run vj login interactively first; .vj/config.json supplies the server.
+[Install]
+WantedBy=default.target

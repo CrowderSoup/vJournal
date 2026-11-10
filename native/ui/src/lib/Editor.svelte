@@ -1,0 +1,172 @@
+<script lang="ts">
+  // The note editor, the web app's: Markdown stays the text that gets saved,
+  // and the view draws it as it reads while you type (editor/preview.ts).
+  import { onMount } from 'svelte';
+  import { EditorState, Compartment } from '@codemirror/state';
+  import {
+    EditorView,
+    drawSelection,
+    dropCursor,
+    keymap,
+    placeholder,
+  } from '@codemirror/view';
+  import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
+  import {
+    autocompletion,
+    type CompletionContext,
+  } from '@codemirror/autocomplete';
+  import { journalMarkdown } from './editor/markdown';
+  import { livePreview } from './editor/preview';
+  import {
+    continueList,
+    indentList,
+    outdentList,
+    toggleBold,
+    toggleCode,
+    toggleItalic,
+  } from './editor/keys';
+  import { wikiCandidates } from './list';
+  import type { Entry } from './types';
+  let {
+    value,
+    readonly = false,
+    autofocus = false,
+    entries,
+    onchange,
+    onsave,
+  }: {
+    value: string;
+    readonly?: boolean;
+    autofocus?: boolean;
+    entries: Entry[];
+    onchange: (value: string) => void;
+    onsave: () => void;
+  } = $props();
+  let host: HTMLDivElement;
+  let view = $state.raw<EditorView>();
+  let applying = false;
+  const permissions = new Compartment();
+  function wiki(context: CompletionContext) {
+    const match = context.matchBefore(/\[\[[^\]\n]*/);
+    if (!match) return null;
+    return {
+      from: match.from + 2,
+      options: wikiCandidates(entries, match.text.slice(2)).map((path) => ({
+        label: path,
+        type: 'text',
+        apply: path + ']]',
+      })),
+      validFor: /^[^\]\n]*$/,
+    };
+  }
+  const theme = EditorView.theme({
+    '&': { backgroundColor: 'transparent', color: 'inherit', height: 'auto' },
+    '&.cm-focused': { outline: 'none' },
+    '.cm-scroller': {
+      fontFamily: 'var(--font-read)',
+      lineHeight: '1.68',
+      height: 'auto',
+      // overflow: visible makes WebKit report a width of 0, so a long line
+      // is laid out as if it were hundreds of rows (the web app found this).
+      overflow: 'auto',
+    },
+    '.cm-content': {
+      caretColor: 'var(--teal)',
+      padding: '22px 20px 48px',
+      minHeight: 'calc(100dvh - 260px)',
+    },
+    '.cm-line': { padding: '0' },
+    '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--teal)' },
+    '&.cm-focused .cm-selectionBackground, .cm-selectionBackground': {
+      backgroundColor: 'var(--mark)',
+    },
+    '.cm-placeholder': {
+      color: 'var(--ink-subtle)',
+      fontFamily: 'var(--font-ui)',
+    },
+  });
+  onMount(() => {
+    view = new EditorView({
+      parent: host,
+      state: EditorState.create({
+        doc: value,
+        extensions: [
+          journalMarkdown(),
+          livePreview(),
+          history(),
+          drawSelection(),
+          dropCursor(),
+          EditorView.lineWrapping,
+          EditorState.allowMultipleSelections.of(true),
+          EditorState.lineSeparator.of(value.includes('\r\n') ? '\r\n' : '\n'),
+          placeholder('Write in Markdown'),
+          theme,
+          autocompletion({ override: [wiki] }),
+          permissions.of([
+            EditorState.readOnly.of(readonly),
+            EditorView.editable.of(!readonly),
+          ]),
+          keymap.of([
+            {
+              key: 'Mod-s',
+              run: () => {
+                onsave();
+                return true;
+              },
+            },
+            { key: 'Mod-b', run: toggleBold, preventDefault: true },
+            { key: 'Mod-i', run: toggleItalic, preventDefault: true },
+            { key: 'Mod-e', run: toggleCode, preventDefault: true },
+            { key: 'Enter', run: continueList },
+            { key: 'Tab', run: indentList },
+            { key: 'Shift-Tab', run: outdentList },
+            ...historyKeymap,
+            ...defaultKeymap,
+          ]),
+          EditorView.contentAttributes.of({
+            'aria-label': 'Note text',
+            spellcheck: 'true',
+            autocapitalize: 'sentences',
+          }),
+          EditorView.updateListener.of((update) => {
+            if (update.docChanged && !applying)
+              onchange(update.state.sliceDoc());
+          }),
+        ],
+      }),
+    });
+    // The first measure can run before the reading font loads; a long line
+    // is then miscounted and the rest of the note stays blank.
+    const remeasure = () => view?.requestMeasure();
+    requestAnimationFrame(remeasure);
+    void document.fonts?.ready.then(remeasure);
+    // The cursor starts at the end, as in the web app: at the top it would
+    // sit in the properties and show them as raw text.
+    view.dispatch({ selection: { anchor: view.state.doc.length } });
+    // Focus without jumping to the end of a long note.
+    if (autofocus) view.contentDOM.focus({ preventScroll: true });
+    return () => {
+      view?.destroy();
+      view = undefined;
+    };
+  });
+  $effect(() => {
+    if (view && value !== view.state.sliceDoc()) {
+      applying = true;
+      view.dispatch({
+        changes: { from: 0, to: view.state.doc.length, insert: value },
+      });
+      applying = false;
+    }
+  });
+  $effect(() => {
+    view?.dispatch({
+      effects: permissions.reconfigure([
+        EditorState.readOnly.of(readonly),
+        EditorView.editable.of(!readonly),
+      ]),
+    });
+  });
+</script>
+
+<div class="editor-live" bind:this={host}></div>

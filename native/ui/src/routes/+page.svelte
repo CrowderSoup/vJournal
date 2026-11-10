@@ -1,0 +1,1190 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import Editor from '#lib/Editor.svelte';
+  import Icon from '#lib/Icon.svelte';
+  import ListView from '#lib/ListView.svelte';
+  import Tree from '#lib/Tree.svelte';
+  import { buildTree } from '#lib/tree.ts';
+  import { ftsQuery } from '#lib/list.ts';
+  import {
+    badge,
+    reported,
+    requested,
+    type Connection,
+    type SyncState,
+  } from '#lib/sync.ts';
+  import {
+    embeddedInfo,
+    embeddedLogin,
+    embeddedSetFolder,
+    native,
+    onQuitRequested,
+    quitApp,
+    setUnsaved,
+    request,
+    subscribe,
+    type EmbeddedInfo,
+    type LoginStep,
+  } from '#lib/backend.ts';
+  import type {
+    Entry,
+    Note,
+    Status,
+    Conflict,
+    SearchHit,
+    DaemonEvent,
+  } from '#lib/types.ts';
+  let vault = $state('');
+  let connectedVault = $state('');
+  let connection = $state<Connection>('offline');
+  let demo = $state(true);
+  // The engine inside the app: phones always, computers when chosen.
+  let embedded = $state<EmbeddedInfo | null>(null);
+  let signingIn = $state(false);
+  let server = $state('https://vjournal.crowdersoup.com');
+  let deviceName = $state('phone');
+  // Computers: the folder to sync, so other editors see the files.
+  let folder = $state('');
+  let login = $state<LoginStep | null>(null);
+  let starting = $state('');
+  // The notes drawer, on windows too narrow to keep it open alongside.
+  let drawer = $state(false);
+  let entries = $state<Entry[]>([]);
+  let status = $state<Status>({
+    cursor: 0,
+    files: 0,
+    queued: 0,
+    conflicts: 0,
+    metadata_only: 0,
+  });
+  let conflicts = $state<Conflict[]>([]);
+  let note = $state<Note | null>(null);
+  let buffer = $state('');
+  let drafts = $state<Record<string, { note: Note; buffer: string }>>({});
+  let error = $state('');
+  let saving = $state(false);
+  let loading = $state(false);
+  let syncState = $state<SyncState>('idle');
+  let remoteChanged = $state(false);
+  let filter = $state('');
+  let conflictOnly = $state(false);
+  let mode = $state<'source' | 'list'>('source');
+  let backlinks = $state<Entry[]>([]);
+  let switcher = $state(false);
+  // The home screen's own search box; it searches in place.
+  let homeSearch = $state<HTMLInputElement>();
+  let query = $state('');
+  let hits = $state<Entry[]>([]);
+  let highlighted = $state(0);
+  // Opened from the switcher: keep the keyboard flowing into the editor.
+  let focusEditor = $state(false);
+  let settings = $state(false);
+  let picks = $state('');
+  let allFolders = $state(true);
+  let session = 0;
+  let opening = 0;
+  let cancel: () => void = () => {};
+  let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+  const dirty = $derived(note !== null && buffer !== note.content);
+  const dirtyCount = $derived(Object.keys(drafts).length);
+  const current = $derived(entries.find((entry) => entry.path === note?.path));
+  const title = $derived(
+    current?.title ||
+      note?.path
+        .split('/')
+        .at(-1)
+        ?.replace(/\.(md|list)$/, '') ||
+      'Your next thought',
+  );
+  const tree = $derived(
+    buildTree(
+      entries.filter(
+        (entry) =>
+          (!conflictOnly || entry.path.startsWith('Conflicts/')) &&
+          (!filter ||
+            (entry.title + ' ' + entry.path)
+              .toLowerCase()
+              .includes(filter.toLowerCase())),
+      ),
+    ),
+  );
+  const folderOf = (path: string) => path.split('/').slice(0, -1);
+  const lists = $derived(
+    entries
+      .filter((entry) => entry.kind === 'list')
+      .sort((a, b) => (a.title ?? a.path).localeCompare(b.title ?? b.path)),
+  );
+  // Today's daily note, where the web app keeps it: Daily/2026/11/09.md.
+  const today = $derived.by(() => {
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const path = `Daily/${now.getFullYear()}/${pad(now.getMonth() + 1)}/${pad(now.getDate())}.md`;
+    return entries.find((entry) => entry.path === path);
+  });
+  const syncInfo = $derived(badge(syncState, status.queued, demo));
+  /** Back to the home screen. Unsaved text stays in its draft. */
+  function home() {
+    query = '';
+    opening++;
+    note = null;
+    buffer = '';
+    backlinks = [];
+    loading = false;
+    drawer = false;
+  }
+  /** Search: in the home screen's box when it is showing, else the switcher. */
+  function find() {
+    drawer = false;
+    if (!note && homeSearch) homeSearch.focus();
+    else {
+      query = '';
+      switcher = true;
+    }
+  }
+  function describe(cause: unknown) {
+    return cause instanceof Error ? cause.message : String(cause);
+  }
+  async function rpc<T>(call: Parameters<typeof request<T>>[1]) {
+    return await request<T>(connectedVault, call);
+  }
+  async function refresh() {
+    const own = session;
+    const [nextStatus, nextEntries, nextConflicts] = await Promise.all([
+      rpc<Status>({ method: 'status' }),
+      rpc<Entry[]>({ method: 'files' }),
+      rpc<Conflict[]>({ method: 'conflicts' }),
+    ]);
+    if (own !== session) return;
+    status = nextStatus;
+    entries = nextEntries;
+    conflicts = nextConflicts;
+  }
+  async function getBacklinks(path: string) {
+    const own = session;
+    const targets = [
+      path,
+      path.replace(/\.md$/, ''),
+      path.split('/').at(-1)!.replace(/\.md$/, ''),
+    ];
+    const ids = new Set(
+      (
+        await Promise.all(
+          [...new Set(targets)].map((target) =>
+            rpc<string[]>({ method: 'backlinks', params: { target } }),
+          ),
+        )
+      ).flat(),
+    );
+    if (own === session && note?.path === path)
+      backlinks = entries.filter(
+        (entry) => ids.has(entry.id) && entry.path !== path,
+      );
+  }
+  function edit(content: string) {
+    buffer = content;
+    if (note) {
+      if (content === note.content) delete drafts[note.path];
+      else drafts[note.path] = { note, buffer: content };
+    }
+  }
+  async function open(entry: Entry, focus = false) {
+    if (entry.kind === 'attachment') return;
+    focusEditor = focus;
+    drawer = false;
+    const own = session;
+    const operation = ++opening;
+    loading = true;
+    error = '';
+    switcher = false;
+    try {
+      const draft = drafts[entry.path];
+      const next =
+        draft?.note ??
+        (await rpc<Note>({
+          method: 'read_note',
+          params: { path: entry.path },
+        }));
+      if (own !== session || operation !== opening) return;
+      note = next;
+      buffer = draft?.buffer ?? next.content;
+      mode = entry.kind === 'list' ? 'list' : 'source';
+      remoteChanged = Boolean(draft);
+      backlinks = [];
+      await refresh();
+      await getBacklinks(entry.path);
+    } catch (cause) {
+      if (own === session && operation === opening) error = describe(cause);
+    } finally {
+      if (operation === opening) loading = false;
+    }
+  }
+  async function reload() {
+    if (!note) return;
+    if (
+      dirty &&
+      !confirm('Discard this unsaved buffer and re-read the daemon version?')
+    )
+      return;
+    const entry = entries.find((value) => value.path === note?.path);
+    if (entry) {
+      delete drafts[entry.path];
+      await open(entry);
+    }
+  }
+  async function save() {
+    if (!note || note.readonly || !dirty || saving) return;
+    const own = session;
+    const path = note.path;
+    const content = buffer;
+    const hash = note.hash;
+    saving = true;
+    error = '';
+    try {
+      const saved = await rpc<Note>({
+        method: 'write_note',
+        params: { path, content, if_hash: hash },
+      });
+      if (own !== session) return;
+      if (note?.path === path) {
+        note = saved;
+        remoteChanged = false;
+        if (buffer === content) delete drafts[path];
+        else drafts[path] = { note: saved, buffer };
+      } else if (drafts[path]) {
+        if (drafts[path].buffer === content) delete drafts[path];
+        else drafts[path] = { note: saved, buffer: drafts[path].buffer };
+      }
+      await refresh();
+    } catch (cause) {
+      if (own === session)
+        error = describe(cause) + ' — your buffer is still here.';
+    } finally {
+      if (own === session) saving = false;
+    }
+  }
+  async function sync() {
+    error = '';
+    try {
+      await rpc({ method: 'sync_now' });
+      syncState = requested(syncState);
+      await refresh();
+    } catch (cause) {
+      error = describe(cause);
+    }
+  }
+  async function reloadClean(path: string) {
+    if (note?.path !== path) return;
+    if (dirty) {
+      remoteChanged = true;
+      return;
+    }
+    const own = session;
+    const previous = note.hash;
+    try {
+      const latest = await rpc<Note>({ method: 'read_note', params: { path } });
+      if (
+        own === session &&
+        note?.path === path &&
+        !dirty &&
+        note.hash === previous
+      ) {
+        note = latest;
+        buffer = latest.content;
+        remoteChanged = false;
+      } else if (note?.path === path) remoteChanged = true;
+    } catch (cause) {
+      if (own === session) {
+        remoteChanged = true;
+        error = describe(cause);
+      }
+    }
+  }
+  function event(message: DaemonEvent) {
+    if (message.type === 'sync_status')
+      syncState = reported(syncState, message.state);
+    if (message.type === 'file_changed' || message.type === 'conflict')
+      void reloadClean(message.path);
+    if (refreshTimer) clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(() => {
+      void refresh()
+        .then(() => (note ? getBacklinks(note.path) : undefined))
+        .catch((cause) => {
+          error = describe(cause);
+        });
+    }, 120);
+  }
+  async function connect() {
+    if (
+      dirtyCount &&
+      !confirm('Changing vaults clears unsaved buffers. Continue?')
+    )
+      return;
+    const own = ++session;
+    opening++;
+    cancel();
+    if (refreshTimer) clearTimeout(refreshTimer);
+    connection = 'connecting';
+    error = '';
+    note = null;
+    buffer = '';
+    drafts = {};
+    entries = [];
+    backlinks = [];
+    conflicts = [];
+    status = { cursor: 0, files: 0, queued: 0, conflicts: 0, metadata_only: 0 };
+    saving = false;
+    syncState = 'idle';
+    connectedVault = vault.trim();
+    try {
+      await refresh();
+      if (own !== session) return;
+      const subscription = await subscribe(connectedVault, (message) => {
+        if (own === session) event(message);
+      });
+      if (own !== session) {
+        subscription();
+        return;
+      }
+      cancel = subscription;
+      connection = 'online';
+      const policy = await rpc<string[] | null>({ method: 'get_folders' });
+      allFolders = policy === null;
+      picks = (policy ?? []).join('\n');
+      if (demo && entries[0] && innerWidth >= 1000) await open(entries[0]);
+    } catch (cause) {
+      if (own === session) error = describe(cause);
+    } finally {
+      if (own === session && connection === 'connecting')
+        connection = 'offline';
+    }
+  }
+  async function applyFolders() {
+    error = '';
+    try {
+      await rpc({
+        method: 'set_folders',
+        params: {
+          folders: allFolders
+            ? null
+            : picks
+                .split('\n')
+                .map((line) => line.trim())
+                .filter(Boolean),
+        },
+      });
+      settings = false;
+      syncState = requested(syncState);
+      await refresh();
+    } catch (cause) {
+      error = describe(cause);
+    }
+  }
+  function shortcut(event: KeyboardEvent) {
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+      event.preventDefault();
+      if (switcher) switcher = false;
+      else find();
+    }
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
+      event.preventDefault();
+      void save();
+    }
+    if (event.key === 'Escape') {
+      if (!note && !switcher) query = '';
+      switcher = false;
+      settings = false;
+      drawer = false;
+    }
+  }
+  function paletteKey(event: KeyboardEvent) {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (!hits.length) return;
+      const step = event.key === 'ArrowDown' ? 1 : -1;
+      highlighted = (highlighted + step + hits.length) % hits.length;
+    } else if (event.key === 'Enter' && !event.isComposing) {
+      event.preventDefault();
+      const hit = hits[highlighted];
+      if (hit) void open(hit, true);
+    }
+  }
+  $effect(() => {
+    // New results start from the top match.
+    void hits;
+    highlighted = 0;
+  });
+  function modal(node: HTMLDialogElement) {
+    node.showModal();
+    return {
+      destroy() {
+        node.close();
+      },
+    };
+  }
+  // The tray's Quit asks here first while notes are unsaved.
+  $effect(() => setUnsaved(dirtyCount));
+  function beforeUnload(event: BeforeUnloadEvent) {
+    if (dirtyCount) {
+      event.preventDefault();
+      event.returnValue = '';
+    }
+  }
+  $effect(() => {
+    const text = query;
+    // The switcher, or the home screen while something is typed in its box.
+    const active = switcher || (!note && !!text.trim());
+    const own = session;
+    if (!active) return;
+    if (!text.trim()) {
+      hits = entries
+        .filter((entry) => entry.kind !== 'attachment')
+        .slice(0, 30);
+      return;
+    }
+    const timer = setTimeout(() => {
+      void rpc<SearchHit[]>({
+        method: 'search',
+        params: { query: ftsQuery(text) },
+      })
+        .then((results) => {
+          if (own === session && query === text) {
+            const ids = new Set(results.map((hit) => hit.id));
+            hits = entries
+              .filter(
+                (entry) =>
+                  entry.kind !== 'attachment' &&
+                  (ids.has(entry.id) ||
+                    (entry.title + ' ' + entry.path)
+                      .toLowerCase()
+                      .includes(text.toLowerCase())),
+              )
+              .slice(0, 30);
+          }
+        })
+        .catch((cause) => {
+          error = describe(cause);
+        });
+    }, 120);
+    return () => clearTimeout(timer);
+  });
+  // A function, so a check after an await re-reads it.
+  const online = () => connection === 'online';
+  const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
+  async function connectEmbedded() {
+    // The first sync after sign-in downloads every note, and calls wait behind
+    // it, so keep trying while the engine runs instead of failing.
+    starting = 'Starting sync…';
+    for (let attempt = 0; attempt < 120 && !online(); attempt++) {
+      const info = await embeddedInfo();
+      if (!info) break;
+      embedded = info;
+      if (!info.running && attempt > 0) {
+        error = info.problem ?? 'The sync engine stopped.';
+        break;
+      }
+      vault = info.vault;
+      await connect();
+      if (online()) break;
+      error = '';
+      starting = 'Downloading your notes…';
+      await pause(2000);
+    }
+    starting = '';
+  }
+  async function signIn() {
+    error = '';
+    login = null;
+    try {
+      if (!embedded?.mobile) {
+        embedded = await embeddedSetFolder(folder);
+        folder = embedded.vault;
+        // Already signed in there, by this app or `vj login`.
+        if (embedded.signed_in) return void connectEmbedded();
+      }
+      await embeddedLogin(server, deviceName, (step) => {
+        login = step;
+        if (step.step === 'done') void connectEmbedded();
+        if (step.step === 'failed') error = step.message;
+      });
+    } catch (cause) {
+      error = describe(cause);
+    }
+  }
+  onMount(() => {
+    demo = !native();
+    if (demo) void connect();
+    else
+      void embeddedInfo().then((info) => {
+        embedded = info;
+        signingIn = !!info;
+        folder = info?.vault ?? '';
+        if (info && !info.mobile) deviceName = 'computer';
+        if (info?.signed_in) void connectEmbedded();
+      });
+    const unlisten = onQuitRequested((unsaved) => {
+      const notes =
+        unsaved === 1 ? '1 unsaved note' : `${unsaved} unsaved notes`;
+      if (confirm(`Quit vJournal? ${notes} will be lost.`)) quitApp();
+    });
+    return () => {
+      void unlisten.then((stop) => stop());
+      session++;
+      opening++;
+      cancel();
+      if (refreshTimer) clearTimeout(refreshTimer);
+    };
+  });
+</script>
+
+<svelte:head
+  ><title>vJournal</title><meta
+    name="description"
+    content="Local-first notes. Ordinary files."
+  /></svelte:head
+>
+<svelte:window onkeydown={shortcut} onbeforeunload={beforeUnload} />
+
+{#snippet hills()}
+  <svg
+    class="hills"
+    viewBox="0 0 390 300"
+    preserveAspectRatio="none"
+    aria-hidden="true"
+  >
+    <path
+      class="h1"
+      d="M0 120 C70 80 130 96 190 118 C250 140 320 104 390 88 L390 300 L0 300 Z"
+    />
+    <path
+      class="h2"
+      d="M0 170 C80 140 150 150 220 172 C290 194 340 160 390 150 L390 300 L0 300 Z"
+    />
+    <path
+      class="h3"
+      d="M0 222 C90 200 170 206 240 224 C300 240 350 222 390 214 L390 300 L0 300 Z"
+    />
+  </svg>
+{/snippet}
+
+{#snippet results()}
+  {#if hits.length}<div class="card results">
+      {#each hits as hit, index (hit.id)}<button
+          class="row-link"
+          class:highlighted={index === highlighted}
+          onclick={() => void open(hit, true)}
+          onmouseenter={() => (highlighted = index)}
+          ><span class="badge {hit.kind === 'list' ? 'list' : ''}"
+            ><Icon
+              name={hit.kind === 'list' ? 'list' : 'note'}
+              size="sm"
+            /></span
+          ><span class="text"
+            ><span class="title">{hit.title || hit.path}</span><span
+              class="meta">{hit.path}</span
+            ></span
+          >{#if !hit.local}<span class="end" title="Downloads when opened"
+              ><Icon name="cloud" size="sm" /></span
+            >{/if}</button
+        >{/each}
+    </div>{:else}<p class="empty">No matching notes.</p>{/if}
+{/snippet}
+
+{#snippet messages()}
+  {#if error}<div class="messages" role="alert">
+      <p class="error">
+        <span>{error}</span><button
+          aria-label="Dismiss"
+          onclick={() => (error = '')}><Icon name="close" size="sm" /></button
+        >
+      </p>
+    </div>{/if}
+{/snippet}
+
+{#if connection !== 'online'}
+  <div class="scene">
+    {@render hills()}
+    <main class="solo">
+      <div class="solo-card">
+        <h1 class="wordmark"><img src="/logo.svg" alt="" />vJournal</h1>
+        {@render messages()}
+        {#if signingIn || starting}
+          {#if starting}
+            <div class="card solo-body">
+              <p class="starting">
+                <span class="live-dot busy"></span>{starting}
+              </p>
+              <p class="muted">
+                The first sync downloads every note. It can take a minute.
+              </p>
+            </div>
+          {:else if login?.step === 'code'}
+            <div class="card solo-body">
+              <p>
+                Approve this {embedded?.mobile ? 'phone' : 'computer'} on vJournal.
+                The page should have opened. If not, go to
+                <strong>{login.verification_uri}</strong> and enter:
+              </p>
+              <p class="user-code">{login.user_code}</p>
+              <p class="muted starting">
+                <span class="live-dot busy"></span>Waiting for approval…
+              </p>
+            </div>
+          {:else}
+            <form
+              class="card solo-body"
+              onsubmit={(event) => {
+                event.preventDefault();
+                void signIn();
+              }}
+            >
+              <p class="muted">
+                Sign in to keep your notes on this {embedded?.mobile
+                  ? 'phone'
+                  : 'computer'}. Your password and tokens never enter this
+                window.{#if !embedded?.mobile}
+                  Syncing carries on from the tray when the window is closed.{/if}
+              </p>
+              <label class="field"
+                ><span>vJournal address</span><input
+                  type="url"
+                  bind:value={server}
+                  inputmode="url"
+                  autocapitalize="off"
+                  required
+                /></label
+              ><label class="field"
+                ><span>Name this device</span><input
+                  type="text"
+                  bind:value={deviceName}
+                  maxlength="100"
+                  required
+                /></label
+              >{#if !embedded?.mobile}<label class="field"
+                  ><span>Folder to sync</span><input
+                    type="text"
+                    bind:value={folder}
+                    autocapitalize="off"
+                    spellcheck="false"
+                    required
+                  /><small class="muted"
+                    >A folder already set up with <code>vj login</code> opens without
+                    signing in.</small
+                  ></label
+                >{/if}<button class="btn wide">Sign in</button>
+            </form>
+            {#if !embedded?.mobile}<button
+                class="linkish"
+                onclick={() => (signingIn = false)}
+                >Use a running <code>vj sync --daemon</code> instead</button
+              >{/if}
+          {/if}
+        {:else}
+          <form
+            class="card solo-body"
+            onsubmit={(event) => {
+              event.preventDefault();
+              void connect();
+            }}
+          >
+            <p class="muted">
+              {demo
+                ? 'A demo vault that lives in this page. Nothing is saved.'
+                : 'Connect to a running vJournal daemon. No account credentials enter this window.'}
+            </p>
+            {#if !demo}<label class="field"
+                ><span>Vault folder on this computer</span><input
+                  type="text"
+                  bind:value={vault}
+                  placeholder="/home/you/vJournal"
+                  required
+                /></label
+              >{/if}<button
+              class="btn wide"
+              disabled={connection === 'connecting'}
+              >{connection === 'connecting'
+                ? 'Connecting…'
+                : demo
+                  ? 'Open the demo vault'
+                  : 'Connect'}</button
+            >
+            {#if !demo}<code class="hint"
+                >vj --vault /path/to/vJournal sync --daemon</code
+              >{/if}
+          </form>
+          {#if embedded}<button
+              class="linkish"
+              onclick={() => {
+                if (embedded?.signed_in) void connectEmbedded();
+                else signingIn = true;
+              }}
+              >{embedded.signed_in
+                ? 'Open the vault synced by this app'
+                : 'Sign in here instead'}</button
+            >{/if}
+        {/if}
+      </div>
+    </main>
+  </div>
+{:else}
+  <div class="app" class:drawer-open={drawer} class:has-bar={!note}>
+    <nav class="sidebar" aria-label="Notes">
+      <div class="brand-row">
+        <button class="brand" onclick={home}
+          ><img src="/logo.svg" alt="" />vJournal</button
+        ><button
+          class="round ghost narrow-only"
+          aria-label="Close"
+          onclick={() => (drawer = false)}><Icon name="close" /></button
+        >
+      </div>
+      <label class="searchbox compact"
+        ><Icon name="search" size="sm" /><input
+          type="search"
+          bind:value={filter}
+          aria-label="Filter notes"
+          placeholder="Filter notes"
+          autocomplete="off"
+        /></label
+      >
+      <div class="nav-group">
+        <button
+          class="nav-link"
+          aria-current={!note && !conflictOnly ? 'page' : undefined}
+          onclick={() => {
+            conflictOnly = false;
+            home();
+          }}
+          ><Icon name="home" size="sm" /><span class="name">Home</span></button
+        >
+        <button class="nav-link" onclick={find}
+          ><Icon name="search" size="sm" /><span class="name">Find a note</span
+          ><span class="count wide-only">Ctrl K</span></button
+        >
+        {#if conflicts.length || conflictOnly}<button
+            class="nav-link"
+            aria-current={conflictOnly ? 'page' : undefined}
+            onclick={() => (conflictOnly = !conflictOnly)}
+            ><Icon name="alert" size="sm" tone="copper" /><span class="name"
+              >Conflicts</span
+            ><span class="count">{conflicts.length}</span></button
+          >{/if}
+      </div>
+      <div class="nav-group">
+        <span class="label"
+          >{conflictOnly ? 'Conflict copies' : 'Notes'}
+          <span class="count">{entries.length}</span></span
+        >
+        <Tree
+          {tree}
+          selected={note?.path ?? ''}
+          expand={!!filter || conflictOnly}
+          onopen={(entry) => void open(entry)}
+        />
+      </div>
+      <div class="nav-foot">
+        <button class="nav-link" onclick={() => void sync()}
+          ><span class="live-dot {syncInfo.dot}"></span><span class="name"
+            >{syncInfo.text}</span
+          ><Icon name="refresh" size="sm" /></button
+        >
+        <button class="nav-link" onclick={() => (settings = true)}
+          ><Icon name="sliders" size="sm" /><span class="name"
+            >Sync settings</span
+          ></button
+        >
+        <span class="who"
+          >{demo
+            ? 'Browser demo · memory only'
+            : connectedVault.split(/[\\/]/).at(-1) || 'Your vault'}</span
+        >
+      </div>
+    </nav>
+    <div
+      class="scrim"
+      role="presentation"
+      onclick={() => (drawer = false)}
+    ></div>
+    <div class="stage">
+      {#if note}
+        <main class="main">
+          <div class="topbar sticky">
+            <button
+              class="round narrow-only"
+              aria-label="Notes"
+              onclick={() => (drawer = true)}><Icon name="sidebar" /></button
+            >
+            <span class="title muted"
+              >{folderOf(note.path).at(-1) ?? 'Vault'}</span
+            >
+            {#if note.readonly}<span class="chip copper">Read-only</span
+              >{:else}<button
+                class="btn"
+                onclick={() => void save()}
+                disabled={!dirty || saving}
+                >{saving ? 'Saving…' : dirty ? 'Save' : 'Saved'}</button
+              >{/if}
+          </div>
+          {@render messages()}
+          {#if remoteChanged}<div class="notice" role="status">
+              <p>
+                <strong>This note changed somewhere else.</strong> Your text is still
+                here, and saving keeps the version it started from, so nothing is
+                overwritten without a conflict copy.
+              </p>
+              <div>
+                <button class="btn quiet" onclick={() => void reload()}
+                  >Load theirs instead</button
+                >
+              </div>
+            </div>{/if}
+          <header class="note-head">
+            {#if folderOf(note.path).length}<p class="crumbs">
+                {folderOf(note.path).join(' / ')}
+              </p>{/if}
+            <h1>{title}</h1>
+            <div class="tags">
+              {#if current?.kind === 'list'}<span class="chip"
+                  ><Icon name="list" size="sm" />List</span
+                >{/if}
+              {#if dirty}<span class="chip copper">Unsaved</span>{/if}
+              {#if current?.role === 'read'}<span class="chip plain"
+                  >Shared with you · read-only</span
+                >{:else if current?.role === 'edit'}<span class="chip plain"
+                  >Shared with you</span
+                >{/if}
+              {#if current?.path.startsWith('Conflicts/')}<span
+                  class="chip danger">Conflict copy</span
+                >{/if}
+            </div>
+            {#if current?.kind === 'list'}<div class="tabs" role="tablist">
+                <button
+                  role="tab"
+                  aria-selected={mode === 'list'}
+                  onclick={() => (mode = 'list')}>List</button
+                ><button
+                  role="tab"
+                  aria-selected={mode === 'source'}
+                  onclick={() => (mode = 'source')}>Markdown</button
+                >
+              </div>{/if}
+          </header>
+          {#if loading}<p class="muted" role="status">Opening…</p>{/if}
+          {#key note.path}{#if mode === 'list'}<ListView
+                value={buffer}
+                readonly={note.readonly}
+                onchange={edit}
+              />{:else}<Editor
+                value={buffer}
+                readonly={note.readonly}
+                autofocus={focusEditor}
+                {entries}
+                onchange={edit}
+                onsave={() => void save()}
+              />{/if}{/key}
+          <section class="section" aria-label="Backlinks">
+            <span class="label"
+              >{backlinks.length
+                ? `Linked from ${backlinks.length} ${backlinks.length === 1 ? 'note' : 'notes'}`
+                : 'Linked from'}</span
+            >
+            {#if backlinks.length}<div class="card">
+                {#each backlinks as link (link.id)}<button
+                    class="row-link"
+                    onclick={() => void open(link)}
+                    ><span class="badge {link.kind === 'list' ? 'list' : ''}"
+                      ><Icon
+                        name={link.kind === 'list' ? 'list' : 'note'}
+                        size="sm"
+                      /></span
+                    ><span class="text"
+                      ><span class="title">{link.title || link.path}</span><span
+                        class="meta">{link.path}</span
+                      ></span
+                    ><Icon name="chevron" size="sm" /></button
+                  >{/each}
+              </div>{:else}<p class="muted backlinks-empty">
+                No other notes link here.
+              </p>{/if}
+          </section>
+          {#if dirtyCount > (dirty ? 1 : 0)}<p class="muted unsaved-elsewhere">
+              {dirtyCount - (dirty ? 1 : 0)} other unsaved
+              {dirtyCount - (dirty ? 1 : 0) === 1 ? 'note' : 'notes'}. Keep this
+              window open until you save them.
+            </p>{/if}
+        </main>
+      {:else}
+        <div class="scene home-scene">
+          {@render hills()}
+          <main class="main home">
+            {@render messages()}
+            <div class="hero">
+              <h1 class="wordmark"><img src="/logo.svg" alt="" />vJournal</h1>
+              <label class="searchbox"
+                ><Icon name="search" /><input
+                  type="search"
+                  bind:this={homeSearch}
+                  bind:value={query}
+                  onkeydown={paletteKey}
+                  aria-label="Search notes and lists"
+                  placeholder="Search notes and lists"
+                  autocomplete="off"
+                  enterkeyhint="search"
+                /><kbd class="wide-only">Ctrl K</kbd></label
+              >
+              {#if query.trim()}{@render results()}{/if}
+              <p class="muted status-line">
+                <span class="live-dot {syncInfo.dot}"></span>{syncInfo.text} ·
+                {status.files}
+                {status.files === 1 ? 'note' : 'notes'}{#if dirtyCount}
+                  · {dirtyCount} unsaved{/if}
+              </p>
+            </div>
+            <div class="quick">
+              {#if today}<button class="pill" onclick={() => void open(today!)}
+                  ><Icon name="calendar" /><span class="name">Today's note</span
+                  ></button
+                >{/if}
+              {#each lists.slice(0, today ? 3 : 4) as list (list.id)}<button
+                  class="pill"
+                  onclick={() => void open(list)}
+                  ><Icon name="list" /><span class="name"
+                    >{list.title ||
+                      list.path
+                        .split('/')
+                        .at(-1)
+                        ?.replace(/\.list$/, '')}</span
+                  ></button
+                >{/each}
+            </div>
+          </main>
+        </div>
+        <nav class="bottombar narrow-only" aria-label="App">
+          <button aria-label="Search" onclick={find}
+            ><Icon name="search" size="lg" /></button
+          ><button
+            class="accent"
+            aria-label="Notes"
+            onclick={() => (drawer = true)}
+            ><Icon name="sidebar" size="lg" /></button
+          ><button aria-label="Sync now" onclick={() => void sync()}
+            ><Icon name="refresh" size="lg" /></button
+          >
+        </nav>
+      {/if}
+    </div>
+  </div>
+{/if}
+
+{#if switcher && connection === 'online'}<dialog
+    class="sheet top switcher"
+    use:modal
+    oncancel={() => (switcher = false)}
+    onclick={(event) => {
+      if (event.target === event.currentTarget) switcher = false;
+    }}
+    aria-label="Find a note"
+  >
+    <label class="searchbox"
+      ><Icon name="search" /><input
+        bind:value={query}
+        onkeydown={paletteKey}
+        aria-label="Search notes"
+        placeholder="Find a note by title or text"
+        autocomplete="off"
+      /></label
+    >
+    {@render results()}
+  </dialog>{/if}
+{#if settings}<dialog
+    class="sheet"
+    use:modal
+    oncancel={() => (settings = false)}
+    onclick={(event) => {
+      if (event.target === event.currentTarget) settings = false;
+    }}
+    aria-label="Sync settings"
+  >
+    <p class="sheet-title">Sync settings</p>
+    <dl class="props">
+      <dt>Status</dt>
+      <dd>{syncInfo.text}</dd>
+      <dt>Notes</dt>
+      <dd>{status.files} ({status.metadata_only} not downloaded)</dd>
+      <dt>Waiting to upload</dt>
+      <dd>{status.queued}</dd>
+      <dt>Conflicts</dt>
+      <dd>{status.conflicts}</dd>
+      <dt>Vault</dt>
+      <dd>{demo ? 'In this page only' : connectedVault}</dd>
+    </dl>
+    <p class="label">Download</p>
+    <label class="check"
+      ><input type="checkbox" bind:checked={allFolders} /> Every folder</label
+    >
+    <label class="field"
+      ><span
+        >Or only these folders, one per line. Other notes stay findable by title
+        and download when opened.</span
+      ><textarea
+        class="input"
+        bind:value={picks}
+        disabled={allFolders}
+        rows="4"
+        placeholder="Daily&#10;Projects"></textarea></label
+    >
+    <div class="sheet-actions">
+      <button class="btn quiet" onclick={() => void connect()}>Reconnect</button
+      ><button class="btn quiet" onclick={() => (settings = false)}
+        >Cancel</button
+      ><button class="btn" onclick={() => void applyFolders()}>Save</button>
+    </div>
+  </dialog>{/if}
+
+<style>
+  .solo {
+    position: relative;
+    z-index: 1;
+    min-height: 100dvh;
+    display: grid;
+    place-items: center;
+    padding: calc(24px + env(safe-area-inset-top, 0px)) var(--gutter)
+      calc(24px + env(safe-area-inset-bottom, 0px));
+  }
+  .solo-card {
+    width: min(440px, 100%);
+    display: grid;
+    gap: 18px;
+    justify-items: center;
+  }
+  .solo-body {
+    width: 100%;
+    display: grid;
+    gap: 14px;
+    padding: 22px;
+    box-shadow: var(--shadow-md);
+  }
+  .solo-body p {
+    margin: 0;
+  }
+  .solo-card .messages {
+    width: 100%;
+  }
+  .starting {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-weight: 650;
+  }
+  .user-code {
+    font: 800 2rem/1.1 var(--font-mono);
+    letter-spacing: 0.12em;
+    text-align: center;
+    color: var(--teal);
+  }
+  .linkish {
+    border: 0;
+    background: none;
+    padding: 4px;
+    color: var(--teal);
+    text-decoration: underline;
+    font-weight: 600;
+  }
+  .hint {
+    justify-self: center;
+    font-size: 0.8rem;
+  }
+  .nav-group > .label {
+    display: flex;
+    justify-content: space-between;
+  }
+  .nav-group > .label .count {
+    font-weight: 600;
+    letter-spacing: 0;
+  }
+  .home-scene {
+    position: relative;
+  }
+  .home {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    min-height: 100dvh;
+    max-width: 36rem;
+  }
+  .hero {
+    display: grid;
+    gap: 20px;
+    justify-items: center;
+    margin-top: clamp(40px, 16vh, 170px);
+  }
+  .status-line {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+  }
+  .quick {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    margin-top: auto;
+    padding-top: 40px;
+  }
+  .quick .pill:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+    justify-self: center;
+    padding: 0 28px;
+  }
+  .note-head {
+    display: grid;
+    gap: 12px;
+    margin: 6px 4px 22px;
+  }
+  .note-head h1 {
+    margin: 0;
+    font-size: clamp(1.9rem, 6.5vw, 2.7rem);
+    font-weight: 800;
+    letter-spacing: -0.035em;
+    line-height: 1.06;
+    overflow-wrap: anywhere;
+  }
+  .note-head .tabs {
+    justify-self: start;
+  }
+  .tags:empty {
+    display: none;
+  }
+  .backlinks-empty,
+  .unsaved-elsewhere {
+    margin: 0 6px;
+  }
+  .unsaved-elsewhere {
+    margin-top: 18px;
+  }
+  .switcher {
+    align-content: start;
+  }
+  .hero .results,
+  .hero .empty {
+    justify-self: stretch;
+  }
+  .results {
+    max-height: 60dvh;
+    overflow-y: auto;
+  }
+  .props {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 6px 14px;
+    margin: 0;
+    font-size: 0.92rem;
+  }
+  .props dt {
+    color: var(--ink-soft);
+  }
+  .props dd {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+</style>

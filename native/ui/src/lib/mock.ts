@@ -1,0 +1,235 @@
+import type { Call, DaemonEvent, Entry, Note, Status } from './types';
+type Demo = Entry & { content: string };
+const seeds: Demo[] = [
+  {
+    id: '00000000-0000-4000-8000-000000000001',
+    path: 'Notes/Welcome.md',
+    kind: 'note',
+    role: 'owner',
+    revision: 1,
+    state: 'clean',
+    local: true,
+    title: 'Welcome to vJournal',
+    content:
+      '---\ntitle: Welcome to vJournal\n---\n# A quieter place to think\n\nYour notes are ordinary files. The daemon handles sync; this window is just an editor.\n\nTry [[Notes/Field notes]] or press **Cmd-K** / **Ctrl-K** to switch.\n\n- Save explicitly with Cmd-S / Ctrl-S.\n- Open Lists/Weekend.list for a checkbox view.\n- Cloud-marked notes download on open.\n\n#journal #ideas\n',
+  },
+  {
+    id: '00000000-0000-4000-8000-000000000002',
+    path: 'Notes/Field notes.md',
+    kind: 'note',
+    role: 'owner',
+    revision: 1,
+    state: 'clean',
+    local: true,
+    title: 'Field notes',
+    content:
+      '---\ntitle: Field notes\n---\n# Small observations\n\nThe best tools leave room for thought. [[Notes/Welcome]]\n\n## Next\nExplore offline-first sync with disposable notes and backups.\n',
+  },
+  {
+    id: '00000000-0000-4000-8000-000000000003',
+    path: 'Lists/Weekend.list',
+    kind: 'list',
+    role: 'owner',
+    revision: 1,
+    state: 'clean',
+    local: true,
+    title: 'A good weekend',
+    content:
+      '---\ntype: list\ntitle: A good weekend\n---\n\n## Outside\n- [ ] Take the long way home ^walk01\n- [x] Find a quiet trail ^trail1\n\n## Create\n- [ ] Write something worth keeping [[Notes/Field notes]] ^write1\n',
+  },
+  {
+    id: '00000000-0000-4000-8000-000000000004',
+    path: 'Archive/Reading.md',
+    kind: 'note',
+    role: 'owner',
+    revision: 1,
+    state: 'metadata_only',
+    local: false,
+    title: 'Reading shelf',
+    content:
+      '---\ntitle: Reading shelf\n---\n# Downloaded on open\n\nThis body was not in the local search index until you opened it.\n',
+  },
+  {
+    id: '00000000-0000-4000-8000-000000000005',
+    path: 'Shared/alex/Plans.md',
+    kind: 'note',
+    role: 'read',
+    revision: 1,
+    state: 'clean',
+    local: true,
+    title: 'Shared plans',
+    content:
+      '# Shared plans\n\nThis demo note is read-only. Real ACL enforcement lives in the Rust daemon.\n',
+  },
+];
+export function createMock() {
+  const files = new Map(seeds.map((seed) => [seed.path, { ...seed }]));
+  const listeners = new Set<(event: DaemonEvent) => void>();
+  let cursor = 1;
+  let folders: string[] | null = ['Notes', 'Lists', 'Shared'];
+  const emit = (event: DaemonEvent) => {
+    for (const listener of listeners) listener(event);
+  };
+  const hash = async (text: string) =>
+    Array.from(
+      new Uint8Array(
+        await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)),
+      ),
+    )
+      .map((byte) => byte.toString(16).padStart(2, '0'))
+      .join('');
+  const status = (): Status => ({
+    cursor,
+    files: files.size,
+    queued: 0,
+    conflicts: 0,
+    metadata_only: [...files.values()].filter((file) => !file.local).length,
+  });
+  const selected = (path: string) =>
+    folders === null ||
+    folders.some((folder) =>
+      path.toLowerCase().startsWith(folder.toLowerCase() + '/'),
+    ) ||
+    path.startsWith('Conflicts/');
+  const get = (path: string) => {
+    const file = files.get(path);
+    if (!file) throw new Error('404: note not found');
+    return file;
+  };
+  const open = async (path: string): Promise<Note> => {
+    const file = get(path);
+    if (!file.local) {
+      file.local = true;
+      file.state = 'clean';
+      emit({ type: 'file_changed', path });
+    }
+    return {
+      path,
+      content: file.content,
+      hash: await hash(file.content),
+      readonly: file.role === 'read' || file.role === 'revoked',
+    };
+  };
+  return {
+    subscribe(listener: (event: DaemonEvent) => void) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    async request<T>(call: Call): Promise<T> {
+      let result: unknown;
+      switch (call.method) {
+        case 'status':
+          result = status();
+          break;
+        case 'files':
+          result = [...files.values()].map(({ content: _, ...entry }) => entry);
+          break;
+        case 'conflicts':
+          result = [];
+          break;
+        case 'get_folders':
+          result = folders;
+          break;
+        case 'set_folders':
+          folders = call.params.folders;
+          emit({ type: 'sync_status', state: 'queued' });
+          result = folders;
+          break;
+        case 'sync_now':
+          emit({ type: 'sync_status', state: 'syncing' });
+          for (const file of files.values())
+            if (selected(file.path) && !file.local) {
+              file.local = true;
+              file.state = 'clean';
+              emit({ type: 'file_changed', path: file.path });
+            }
+          cursor++;
+          emit({ type: 'sync_status', state: 'idle' });
+          result = status();
+          break;
+        case 'read_note':
+          result = await open(call.params.path);
+          break;
+        case 'download':
+          await open(call.params.path);
+          result = get(call.params.path);
+          break;
+        case 'evict': {
+          const file = get(call.params.path);
+          if (selected(file.path))
+            throw new Error('Exclude this folder before eviction');
+          file.local = false;
+          file.state = 'metadata_only';
+          emit({ type: 'file_changed', path: file.path });
+          result = status();
+          break;
+        }
+        case 'search': {
+          const terms = call.params.query
+            .replaceAll('"', '')
+            .replaceAll('*', '')
+            .split(/\s+AND\s+/i)
+            .map((word) => word.toLowerCase());
+          result = [...files.values()]
+            .filter((file) =>
+              terms.every((term) =>
+                (
+                  file.title +
+                  ' ' +
+                  file.path +
+                  ' ' +
+                  (file.local ? file.content : '')
+                )
+                  .toLowerCase()
+                  .includes(term),
+              ),
+            )
+            .map((file) => ({ id: file.id, title: file.title ?? file.path }));
+          break;
+        }
+        case 'backlinks':
+          result = [...files.values()]
+            .filter(
+              (file) =>
+                file.local && file.content.includes('[[' + call.params.target),
+            )
+            .map((file) => file.id);
+          break;
+        case 'write_note': {
+          const { path, content, if_hash } = call.params;
+          let file = files.get(path);
+          if (file?.role === 'read' || file?.role === 'revoked')
+            throw new Error('403: read-only');
+          if (new TextEncoder().encode(content).length > 2_000_000)
+            throw new Error('413: app editing size limit');
+          if (file && (!file.local || if_hash !== (await hash(file.content))))
+            throw new Error('409: note changed; editor buffer retained');
+          if (!file && if_hash !== null)
+            throw new Error('409: note disappeared');
+          if (!file) {
+            file = {
+              id: crypto.randomUUID(),
+              path,
+              kind: path.endsWith('.list') ? 'list' : 'note',
+              role: 'owner',
+              revision: 0,
+              state: 'clean',
+              local: true,
+              content: '',
+            };
+            files.set(path, file);
+          }
+          file.content = content;
+          file.revision++;
+          cursor++;
+          emit({ type: 'file_changed', path });
+          result = await open(path);
+          break;
+        }
+      }
+      return result as T;
+    },
+  };
+}

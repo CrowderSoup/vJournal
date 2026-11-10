@@ -1,0 +1,103 @@
+From 8cf07042e85f73d38f71f798db0da8e943e8a420 Mon Sep 17 00:00:00 2001
+From: CrowderSoupBot <CrowderSoupBot@users.noreply.github.com>
+Date: Sun, 8 Nov 2026 22:16:27 -0700
+Subject: [PATCH 7/9] feat(sync): expose bounded source-derived display titles
+ for selective metadata search
+
+---
+ apps/files/syncjournal.py        | 27 ++++++++++++++++++++++++
+ apps/files/tests/test_syncapi.py | 36 ++++++++++++++++++++++++++++++++
+ 2 files changed, 63 insertions(+)
+
+diff --git a/apps/files/syncjournal.py b/apps/files/syncjournal.py
+index 45a376a..8f6073d 100644
+--- a/apps/files/syncjournal.py
++++ b/apps/files/syncjournal.py
+@@ -85,6 +85,32 @@ class SyncTrackedModel(models.Model):
+             return super().delete(*args, **kwargs)
+ 
+ 
++def _display_title(file, number):
++    """Display-only metadata for selective sync; source bytes remain authoritative."""
++    from . import listfmt, notefmt, notes
++    from .models import File, NoteMeta
++    from .storage import get_store, revision_key
++
++    title = file.name
++    try:
++        if file.kind == File.Kind.NOTE:
++            fm = (
++                NoteMeta.objects.filter(file=file, revision=number)
++                .values_list("frontmatter", flat=True)
++                .first()
++            )
++            if fm is None:
++                raw = get_store().get(revision_key(file.id, number)).decode("utf-8")
++                fm = notefmt.parse(raw).frontmatter
++            title = notes.note_title(file, fm if isinstance(fm, dict) else {})
++        elif file.kind == File.Kind.LIST:
++            raw = get_store().get(revision_key(file.id, number)).decode("utf-8")
++            title = listfmt.parse(raw).title
++    except (UnicodeError, listfmt.ListFormatError):
++        pass  # Legacy invalid text remains byte-readable, with a filename hint.
++    return title[:200]
++
++
+ def metadata(user, file, revision=None, role=None, version=None):
+     from . import permissions
+     from .models import Revision
+@@ -107,6 +133,7 @@ def metadata(user, file, revision=None, role=None, version=None):
+         "id": str(file.id),
+         "path": unicodedata.normalize("NFC", display_path(user, file)),
+         "kind": file.kind,
++        "title": _display_title(file, number),
+         "revision": number,
+         "content_hash": digest,
+         "modified_at": int(file.updated_at.timestamp() * 1000),
+diff --git a/apps/files/tests/test_syncapi.py b/apps/files/tests/test_syncapi.py
+index b21e387..53eb483 100644
+--- a/apps/files/tests/test_syncapi.py
++++ b/apps/files/tests/test_syncapi.py
+@@ -451,3 +451,39 @@ def test_uninitialized_legacy_row_is_not_a_native_document(owner):
+         ).status_code
+         == 404
+     )
++
++
++def test_snapshot_titles_and_historical_titles_are_content_specific(owner):
++    c = authenticated(owner)
++    id = uuid.uuid4()
++    first = write(c, id, text="---\ntitle: Actual titleword\n---\nbody").json()
++    assert first["meta"]["title"] == "Actual titleword"
++    next = write(
++        c,
++        id,
++        revision=1,
++        version=first["meta"]["version"],
++        text="---\ntitle: New titleword\n---\nbody",
++    ).json()
++    assert next["meta"]["title"] == "New titleword"
++    assert (
++        c.get(f"/api/files/{id}/revisions/1").json()["meta"]["title"]
++        == "Actual titleword"
++    )
++    assert c.get("/api/sync/snapshot").json()["files"][0]["title"] == "New titleword"
++
++
++def test_list_title_and_bounded_note_title(owner):
++    c = authenticated(owner)
++    list_id = uuid.uuid4()
++    response = write(
++        c,
++        list_id,
++        path="L.list",
++        kind="list",
++        text="---\ntype: list\ntitle: Groceries\n---\n- [ ] Milk ^abc123\n",
++    )
++    assert response.status_code == 200
++    assert response.json()["meta"]["title"] == "Groceries"
++    response = write(c, uuid.uuid4(), text="---\ntitle: " + "日" * 250 + "\n---\n")
++    assert len(response.json()["meta"]["title"]) == 200
+-- 
+2.56.0
+

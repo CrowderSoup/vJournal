@@ -1,0 +1,1195 @@
+use anyhow::{bail, Context, Result};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use uuid::Uuid;
+use vj_api::{ApiError, Client};
+use vj_index::{FileState, Index, State};
+use vj_model::{hash, list::List, note, path, Document, FileMeta, Kind, Role, WriteRequest};
+use vj_vault::{EngineLock, Vault};
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ApplyIntent {
+    meta: FileMeta,
+    base_path: String,
+    base_hash: String,
+    local_hash: String,
+    state: State,
+    old_path: Option<String>,
+    old_hash: Option<String>,
+}
+const PENDING_APPLY: &str = "pending-apply.json";
+const PENDING_EVICT: &str = "pending-evict.json";
+pub struct Engine {
+    pub index: Index,
+    pub vault: Vault,
+    pub api: Client,
+    device: String,
+    device_id: Option<Uuid>,
+    _lock: EngineLock,
+}
+#[derive(Default, Debug)]
+pub struct SyncReport {
+    pub pulled: usize,
+    pub pushed: usize,
+    pub conflicts: usize,
+    pub snapshot: bool,
+    pub cursor: u64,
+    /// Server files whose names this system can't hold. They stay on the
+    /// server untouched and sync again once renamed.
+    pub skipped: Vec<String>,
+}
+impl Engine {
+    pub fn open(root: impl AsRef<Path>, api: Client, device: &str) -> Result<Self> {
+        let vault = Vault::open(root)?;
+        let lock = vault.lock()?;
+        let database = vault.state_dir().join("index.sqlite");
+        if database
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink())
+        {
+            bail!("index must not be symlink");
+        }
+        let index = Index::open(database)?;
+        let device: String = device
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .take(32)
+            .collect();
+        let mut engine = Self {
+            index,
+            vault,
+            api,
+            device,
+            device_id: None,
+            _lock: lock,
+        };
+        engine.recover_pending()?;
+        Ok(engine)
+    }
+    /// Full scan is the source of truth. Native watcher events are only hints (they can be lost).
+    pub fn scan(&mut self) -> Result<()> {
+        // Retried/IPC operations cannot scan past an unresolved durable install/eviction.
+        self.recover_pending()?;
+        let paths = self.vault.scan()?;
+        let mut keys = BTreeMap::new();
+        for p in &paths {
+            let key = path::collision_key(p)?;
+            if let Some(other) = keys.insert(key, p) {
+                bail!("portable path collision between {other} and {p}; no files changed");
+            }
+        }
+        let existing = self.index.all()?;
+        let present: BTreeSet<_> = paths.iter().cloned().collect();
+        let mut claimed = BTreeSet::new();
+        for p in &paths {
+            let Some(kind) = kind_for_path(p) else {
+                continue;
+            };
+            let bytes = self
+                .vault
+                .read(p)?
+                .context("file disappeared during scan; retry")?;
+            let h = hash(&bytes);
+            let mut state = if let Some(f) = self.index.by_path(p)? {
+                f
+            } else {
+                // Recognize an external rename only when there is exactly one missing hash match.
+                let candidates: Vec<_> = existing
+                    .iter()
+                    .filter(|f| {
+                        !present.contains(&f.meta.path)
+                            && !claimed.contains(&f.meta.id)
+                            && f.local_hash == h
+                            && f.meta.kind == kind
+                    })
+                    .cloned()
+                    .collect();
+                if candidates.len() == 1 {
+                    candidates[0].clone()
+                } else {
+                    new_state(p, kind, &bytes)
+                }
+            };
+            if state.state == State::MetadataOnly {
+                bail!("metadata-only path {p} has an external file; move it aside, download the agreed base, then merge your bytes");
+            }
+            let previous_path = state.meta.path.clone();
+            let previous_hash = state.local_hash.clone();
+            let previous_state = state.state;
+            claimed.insert(state.meta.id);
+            // A case-insensitive FS may retain the old directory-entry spelling after
+            // replacement. Keep the server's logical path instead of pushing a rename back.
+            if state.meta.path == *p || !self.vault.same_file(&state.meta.path, p)? {
+                state.meta.path = p.clone();
+            }
+            state.local_hash = h;
+            state.state = State::scanned(&state.meta, &state.base_path, &state.local_hash);
+            if previous_path != state.meta.path
+                || previous_hash != state.local_hash
+                || previous_state != state.state
+                || state.meta.revision == 0
+            {
+                self.index.save_with_working(&state, &bytes)?;
+            }
+        }
+        for mut f in existing {
+            if f.state == State::MetadataOnly || vj_vault::ignored(Path::new(&f.meta.path)) {
+                continue;
+            }
+            if !claimed.contains(&f.meta.id) && !present.contains(&f.meta.path) {
+                if f.meta.revision == 0 {
+                    self.index.remove(&f.meta.id.to_string())?;
+                } else {
+                    f.state = State::PendingDelete;
+                    self.index.save(&f)?;
+                }
+            }
+        }
+        Ok(())
+    }
+    pub async fn sync_once(&mut self) -> Result<SyncReport> {
+        self.scan()?;
+        let mut report = SyncReport::default();
+        // A newly selected folder may contain unchanged metadata-only rows: no feed
+        // event is required to materialize them.
+        for file in self.index.all()? {
+            if file.state == State::MetadataOnly && self.selected(&file.meta.path)? {
+                self.materialize(&file.meta.id.to_string()).await?;
+                report.pulled += 1;
+            }
+        }
+        let mut cursor = self.index.cursor()?;
+        if cursor == 0 {
+            self.resnapshot(&mut report).await?;
+            cursor = self.index.cursor()?;
+        }
+        loop {
+            let batch = match self.api.changes(cursor, 100).await {
+                Ok(b) => b,
+                Err(ApiError::Gone) => {
+                    let expired = cursor;
+                    self.resnapshot(&mut report).await?;
+                    cursor = self.index.cursor()?;
+                    if cursor <= expired {
+                        bail!("snapshot did not advance beyond expired cursor; server retention/watermark inconsistent");
+                    }
+                    continue;
+                }
+                Err(e) => return Err(e.into()),
+            };
+            let mut last = cursor;
+            for change in &batch.changes {
+                if change.seq <= last || change.seq > batch.cursor {
+                    bail!("non-monotonic change feed; cursor not advanced");
+                }
+                last = change.seq;
+            }
+            if batch.cursor < cursor || (batch.has_more && batch.cursor == cursor) {
+                bail!("invalid change-feed progress");
+            }
+            let mut latest = BTreeMap::new();
+            for change in batch.changes {
+                latest.insert(change.file.id, change);
+            }
+            let mut changes: Vec<_> = latest.into_values().collect();
+            changes.sort_by_key(|c| c.seq);
+            for change in changes {
+                self.apply_remote(change.file, &mut report).await?;
+            }
+            // Files and index are durable before cursor advancement; replay is idempotent.
+            self.index.set_cursor(batch.cursor)?;
+            cursor = batch.cursor;
+            if !batch.has_more {
+                break;
+            }
+        }
+        // Rescan after network I/O: an editor may have changed a file during pull.
+        self.scan()?;
+        for file in self.index.all()? {
+            if matches!(file.state, State::Dirty | State::PendingDelete) {
+                self.push(file, &mut report).await?;
+            }
+        }
+        report.cursor = self.index.cursor()?;
+        self.acknowledge().await?;
+        Ok(report)
+    }
+    pub fn set_device(&mut self, id: Uuid) {
+        self.device_id = Some(id);
+    }
+    /// ACK only durable cursor/base state. Metadata-only files have no base pins.
+    pub async fn acknowledge(&self) -> Result<()> {
+        let Some(id) = self.device_id else {
+            return Ok(());
+        };
+        let mut bases: Vec<_> = self
+            .index
+            .all()?
+            .into_iter()
+            .filter(|f| f.meta.revision > 0 && f.state != State::MetadataOnly)
+            .map(|f| vj_model::RevisionPin {
+                id: f.meta.id,
+                revision: f.meta.revision,
+            })
+            .collect();
+        bases.sort();
+        let ack = vj_model::DeviceAck {
+            cursor: self.index.cursor()?,
+            bases,
+            folders: self.index.folder_picks()?,
+        };
+        let state = self.api.acknowledge(&id.to_string(), &ack).await?;
+        if state.id != id
+            || state.revoked
+            || state.ack_seq != ack.cursor
+            || state.bases != ack.bases
+            || state.folders != ack.folders
+        {
+            bail!("device ACK did not retain the exact durable cursor/base pins");
+        }
+        Ok(())
+    }
+    fn selected(&self, path: &str) -> Result<bool> {
+        Ok(!vj_vault::ignored(Path::new(path)) && self.index.selected(path)?)
+    }
+    /// Explicit open/download pins a materialized file until a safe explicit eviction.
+    pub async fn download(&mut self, path: &str) -> Result<FileMeta> {
+        self.scan()?;
+        let file = self
+            .index
+            .by_path(path)?
+            .context("unknown file; sync metadata first")?;
+        if file.state == State::MetadataOnly {
+            self.materialize(&file.meta.id.to_string()).await?;
+        }
+        self.acknowledge().await?;
+        Ok(self
+            .index
+            .get(&file.meta.id.to_string())?
+            .context("file no longer available")?
+            .meta)
+    }
+    async fn materialize(&mut self, id: &str) -> Result<()> {
+        let old = self.index.get(id)?.context("unknown metadata-only file")?;
+        if old.state != State::MetadataOnly {
+            return Ok(());
+        }
+        if vj_vault::ignored(Path::new(&old.meta.path)) {
+            bail!("ignored paths cannot be materialized");
+        }
+        let document = self.api.file(id).await?;
+        if document.meta.id != old.meta.id
+            || document.meta.kind != old.meta.kind
+            || document.meta.revision < old.meta.revision
+            || document.meta.version < old.meta.version
+            || document.meta.deleted
+            || document.meta.role == Role::Revoked
+            || hash(&document.content) != document.meta.content_hash
+        {
+            bail!("invalid lazy-download document; local bytes untouched");
+        }
+        if vj_vault::ignored(Path::new(&document.meta.path)) {
+            bail!("ignored paths cannot be materialized");
+        }
+        self.install(document, None, State::Clean)
+    }
+    /// Never evict dirty/renamed bytes or selected folders. Recovery backups remain.
+    pub fn evict(&mut self, path: &str) -> Result<()> {
+        self.scan()?;
+        let file = self.index.by_path(path)?.context("unknown file")?;
+        if file.state == State::MetadataOnly {
+            return Ok(());
+        }
+        if self.selected(&file.meta.path)? {
+            bail!("exclude this folder before evicting its file");
+        }
+        if file.state != State::Clean
+            || file.meta.path != file.base_path
+            || file.meta.revision == 0
+            || self
+                .vault
+                .read(&file.meta.path)?
+                .as_deref()
+                .map(hash)
+                .as_deref()
+                != Some(&file.meta.content_hash)
+        {
+            bail!("dirty or missing file cannot be evicted");
+        }
+        // Durable intent prevents a crash between unlink and index update from
+        // looking like an intentional local DELETE at the next scan.
+        self.vault
+            .write_state(PENDING_EVICT, &serde_json::to_vec(&file.meta)?)?;
+        self.recover_eviction()
+    }
+    fn recover_eviction(&mut self) -> Result<()> {
+        let Some(raw) = self.vault.read_state(PENDING_EVICT)? else {
+            return Ok(());
+        };
+        let meta: FileMeta =
+            serde_json::from_slice(&raw).context("invalid eviction intent; files preserved")?;
+        path::normalize(&meta.path)?;
+        if let Some(bytes) = self.vault.read(&meta.path)? {
+            if hash(&bytes) != meta.content_hash {
+                bail!("eviction target changed after interruption; bytes and intent preserved");
+            }
+            self.vault.remove(&meta.path)?;
+        }
+        self.index.save_metadata(&meta)?;
+        self.vault.remove_state(PENDING_EVICT)?;
+        Ok(())
+    }
+    async fn resnapshot(&mut self, report: &mut SyncReport) -> Result<()> {
+        let snapshot = self.api.snapshot().await?;
+        let ids: BTreeSet<_> = snapshot.files.iter().map(|f| f.id).collect();
+        if ids.len() != snapshot.files.len() {
+            bail!("snapshot contains duplicate IDs");
+        }
+        if snapshot.cursor < self.index.cursor()? {
+            bail!("snapshot watermark regressed");
+        }
+        // Contract requires explicit tombstones/revocations for every previously visible ID.
+        // An unexplained missing ID must not become an accidental upload or deletion.
+        for f in self.index.all()? {
+            if f.meta.revision > 0 && !ids.contains(&f.meta.id) {
+                bail!("snapshot omitted previously known {}; server must include tombstone/revocation metadata",f.meta.id);
+            }
+        }
+        for file in snapshot.files {
+            self.apply_remote(file, report).await?;
+        }
+        self.index.set_cursor(snapshot.cursor)?;
+        report.snapshot = true;
+        Ok(())
+    }
+    async fn fetch(&self, meta: &FileMeta) -> Result<Document> {
+        path::normalize(&meta.path)?;
+        let document = self
+            .api
+            .revision(&meta.id.to_string(), meta.revision)
+            .await?;
+        if document.meta.id != meta.id
+            || document.meta.revision != meta.revision
+            || hash(&document.content) != meta.content_hash
+            || document.meta.content_hash != meta.content_hash
+        {
+            bail!("server revision integrity failure; local bytes untouched");
+        }
+        // Feed metadata is authoritative for current permissions and path.
+        Ok(Document {
+            meta: meta.clone(),
+            content: document.content,
+        })
+    }
+    async fn apply_remote(&mut self, meta: FileMeta, report: &mut SyncReport) -> Result<()> {
+        let old = self.index.get(&meta.id.to_string())?;
+        let local = if let Some(f) = &old {
+            self.vault.read(&f.meta.path)?
+        } else {
+            None
+        };
+        let edited = old.as_ref().is_some_and(|f| {
+            local
+                .as_ref()
+                .is_some_and(|b| hash(b) != f.meta.content_hash)
+                || f.meta.path != f.base_path
+        });
+        let selected = self.selected(&meta.path).ok();
+        match step(old.as_ref(), &meta, edited, selected)? {
+            Step::Stale | Step::Unchanged => return Ok(()),
+            Step::Forget => return self.forget(&meta, old, local, edited, report),
+            Step::Restore => {
+                if let (Some(bytes), Some(f)) = (local, old) {
+                    let body = WriteRequest {
+                        path: f.meta.path.clone(),
+                        kind: meta.kind,
+                        content: bytes,
+                        restore: true,
+                    };
+                    let doc = self
+                        .api
+                        .put(&meta.id.to_string(), meta.revision, meta.version, &body)
+                        .await?;
+                    self.install(doc, Some(&f.meta.path), State::Clean)?;
+                    report.pushed += 1;
+                }
+                return Ok(());
+            }
+            Step::Skip => {
+                report.skipped.push(meta.path.clone());
+                return Ok(());
+            }
+            Step::Track => {
+                self.ensure_target(&meta.path, meta.id, None)?;
+                self.index.save_metadata(&meta)?;
+                return Ok(());
+            }
+            Step::Fetch => {}
+        }
+        let remote = match self.fetch(&meta).await {
+            Ok(remote) => remote,
+            Err(error)
+                if error
+                    .downcast_ref::<ApiError>()
+                    .is_some_and(|e| matches!(e,ApiError::Status(s) if s.as_u16()==403)) =>
+            {
+                // A later ACL revocation may invalidate historical events still in this page.
+                return self.forget(&meta, old, local, edited, report);
+            }
+            Err(error) => return Err(error),
+        };
+        if let Some(f) = old {
+            if f.state == State::MetadataOnly {
+                self.install(remote, None, State::Clean)?;
+                report.pulled += 1;
+                return Ok(());
+            }
+            let target = if f.meta.path != f.base_path && meta.path == f.base_path {
+                f.meta.path.clone()
+            } else {
+                meta.path.clone()
+            };
+            if meta.role == Role::Read {
+                if edited {
+                    if let Some(bytes) = &local {
+                        self.save_conflict(&meta, bytes, report)?;
+                    }
+                }
+                self.install(remote, Some(&f.meta.path), State::Clean)?;
+            } else if let Some(local) = local {
+                let merged = merge::merge(
+                    meta.kind,
+                    &f.base_content,
+                    &local,
+                    &remote.content,
+                    0,
+                    meta.modified_at,
+                );
+                if let Some(bytes) = merged.local_conflict {
+                    self.save_conflict(&meta, &bytes, report)?;
+                }
+                let changed = merged.content != remote.content || target != meta.path;
+                self.install_working(
+                    remote,
+                    &target,
+                    &merged.content,
+                    Some(&f.meta.path),
+                    if changed { State::Dirty } else { State::Clean },
+                )?;
+            } else if meta.revision > f.meta.revision {
+                // Remote edit beats local delete.
+                self.install(remote, Some(&f.meta.path), State::Clean)?;
+            }
+        } else {
+            self.install(remote, None, State::Clean)?;
+        }
+        report.pulled += 1;
+        Ok(())
+    }
+    /// The file is no longer this device's to hold: keep any edits as a
+    /// conflict copy, then drop the file and its row.
+    fn forget(
+        &mut self,
+        meta: &FileMeta,
+        old: Option<FileState>,
+        local: Option<Vec<u8>>,
+        edited: bool,
+        report: &mut SyncReport,
+    ) -> Result<()> {
+        if edited {
+            if let Some(bytes) = &local {
+                self.save_conflict(meta, bytes, report)?;
+            }
+        }
+        if let Some(f) = old {
+            self.vault.remove(&f.meta.path)?;
+            self.index.remove(&meta.id.to_string())?;
+        }
+        Ok(())
+    }
+    fn ensure_target(&self, path: &str, id: Uuid, old_path: Option<&str>) -> Result<()> {
+        if let Some(other) = self.index.by_path(path)? {
+            if other.meta.id != id {
+                bail!("server path collides with another local file: {path}");
+            }
+        }
+        if old_path != Some(path)
+            && self.vault.read(path)?.is_some()
+            && !old_path.is_some_and(|old| self.vault.same_file(old, path).unwrap_or(false))
+        {
+            bail!("unexpected existing file at target {path}; refusing overwrite");
+        }
+        Ok(())
+    }
+    fn install(&mut self, doc: Document, old_path: Option<&str>, state: State) -> Result<()> {
+        let path = doc.meta.path.clone();
+        let bytes = doc.content.clone();
+        self.install_working(doc, &path, &bytes, old_path, state)
+    }
+    fn install_working(
+        &mut self,
+        doc: Document,
+        target: &str,
+        bytes: &[u8],
+        old_path: Option<&str>,
+        state: State,
+    ) -> Result<()> {
+        self.ensure_target(target, doc.meta.id, old_path)?;
+        if let (Some(old), Some(indexed)) = (old_path, self.index.get(&doc.meta.id.to_string())?) {
+            if self
+                .vault
+                .read(old)?
+                .is_some_and(|b| hash(&b) != indexed.local_hash)
+            {
+                bail!("local file changed during sync; retry without overwriting it");
+            }
+        }
+        let base_path = doc.meta.path.clone();
+        let mut meta = doc.meta;
+        meta.path = target.into();
+        let intent = ApplyIntent {
+            meta,
+            base_path,
+            base_hash: self.vault.stage(&doc.content)?,
+            local_hash: self.vault.stage(bytes)?,
+            state,
+            old_path: old_path.map(str::to_owned),
+            old_hash: old_path
+                .map(|p| self.vault.read(p))
+                .transpose()?
+                .flatten()
+                .as_deref()
+                .map(hash),
+        };
+        self.vault
+            .write_state(PENDING_APPLY, &serde_json::to_vec(&intent)?)?;
+        self.recover_pending()
+    }
+    /// Complete interrupted file/index installs before scanning can mistake a pull for a new UUID.
+    fn recover_pending(&mut self) -> Result<()> {
+        self.recover_eviction()?;
+        let Some(raw) = self.vault.read_state(PENDING_APPLY)? else {
+            return Ok(());
+        };
+        let intent: ApplyIntent = serde_json::from_slice(&raw)
+            .context("invalid pending apply intent; files preserved")?;
+        path::normalize(&intent.meta.path)?;
+        path::normalize(&intent.base_path)?;
+        if intent.meta.content_hash != intent.base_hash {
+            bail!("pending apply base hash mismatch");
+        }
+        let base = self.vault.staged(&intent.base_hash)?;
+        let working = self.vault.staged(&intent.local_hash)?;
+        let target = &intent.meta.path;
+        let target_hash = self.vault.read(target)?.as_deref().map(hash);
+        if target_hash.as_deref() != Some(&intent.local_hash) {
+            let untouched = target_hash.is_none()
+                || (intent.old_path.as_deref() == Some(target) && target_hash == intent.old_hash);
+            if !untouched {
+                bail!("pending apply target was edited after interruption; files and staged revisions preserved (docs/RECOVERY.md)");
+            }
+            self.vault.write(target, &working)?;
+        }
+        if let Some(old) = &intent.old_path {
+            if old != target && !self.vault.same_file(old, target)? {
+                let old_hash = self.vault.read(old)?.as_deref().map(hash);
+                if old_hash.is_some() && old_hash != intent.old_hash {
+                    bail!("pending rename source changed; both files preserved (docs/RECOVERY.md)");
+                }
+                self.vault.remove(old)?;
+            }
+        }
+        self.vault
+            .set_readonly(target, intent.meta.role == Role::Read)?;
+        self.index.save_with_working(
+            &FileState {
+                meta: intent.meta,
+                base_path: intent.base_path,
+                base_content: base,
+                local_hash: intent.local_hash,
+                state: intent.state,
+            },
+            &working,
+        )?;
+        self.vault.remove_state(PENDING_APPLY)?;
+        Ok(())
+    }
+
+    fn save_conflict(
+        &mut self,
+        original: &FileMeta,
+        bytes: &[u8],
+        report: &mut SyncReport,
+    ) -> Result<()> {
+        let mut kind = original.kind;
+        if std::str::from_utf8(bytes).is_err() {
+            kind = Kind::Attachment;
+        }
+        if kind == Kind::List
+            && std::str::from_utf8(bytes)
+                .ok()
+                .and_then(|s| List::parse(s).ok())
+                .is_none()
+        {
+            kind = Kind::Note;
+        }
+        let content = if kind != Kind::Attachment {
+            let text = String::from_utf8_lossy(bytes);
+            note::conflict_copy(&text, &original.id.to_string())
+                .unwrap_or_else(|_| format!("---\nconflict_of: {}\n---\n{}", original.id, text))
+                .into_bytes()
+        } else {
+            bytes.to_vec()
+        };
+        if kind == Kind::List
+            && std::str::from_utf8(&content)
+                .ok()
+                .and_then(|s| List::parse(s).ok())
+                .is_none()
+        {
+            kind = Kind::Note;
+        }
+        let stem = Path::new(&original.path)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("File");
+        let stem: String = stem
+            .chars()
+            .map(|c| {
+                if c.is_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .take(64)
+            .collect();
+        let extension = match kind {
+            Kind::Note => "md",
+            Kind::List => "list",
+            Kind::Attachment => Path::new(&original.path)
+                .extension()
+                .and_then(|s| s.to_str())
+                .unwrap_or("bin"),
+        };
+        let digest = hash(bytes);
+        let mut path = format!(
+            "Conflicts/{stem} (conflict, {}, {}-{}).{extension}",
+            self.device,
+            original.modified_at,
+            &digest[..12]
+        );
+        if self
+            .vault
+            .read(&path)?
+            .is_some_and(|existing| existing != content)
+        {
+            path = format!(
+                "Conflicts/{stem} (conflict, {}, {}-{}).{extension}",
+                self.device,
+                original.modified_at,
+                Uuid::new_v4()
+            );
+        }
+        if self.vault.read(&path)?.as_ref() != Some(&content) {
+            self.vault.write(&path, &content)?;
+        }
+        if self.index.by_path(&path)?.is_none() {
+            self.index
+                .save_with_working(&new_state(&path, kind, &content), &content)?;
+        }
+        self.index
+            .record_conflict(&path, &original.id.to_string())?;
+        report.conflicts += 1;
+        Ok(())
+    }
+    async fn push(&mut self, mut file: FileState, report: &mut SyncReport) -> Result<()> {
+        for _ in 0..4 {
+            let bytes = self.vault.read(&file.meta.path)?;
+            if !file.meta.role.can_write()
+                || (file.meta.role != Role::Owner
+                    && (file.state == State::PendingDelete || file.meta.path != file.base_path))
+            {
+                if let Some(bytes) = bytes {
+                    if hash(&bytes) != file.meta.content_hash {
+                        self.save_conflict(&file.meta, &bytes, report)?;
+                    }
+                }
+                let doc = self.fetch(&file.meta).await?;
+                self.install(doc, Some(&file.meta.path), State::Clean)?;
+                return Ok(());
+            }
+            let result = if let Some(content) = bytes {
+                if file.meta.kind == Kind::List {
+                    List::parse_with_missing_ids(std::str::from_utf8(&content)?, true)
+                        .context("invalid local .list; not uploaded")?;
+                }
+                if content.len() > vj_model::MAX_ATTACHMENT_BYTES {
+                    bail!("{} exceeds 25 MiB limit; not uploaded", file.meta.path);
+                }
+                self.api
+                    .put(
+                        &file.meta.id.to_string(),
+                        file.meta.revision,
+                        file.meta.version,
+                        &WriteRequest {
+                            path: file.meta.path.clone(),
+                            kind: file.meta.kind,
+                            content,
+                            restore: false,
+                        },
+                    )
+                    .await
+            } else {
+                if file.meta.revision == 0 {
+                    self.index.remove(&file.meta.id.to_string())?;
+                    return Ok(());
+                }
+                self.api
+                    .delete(
+                        &file.meta.id.to_string(),
+                        file.meta.revision,
+                        file.meta.version,
+                    )
+                    .await
+            };
+            match result {
+                Ok(doc) => {
+                    if doc.meta.id != file.meta.id
+                        || doc.meta.kind != file.meta.kind
+                        || doc.meta.revision < file.meta.revision
+                    {
+                        bail!("invalid write response identity/version; local state retained");
+                    }
+                    if doc.meta.deleted {
+                        self.index.remove(&file.meta.id.to_string())?;
+                    } else {
+                        if hash(&doc.content) != doc.meta.content_hash {
+                            bail!("push response hash mismatch");
+                        }
+                        // Preserve edits made during PUT instead of overwriting them with the response.
+                        let current = self.vault.read(&file.meta.path)?;
+                        if current.as_ref().is_some_and(|b| hash(b) != file.local_hash) {
+                            let base_path = doc.meta.path.clone();
+                            let mut meta = doc.meta;
+                            meta.path = file.meta.path.clone();
+                            self.index.save_with_working(
+                                &FileState {
+                                    meta,
+                                    base_path,
+                                    base_content: doc.content,
+                                    local_hash: hash(current.as_deref().unwrap()),
+                                    state: State::Dirty,
+                                },
+                                current.as_deref().unwrap(),
+                            )?;
+                        } else {
+                            self.install(doc, Some(&file.meta.path), State::Clean)?;
+                        }
+                    }
+                    report.pushed += 1;
+                    return Ok(());
+                }
+                Err(ApiError::Conflict(remote)) => {
+                    self.apply_remote(remote.meta, report).await?;
+                    let Some(updated) = self.index.get(&file.meta.id.to_string())? else {
+                        return Ok(());
+                    };
+                    file = updated;
+                    if file.state == State::Clean {
+                        return Ok(());
+                    }
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        bail!("too many concurrent writes; local changes remain queued")
+    }
+}
+use crate::merge;
+
+/// What this device does with one remote image of a file.
+///
+/// The server journals each person's view of a file as a small machine
+/// (vJournal `syncjournal.Seen`): UNSEEN -> VISIBLE <-> DELETED, either ->
+/// REVOKED and back again. These are the receiving side's moves, decided from
+/// the image, what this device holds, and whether it holds edits;
+/// `Engine::apply_remote` carries them out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// Older than what's held: a replay, or a reordered page.
+    Stale,
+    /// REVOKED, or DELETED with nothing of ours to restore: edits go to a
+    /// conflict copy, then the file and its row go.
+    Forget,
+    /// DELETED, but this device owns it and holds edits: they win, so push
+    /// them back with an explicit restore.
+    Restore,
+    /// VISIBLE under a name fine elsewhere that this system can't hold (e.g.
+    /// `?` on Windows): skip only this file, and any local copy stays put.
+    Skip,
+    /// VISIBLE, and nothing this device holds would change.
+    Unchanged,
+    /// VISIBLE outside the selected folders: hold its metadata only.
+    Track,
+    /// VISIBLE: fetch the revision, then install or merge it.
+    Fetch,
+}
+
+/// `selected` is whether the image's path is in the selected folders, `None`
+/// if the path can't be judged.
+fn step(
+    old: Option<&FileState>,
+    meta: &FileMeta,
+    edited: bool,
+    selected: Option<bool>,
+) -> Result<Step> {
+    if old.is_some_and(|f| {
+        if f.meta.version > 0 && meta.version > 0 {
+            f.meta.version > meta.version
+        } else {
+            f.meta.revision > meta.revision
+        }
+    }) {
+        return Ok(Step::Stale);
+    }
+    if meta.role == Role::Revoked {
+        return Ok(Step::Forget);
+    }
+    if meta.deleted {
+        return Ok(if edited && meta.role == Role::Owner {
+            Step::Restore
+        } else {
+            Step::Forget
+        });
+    }
+    // A path unsafe everywhere (`..`, `.vj`) still stops the sync, at fetch.
+    if path::normalize(&meta.path).is_err() && path::normalize_for(&meta.path, false).is_ok() {
+        return Ok(Step::Skip);
+    }
+    if old.is_some_and(|f| {
+        f.meta.revision == meta.revision && f.meta.content_hash != meta.content_hash
+    }) {
+        bail!("server mutated content hash without a revision increment");
+    }
+    if old.is_some_and(|f| {
+        f.meta.revision == meta.revision
+            && f.meta.version == meta.version
+            && f.meta.role == meta.role
+            && f.base_path == meta.path
+            && (f.state != State::MetadataOnly || !selected.unwrap_or(true))
+    }) {
+        return Ok(Step::Unchanged);
+    }
+    if old.is_none_or(|f| f.state == State::MetadataOnly) {
+        match selected {
+            Some(false) => return Ok(Step::Track),
+            Some(true) => {}
+            None => bail!("invalid server path {}", meta.path),
+        }
+    }
+    Ok(Step::Fetch)
+}
+fn new_state(path: &str, kind: Kind, bytes: &[u8]) -> FileState {
+    FileState {
+        meta: FileMeta {
+            title: None,
+            version: 0,
+            id: Uuid::new_v4(),
+            path: path.into(),
+            kind,
+            revision: 0,
+            content_hash: hash(b""),
+            modified_at: now(),
+            role: Role::Write,
+            deleted: false,
+        },
+        base_path: path.into(),
+        base_content: Vec::new(),
+        local_hash: hash(bytes),
+        state: State::Dirty,
+    }
+}
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+pub fn kind_for_path(path: &str) -> Option<Kind> {
+    match Path::new(path)
+        .extension()?
+        .to_str()?
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "md" => Some(Kind::Note),
+        "list" => Some(Kind::List),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "heic" | "pdf" => Some(Kind::Attachment),
+        _ => None,
+    }
+}
+/// Capped exponential retry; authorization failures should be handled as terminal by the caller.
+pub fn backoff(attempt: u32) -> Duration {
+    Duration::from_secs(1u64 << attempt.min(8))
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    fn api() -> Client {
+        Client::new("http://127.0.0.1:1", None).unwrap()
+    }
+    fn document(path: &str) -> Document {
+        let content = b"agreed base\n".to_vec();
+        Document {
+            meta: FileMeta {
+                title: None,
+                version: 0,
+                id: Uuid::new_v4(),
+                path: path.into(),
+                kind: Kind::Note,
+                revision: 1,
+                content_hash: hash(&content),
+                modified_at: 1,
+                role: Role::Write,
+                deleted: false,
+            },
+            content,
+        }
+    }
+    fn write_intent(
+        e: &Engine,
+        doc: Document,
+        target: &str,
+        working: &[u8],
+        old: Option<&str>,
+    ) -> ApplyIntent {
+        let base_path = doc.meta.path.clone();
+        let mut meta = doc.meta;
+        meta.path = target.into();
+        let intent = ApplyIntent {
+            meta,
+            base_path,
+            base_hash: e.vault.stage(&doc.content).unwrap(),
+            local_hash: e.vault.stage(working).unwrap(),
+            state: State::Clean,
+            old_path: old.map(str::to_owned),
+            old_hash: old
+                .and_then(|p| e.vault.read(p).unwrap())
+                .as_deref()
+                .map(hash),
+        };
+        e.vault
+            .write_state(PENDING_APPLY, &serde_json::to_vec(&intent).unwrap())
+            .unwrap();
+        intent
+    }
+    #[test]
+    fn create_recovers_after_disk_write_before_index_commit() {
+        let d = tempfile::tempdir().unwrap();
+        let id;
+        {
+            let mut e = Engine::open(d.path(), api(), "test").unwrap();
+            let doc = document("New.md");
+            id = doc.meta.id;
+            write_intent(&e, doc, "New.md", b"agreed base\n", None);
+            e.vault.write("New.md", b"agreed base\n").unwrap();
+            assert!(e.index.all().unwrap().is_empty());
+        }
+        let mut e = Engine::open(d.path(), api(), "test").unwrap();
+        e.scan().unwrap();
+        assert_eq!(e.index.all().unwrap().len(), 1);
+        assert_eq!(e.index.all().unwrap()[0].meta.id, id);
+        assert!(e.vault.read_state(PENDING_APPLY).unwrap().is_none());
+    }
+    #[test]
+    fn rename_recovers_after_target_write_before_source_remove() {
+        let d = tempfile::tempdir().unwrap();
+        let id;
+        {
+            let mut e = Engine::open(d.path(), api(), "test").unwrap();
+            let doc = document("Old.md");
+            id = doc.meta.id;
+            e.install(doc.clone(), None, State::Clean).unwrap();
+            let mut moved = doc;
+            moved.meta.path = "folder/New.md".into();
+            moved.meta.revision = 2;
+            write_intent(&e, moved, "folder/New.md", b"agreed base\n", Some("Old.md"));
+            e.vault.write("folder/New.md", b"agreed base\n").unwrap();
+        }
+        let e = Engine::open(d.path(), api(), "test").unwrap();
+        assert!(e.vault.read("Old.md").unwrap().is_none());
+        assert_eq!(e.index.all().unwrap()[0].meta.id, id);
+        assert_eq!(e.index.all().unwrap()[0].meta.path, "folder/New.md");
+    }
+    #[test]
+    fn incomplete_install_resumes_before_disk_write() {
+        let d = tempfile::tempdir().unwrap();
+        {
+            let e = Engine::open(d.path(), api(), "test").unwrap();
+            write_intent(&e, document("New.md"), "New.md", b"agreed base\n", None);
+        }
+        let e = Engine::open(d.path(), api(), "test").unwrap();
+        assert_eq!(e.vault.read("New.md").unwrap().unwrap(), b"agreed base\n");
+        assert_eq!(e.index.all().unwrap().len(), 1);
+    }
+    #[test]
+    fn external_edit_after_interruption_is_not_overwritten() {
+        let d = tempfile::tempdir().unwrap();
+        {
+            let mut e = Engine::open(d.path(), api(), "test").unwrap();
+            let doc = document("N.md");
+            e.install(doc.clone(), None, State::Clean).unwrap();
+            write_intent(&e, doc, "N.md", b"merged work", Some("N.md"));
+            std::fs::write(d.path().join("N.md"), b"post-crash edit").unwrap();
+        }
+        assert!(Engine::open(d.path(), api(), "test").is_err());
+        assert_eq!(
+            std::fs::read(d.path().join("N.md")).unwrap(),
+            b"post-crash edit"
+        );
+        assert!(d.path().join(".vj/pending-apply.json").exists());
+    }
+    #[test]
+    fn corrupted_staged_blob_fails_closed() {
+        let d = tempfile::tempdir().unwrap();
+        {
+            let e = Engine::open(d.path(), api(), "test").unwrap();
+            let intent = write_intent(&e, document("N.md"), "N.md", b"agreed base\n", None);
+            std::fs::write(
+                e.vault.state_dir().join("recovery").join(intent.base_hash),
+                b"corrupt",
+            )
+            .unwrap();
+        }
+        assert!(Engine::open(d.path(), api(), "test").is_err());
+        assert!(!d.path().join("N.md").exists());
+    }
+}
+
+#[cfg(test)]
+mod step_tests {
+    use super::*;
+    fn image(f: impl FnOnce(&mut FileMeta)) -> FileMeta {
+        let mut meta = FileMeta {
+            title: None,
+            version: 5,
+            id: Uuid::nil(),
+            path: "Plan.md".into(),
+            kind: Kind::Note,
+            revision: 2,
+            content_hash: hash(b"base"),
+            modified_at: 0,
+            role: Role::Owner,
+            deleted: false,
+        };
+        f(&mut meta);
+        meta
+    }
+    fn held(state: State) -> FileState {
+        FileState {
+            meta: image(|_| {}),
+            base_path: "Plan.md".into(),
+            base_content: b"base".to_vec(),
+            local_hash: hash(b"base"),
+            state,
+        }
+    }
+    #[test]
+    fn step_table() {
+        use Step::*;
+        let clean = held(State::Clean);
+        let lazy = held(State::MetadataOnly);
+        let newer = |m: &mut FileMeta| {
+            m.version = 6;
+            m.revision = 3;
+            m.content_hash = hash(b"new");
+        };
+        let cases = [
+            // UNSEEN on this device
+            (None, image(|_| {}), false, Some(true), Fetch),
+            (None, image(|_| {}), false, Some(false), Track),
+            (None, image(|m| m.deleted = true), false, None, Forget),
+            (None, image(|m| m.role = Role::Revoked), false, None, Forget),
+            // "Who dis?" is only unholdable on Windows.
+            (
+                None,
+                image(|m| m.path = "Who dis?.md".into()),
+                false,
+                Some(true),
+                if cfg!(windows) { Skip } else { Fetch },
+            ),
+            // held, and the image is VISIBLE
+            (Some(&clean), image(|_| {}), false, Some(true), Unchanged),
+            (Some(&clean), image(newer), false, Some(true), Fetch),
+            (
+                Some(&clean),
+                image(|m| m.version = 4),
+                false,
+                Some(true),
+                Stale,
+            ),
+            (
+                Some(&clean),
+                image(|m| m.role = Role::Read),
+                false,
+                Some(true),
+                Fetch,
+            ),
+            (Some(&lazy), image(|_| {}), false, Some(false), Unchanged),
+            (Some(&lazy), image(|_| {}), false, Some(true), Fetch),
+            (Some(&lazy), image(newer), false, Some(false), Track),
+            // held, and the image is DELETED or REVOKED
+            (
+                Some(&clean),
+                image(|m| m.deleted = true),
+                true,
+                None,
+                Restore,
+            ),
+            (
+                Some(&clean),
+                image(|m| {
+                    m.deleted = true;
+                    m.role = Role::Write;
+                }),
+                true,
+                None,
+                Forget,
+            ),
+            (
+                Some(&clean),
+                image(|m| m.role = Role::Revoked),
+                true,
+                None,
+                Forget,
+            ),
+        ];
+        for (old, meta, edited, selected, want) in cases {
+            assert_eq!(
+                step(old, &meta, edited, selected).unwrap(),
+                want,
+                "{meta:?}"
+            );
+        }
+    }
+    #[test]
+    fn step_refuses_a_changed_hash_at_the_same_revision() {
+        let clean = held(State::Clean);
+        let meta = image(|m| m.content_hash = hash(b"other"));
+        assert!(step(Some(&clean), &meta, false, Some(true)).is_err());
+        // Unsafe everywhere: never skipped quietly, so the sync stops.
+        let meta = image(|m| m.path = "../Plan.md".into());
+        assert!(step(None, &meta, false, None).is_err());
+    }
+}
