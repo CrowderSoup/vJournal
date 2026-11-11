@@ -178,17 +178,35 @@ def index_note(file: File, data: bytes, resolver: LinkResolver | None = None) ->
             )
             for link in parsed.links
         )
-        Tag.objects.filter(file=file).delete()
-        Tag.objects.bulk_create(
-            Tag(
-                file=file,
-                name=_clean(tag.name),
-                key=_clean(tag.key),
-                in_frontmatter=tag.in_frontmatter,
-                in_body=tag.in_body,
+        _rebuild_tags(file, parsed.tags)
+
+
+def _rebuild_tags(file: File, parsed_tags) -> None:
+    """Replace the tags that come from the text. Stored ones stay."""
+    Tag.objects.filter(file=file, stored=False).delete()
+    stored = {tag.key: tag for tag in Tag.objects.filter(file=file)}
+    new = []
+    for ref in parsed_tags:
+        key = _clean(ref.key)
+        tag = stored.pop(key, None)
+        if tag is None:
+            new.append(
+                Tag(
+                    file=file,
+                    name=_clean(ref.name),
+                    key=key,
+                    in_frontmatter=ref.in_frontmatter,
+                    in_body=ref.in_body,
+                )
             )
-            for tag in parsed.tags
-        )
+        elif (tag.in_frontmatter, tag.in_body) != (ref.in_frontmatter, ref.in_body):
+            tag.in_frontmatter, tag.in_body = ref.in_frontmatter, ref.in_body
+            tag.save(update_fields=["in_frontmatter", "in_body"])
+    # Stored tags the text no longer has.
+    Tag.objects.filter(pk__in=[t.pk for t in stored.values() if t.in_frontmatter or t.in_body]).update(
+        in_frontmatter=False, in_body=False
+    )
+    Tag.objects.bulk_create(new)
 
 
 def resolve_links(owner) -> int:
