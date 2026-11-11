@@ -177,25 +177,31 @@ def _relink(owner, renamed: dict) -> None:
     )
     by_source: dict = {}
     for link in links:
-        by_source.setdefault(link.source, []).append(link)
+        by_source.setdefault(link.source, []).append((link, renamed[link.target_id].name))
     for source, found in by_source.items():
         text = get_store().get(source.storage_key).decode("utf-8", errors="replace")
-        for link in found:  # last first, so earlier positions stay right
-            match = _LINK.match(text, link.position)
-            if match is None:
-                continue
-            new_target = renamed[link.target_id].name
-            if new_target.lower().endswith(".md") and not link.target_path.lower().endswith(".md"):
-                new_target = new_target[:-3]
-            inner = new_target
-            if link.subpath:
-                inner += "#" + link.subpath
-            if link.alias:
-                inner += "|" + link.alias
-            text = text[: match.start()] + f"{match.group(1)}[[{inner}]]" + text[match.end() :]
         updated_at = source.updated_at
-        notes.write_file(source.id, text.encode(), author=None, ops=[RELINK_OP])
+        notes.write_file(source.id, retarget(text, found).encode(), author=None, ops=[RELINK_OP])
         File.objects.filter(pk=source.pk).update(updated_at=updated_at)
+
+
+def retarget(text: str, found: list) -> str:
+    """`text` with each link in `found` pointing at its new name.
+
+    `found` is (link, new name) pairs, where a link has `position` (of its
+    [[ or ![[), `target_path` or `target` as written, `subpath` and
+    `alias`. The new link is the bare name, which unique names make
+    unambiguous; a note's .md stays off unless the link had it."""
+    for link, name in sorted(found, key=lambda pair: pair[0].position, reverse=True):
+        match = _LINK.match(text, link.position)
+        if match is None:
+            continue
+        written = getattr(link, "target_path", None) or getattr(link, "target", "")
+        if name.lower().endswith(".md") and not written.lower().endswith(".md"):
+            name = name[:-3]
+        inner = name + (f"#{link.subpath}" if link.subpath else "") + (f"|{link.alias}" if link.alias else "")
+        text = text[: match.start()] + f"{match.group(1)}[[{inner}]]" + text[match.end() :]
+    return text
 
 
 def _clean(name: str) -> str:

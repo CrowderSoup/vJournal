@@ -11,10 +11,12 @@ For every file in the folder:
 - something else already there (different bytes, or a list): skipped and
   reported.
 
-Files are copied byte for byte. Afterwards the owner's names are brought in
-line with the name rules (apps.files.normalize): an imported file whose name
-the owner already uses gets a number, and old-style daily notes are named by
-date, with links to them rewritten.
+Files are copied byte for byte, except where a name has to change. Names
+are unique per owner (apps.files.names), so an imported file whose name the
+owner already uses gets a number ("Plan 2.md"), and a daily note in the old
+layout (Daily/2026/11/10.md) is named by its date (Daily/2026-11-10.md).
+Links in the imported notes that meant a renamed file are rewritten to its
+new name, so they keep working.
 
 Left alone: .obsidian/, .trash/, and anything else starting with a dot;
 symlinks; .list files (lists live in vJournal); and names vJournal can't
@@ -24,20 +26,23 @@ store (see models.validate_name).
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
+from django.conf import settings
 from django.core.exceptions import ValidationError
-from django.db import IntegrityError
 
-from . import notes
+from . import names, notefmt, notes
 from .models import File, Folder, validate_name
-from .normalize import normalize
+from .normalize import RELINK_OP, retarget
 from .services import LIST_SUFFIX, sha256
+from .storage import get_store
 from .syncjournal import sync_atomic
 
 IMPORT_OP = {"op": "import"}
+_OLD_DAILY = re.compile(r"^(\d{4})/(\d{2})/(\d{2})\.md$")
 
 
 class CantImport(Exception):
@@ -71,37 +76,101 @@ def import_folder(root, owner, *, dry_run: bool = False) -> Report:
     live = {notes.file_path(f, paths): f for f in File.objects.filter(owner=owner, deleted_at__isnull=True)}
     folder_for = _FolderMaker(owner, folders, paths)
 
+    imported: dict[str, File] = {}  # path in the folder -> the file made from it
+    daily_root = settings.DAILY_NOTES_FOLDER.strip("/")
+    # A daily note keeps its date: the dates of daily notes in vJournal or
+    # coming in with this import, which no other file takes.
+    dates = {names.key(f.name) for p, f in live.items() if p.rpartition("/")[0] == daily_root}
+    dates |= {names.key(_target(p)[1]) for p in files if _target(p)[0] == daily_root}
     for path, full in sorted(files.items()):
         try:
             data = full.read_bytes()
         except OSError as exc:
             report.skipped.append((path, f"can't read it: {exc.strerror or exc}"))
             continue
-        if (existing := live.get(path)) is not None:
-            if existing.kind in notes.KINDS and notes.current_sha256(existing) == sha256(data):
-                report.unchanged += 1
-            else:
-                report.skipped.append((path, f"a different {existing.kind} in vJournal already has this path"))
+        folder_path, name = _target(path)
+        if folder_path != daily_root and folder_path and names.key(name) in dates:
+            name = f"{folder_path.rsplit('/', 1)[-1]} {name}"  # Dreams/2026-11-10 -> "Dreams 2026-11-10"
+        if (existing := live.get(path)) is not None and existing.kind not in notes.KINDS:
+            report.skipped.append((path, f"a {existing.kind} in vJournal already has this path"))
+            continue
+        if _already_there(live, folder_path, name, data):
+            report.unchanged += 1
             continue
         if not dry_run:
-            folder_path, _, name = path.rpartition("/")
-            try:
-                created = notes.create_file(
-                    owner, folder_for(folder_path), name, data, author=owner, ops=[IMPORT_OP], number=False
-                )
-            except IntegrityError:
-                report.skipped.append((path, "something else took the path"))
-                continue
+            # A name the owner already uses gets a number (apps.files.names).
+            created = notes.create_file(
+                owner, folder_for(folder_path), name, data, author=owner, ops=[IMPORT_OP]
+            )
             mtime = datetime.fromtimestamp(full.stat().st_mtime, tz=UTC)
             File.objects.filter(pk=created.pk).update(updated_at=mtime)
+            created.refresh_from_db()
+            imported[path] = created
+            if (final := f"{folder_path}/{created.name}" if folder_path else created.name) != path:
+                report.renamed.append(f"{path} -> {final}")
         report.created.append(path)
 
-    if not dry_run and report.created:
+    if imported:
+        _relink(owner, live, imported)
         notes.resolve_links(owner)
-        # Names that clash, old daily notes and the like get renamed, and
-        # the imported notes' links follow them.
-        report.renamed = [f"{r.old_path} -> {r.new_path}" for r in normalize(owner).renames]
     return report
+
+
+def _target(path: str) -> tuple[str, str]:
+    """(folder path, name) a file in the folder gets: its own, except that a
+    daily note in the old layout (Daily/2026/11/10.md) is named by its date
+    (Daily/2026-11-10.md), as daily notes are now."""
+    root = settings.DAILY_NOTES_FOLDER.strip("/")
+    if root and (m := _OLD_DAILY.match(path.removeprefix(root + "/"))) and path.startswith(root + "/"):
+        return root, f"{m[1]}-{m[2]}-{m[3]}.md"
+    folder_path, _, name = path.rpartition("/")
+    return folder_path, name
+
+
+def _already_there(live: dict, folder_path: str, name: str, data: bytes) -> bool:
+    """Whether an earlier import brought these bytes in already, under this
+    name or a numbered version of it (Plan.md, Plan 2.md)."""
+    stem, suffix = names.split(name)
+    numbered = re.compile(re.escape(stem) + r"( \d+)?" + re.escape(suffix), re.IGNORECASE)
+    digest = sha256(data)
+    prefix = f"{folder_path}/" if folder_path else ""
+    return any(
+        p.startswith(prefix)
+        and "/" not in p[len(prefix) :]
+        and numbered.fullmatch(p[len(prefix) :])
+        and f.kind in notes.KINDS
+        and notes.current_sha256(f) == digest
+        for p, f in live.items()
+    )
+
+
+def _relink(owner, live: dict, imported: dict) -> None:
+    """Links in the imported notes were written against the folder's paths.
+    Where the file a link meant got a different name or place, point the
+    link at its new name."""
+    moved = {
+        f.pk: f
+        for path, f in imported.items()
+        if (f"{f.folder.path}/{f.name}" if f.folder_id else f.name) != path
+    }
+    if not moved:
+        return
+    # Resolve the way the folder would have: imported files at their old
+    # paths, alongside what was already in vJournal.
+    resolver = notes.LinkResolver([(f, p) for p, f in live.items()] + [(f, p) for p, f in imported.items()])
+    for path, file in imported.items():
+        if file.kind != File.Kind.NOTE:
+            continue
+        text = get_store().get(file.storage_key).decode("utf-8", errors="replace")
+        found = [
+            (link, moved[target.pk].name)
+            for link in notefmt.parse(text).links
+            if (target := resolver.resolve(link.target, path)) is not None and target.pk in moved
+        ]
+        if found:
+            updated_at = file.updated_at
+            notes.write_file(file.id, retarget(text, found).encode(), author=owner, ops=[RELINK_OP])
+            File.objects.filter(pk=file.pk).update(updated_at=updated_at)
 
 
 def _scan(root: Path) -> tuple[dict[str, Path], list[tuple[str, str]]]:

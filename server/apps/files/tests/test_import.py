@@ -161,9 +161,30 @@ def test_it_never_changes_or_deletes_what_vjournal_has(aaron, vault):
 
     report = import_folder(vault, aaron)
 
-    assert report.skipped == [("Projects/Plan.md", "a different note in vJournal already has this path")]
+    # The folder's different version comes in beside it, numbered.
+    assert report.renamed == ["Projects/Plan.md -> Projects/Plan 2.md"]
     assert get_store().get(by_path(aaron, "Projects/Plan.md").storage_key) == b"edited in vJournal\n"
+    assert get_store().get(by_path(aaron, "Projects/Plan 2.md").storage_key) == b"edited in the folder\n"
     assert by_path(aaron, "Home.md").deleted_at is None
+    # And running it again doesn't bring it in a third time.
+    assert import_folder(vault, aaron).created == []
+
+
+def test_old_daily_notes_come_in_named_by_date(aaron, tmp_path):
+    root = tmp_path / "Vault"
+    write(root, "Daily/2026/11/10.md", b"# Tuesday\n")
+    write(root, "Dreams/2026-11-10.md", b"Date: [[Daily/2026/11/10|2026-11-10]]\n")
+
+    report = import_folder(root, aaron)
+
+    # The daily note keeps its date; the dream note takes its folder's name.
+    assert report.renamed == [
+        "Daily/2026/11/10.md -> Daily/2026-11-10.md",
+        "Dreams/2026-11-10.md -> Dreams/Dreams 2026-11-10.md",
+    ]
+    dream = by_path(aaron, "Dreams/Dreams 2026-11-10.md")
+    assert get_store().get(dream.storage_key) == b"Date: [[2026-11-10|2026-11-10]]\n"
+    assert dream.links_out.get().target.path == "Daily/2026-11-10.md"
 
 
 def test_a_missing_folder_is_refused(aaron, tmp_path):
@@ -199,7 +220,7 @@ def test_a_path_taken_by_a_list_is_skipped(aaron, vault):
 
     report = import_folder(vault, aaron)
 
-    assert ("Household/Plan.md", "a different list in vJournal already has this path") in report.skipped
+    assert ("Household/Plan.md", "a list in vJournal already has this path") in report.skipped
     assert by_path(aaron, "Household/Plan.md").kind == "list"
 
 

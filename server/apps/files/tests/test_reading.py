@@ -23,9 +23,7 @@ def note(owner, path, data):
     for part in parents:
         folder, _ = Folder.objects.get_or_create(owner=owner, parent=folder, name=part)
     data = data.encode() if isinstance(data, str) else data
-    # number=False: two of these share a name (Plan), the way notes did
-    # before names were unique. Links still have to resolve among them.
-    return notes.create_file(owner, folder, name, data, author=owner, ops=[{"op": "import"}], number=False)
+    return notes.create_file(owner, folder, name, data, author=owner, ops=[{"op": "import"}])
 
 
 PLAN = (
@@ -40,7 +38,7 @@ def vault(aaron):
     note(aaron, "Projects/Plan.md", PLAN)
     note(aaron, "Projects/diagram.png", b"\x89PNG")
     note(aaron, "Personal/Secret.md", "Links to [[Projects/Plan]] too. #private\n")
-    note(aaron, "Archive/Plan.md", "# An older plan\n")
+    note(aaron, "Archive/Old plan.md", "# An older plan\n")
     notes.resolve_links(aaron)
     return aaron
 
@@ -57,8 +55,9 @@ def test_a_note_by_path_or_link(vault, ref):
 
 
 def test_a_bare_name_resolves_like_obsidian(vault):
-    # Two notes called Plan: the shorter path wins, as in Obsidian.
-    assert reading.read_note(vault, "Plan")["path"] == "Archive/Plan.md"
+    # Names are unique, so a bare name is enough.
+    assert reading.read_note(vault, "Plan")["path"] == "Projects/Plan.md"
+    assert reading.read_note(vault, "old plan")["path"] == "Archive/Old plan.md"
     assert reading.read_note(vault, "[[Secret]]")["path"] == "Personal/Secret.md"
 
 
@@ -148,9 +147,9 @@ def test_backlinks_list_each_linking_note_with_context(vault):
     assert [(link["context"], link["subpath"], link["alias"]) for link in home] == [
         ("Start with [[Projects/Plan]].", "", ""),
         ("Also [[Projects/Plan#Goals|the goals]] and [[Plan]] again.", "Goals", "the goals"),
+        ("Also [[Projects/Plan#Goals|the goals]] and [[Plan]] again.", "", ""),  # the bare [[Plan]]
     ]
-    # The bare [[Plan]] is the shorter path's, as in Obsidian.
-    assert [b["path"] for b in reading.backlinks(vault, "Archive/Plan")["backlinks"]] == ["Home.md"]
+    assert reading.backlinks(vault, "Old plan")["backlinks"] == []
 
 
 def test_backlinks_only_from_notes_you_can_open(vault, avery):
