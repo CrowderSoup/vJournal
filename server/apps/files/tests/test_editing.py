@@ -45,10 +45,18 @@ def test_create_keeps_an_existing_md_and_normalizes_line_endings(aaron):
     assert text_of(state.file.id) == "one\ntwo\n"
 
 
-def test_create_refuses_a_taken_path(aaron):
+def test_a_taken_name_gets_a_number(aaron):
     editing.create_note(aaron, "Plan", "")
-    with pytest.raises(ValidationError):
-        editing.create_note(aaron, "Plan.md", "again")
+    assert editing.create_note(aaron, "plan.md", "again").path == "plan 2.md"
+    # Anywhere: names are unique across folders, ignoring case.
+    assert editing.create_note(aaron, "Projects/PLAN", "").path == "Projects/PLAN 3.md"
+    assert editing.create_note(aaron, "Plan 2", "").path == "Plan 4.md"
+
+
+def test_names_cant_have_characters_windows_refuses(aaron):
+    for bad in ("Soup: the recipe", "Why?", 'A "quote"', "a|b", "a*b", "a<b>"):
+        with pytest.raises(ValidationError, match="contain any of"):
+            editing.create_note(aaron, bad, "")
 
 
 def test_create_reuses_the_path_of_a_deleted_note(aaron):
@@ -218,11 +226,12 @@ def test_move_renames_and_relinks(aaron):
     assert Link.objects.filter(source=home.file, target=plan.file).count() == 1
 
 
-def test_move_to_a_taken_path_is_refused(aaron):
+def test_move_to_a_taken_name_gets_a_number(aaron):
     plan = editing.create_note(aaron, "Plan", "")
     editing.create_note(aaron, "Other", "")
-    with pytest.raises(ValidationError):
-        editing.move_note(aaron, plan.file.id, "Other")
+    assert editing.move_note(aaron, plan.file.id, "Archive/Other").path == "Archive/Other 2.md"
+    # Moving within its own name doesn't clash with itself.
+    assert editing.move_note(aaron, plan.file.id, "Other 2").path == "Other 2.md"
 
 
 def test_move_to_where_it_is_does_nothing(aaron):
@@ -266,8 +275,7 @@ def test_restore_when_the_path_is_taken(aaron):
     plan = editing.create_note(aaron, "Plan", "")
     editing.delete_note(aaron, plan.file.id)
     editing.create_note(aaron, "Plan", "newer")
-    with pytest.raises(ValidationError):
-        editing.restore_note(aaron, plan.file.id)
+    assert editing.restore_note(aaron, plan.file.id).path == "Plan 2.md"
 
 
 def test_restore_by_someone_else(aaron, avery):

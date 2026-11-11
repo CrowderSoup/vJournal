@@ -249,7 +249,11 @@ def create_note(user, path: str, text: str = "", template: str | None = None) ->
     ("Projects/Garden plan"; .md is added, missing folders are made, and
     "Shared/aaron/Trips/Packing" puts it in a folder aaron shares with you
     for editing). With `template` (a name from list_templates), the note
-    starts as that template filled in and `text` is added after it."""
+    starts as that template filled in and `text` is added after it.
+
+    Names are unique per person, ignoring case, and can't contain
+    : * ? " < > |. A taken name gets a number ("Garden plan 2"); the
+    result's `path` says where the note went."""
     if template:
         state = daily.create_from_template(user, template, path)
         if text.strip():
@@ -294,7 +298,8 @@ def update_note(user, note: str, text: str, base_revision: int) -> dict:
 def move_note(user, note: str, new_path: str) -> dict:
     """Rename a note or move it to another folder of yours ("Archive/Old
     plan"). Links that name it without a folder ([[Old plan]]) keep
-    working; nothing else is rewritten. Only the owner can."""
+    working; nothing else is rewritten. Only the owner can. A name the
+    owner already uses gets a number; the result's `path` says which."""
     return _note_result(editing.move_note(user, _note(user, note).id, new_path))
 
 
@@ -334,7 +339,8 @@ def list_templates(user) -> dict:
 @tool(EDIT)
 def create_list(user, title: str, folder: str | None = None, items: list[str] | None = None) -> dict:
     """Create a list, optionally inside a folder (a path such as "Household"
-    or "Shared/aaron/Household") and with initial items."""
+    or "Shared/aaron/Household") and with initial items. A title the owner
+    already uses for a list gets a number ("Groceries 2")."""
     parent = resolve_folder(user, folder)
     state = services.create_list(user, title, folder=parent)
     if items:

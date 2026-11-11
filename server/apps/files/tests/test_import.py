@@ -243,17 +243,23 @@ def test_links_resolve_the_way_obsidian_does(aaron, tmp_path):
             (link.target_path, link.target.path if link.target else None) for link in Link.objects.filter(source=source)
         ]
 
+    # Two notes were called Plan. Names are unique, so the one imported
+    # second became "Plan 2", and every link that meant it now says so.
+    # Links resolved the way Obsidian does before the rename: [[Plan]] meant
+    # the shortest path, Projects/Plan.
     assert targets("Home.md") == [
-        ("Plan", "Projects/Plan.md"),  # the shortest path
-        ("2024/Plan", "Archive/2024/Plan.md"),  # path suffix
+        ("Plan 2", "Projects/Plan 2.md"),  # was [[Plan]], the shortest path
+        ("2024/Plan", "Archive/2024/Plan.md"),  # path suffix, kept its name
         ("Archive/2024/Plan", "Archive/2024/Plan.md"),  # full path
-        ("plan", "Projects/Plan.md"),  # case doesn't matter
+        ("Plan 2", "Projects/Plan 2.md"),  # was [[plan|lower case]]: case doesn't matter
         ("spec.pdf", "Projects/spec.pdf"),
-        ("Projects/Plan.md", "Projects/Plan.md"),
+        ("Plan 2.md", "Projects/Plan 2.md"),  # was [[Projects/Plan.md]]
         ("", "Home.md"),
         ("./Sibling", "Sibling.md"),
         ("Later", None),
     ]
+    home = get_store().get(by_path(aaron, "Home.md").storage_key).decode()
+    assert "[[Plan 2|lower case]]" in home and "[[Archive/2024/Plan]]" in home
     assert targets("Archive/2024/Notes.md") == [
         ("Plan", "Archive/2024/Plan.md"),  # same folder first
         ("../../Sibling", "Sibling.md"),
@@ -262,10 +268,11 @@ def test_links_resolve_the_way_obsidian_does(aaron, tmp_path):
 
     # The missing note is imported later: the old link resolves without
     # Home.md getting a new revision.
+    revision = by_path(aaron, "Home.md").revision
     write(root, "Inbox/Later.md", b"")
     import_folder(root, aaron)
     assert targets("Home.md")[-1] == ("Later", "Inbox/Later.md")
-    assert by_path(aaron, "Home.md").revision == 1
+    assert by_path(aaron, "Home.md").revision == revision
 
 
 def test_export_includes_notes_and_attachments(aaron, vault, tmp_path):

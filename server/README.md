@@ -61,8 +61,26 @@ skipped.
 It needs the same database and file store as the running site
 (`DATABASE_URL`, `FILE_STORE=s3`, and the `FILE_STORE_S3_*` settings).
 
+## Names
+
+A person's files have unique names, ignoring case, across all their folders
+(`apps/files/names.py`), and a name can't contain `: * ? " < > |`. A taken
+name gets a number instead of an error: "Plan" becomes "Plan 2", in the web
+app, the MCP tools and sync. Daily notes are named by date (`2026-11-10`).
+
+`normalize_names` brings older files in line: daily notes made as
+`Daily/2026/11/10.md` become `Daily/2026-11-10.md`, banned characters become
+`-`, and where two files share a name the oldest keeps it and the others get
+a number. Links to anything it renames are rewritten. Renames go through the
+sync journal, so devices follow them.
+
+```sh
+python manage.py normalize_names --dry-run   # report only
+python manage.py normalize_names
+```
+
 Daily notes and templates follow Obsidian's core plugins:
-`DAILY_NOTES_FOLDER` (`Daily`), `DAILY_NOTES_FORMAT` (`YYYY/MM/DD`, moment.js
+`DAILY_NOTES_FOLDER` (`Daily`), `DAILY_NOTES_FORMAT` (`YYYY-MM-DD`, moment.js
 style), `DAILY_NOTES_TEMPLATE` (`_Templates/daily`), and `TEMPLATES_FOLDER`
 (`_Templates`). Templates fill `{{title}}`, `{{date}}`, `{{time}}`, and
 `{{date:FORMAT}}`.

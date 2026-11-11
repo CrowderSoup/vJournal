@@ -55,7 +55,7 @@ exercises this envelope.
 | `GET api/sync/changes?cursor=N&limit=100` | cursor, positive limit | `{"changes":[Change],"cursor":N,"has_more":false}` | 410 expired cursor; 401 revoked/expired auth; 400 invalid cursor/limit |
 | `GET api/sync/snapshot` | none | `{"files":[FileMeta],"cursor":N}` | 401 |
 | `GET api/files/{uuid}` | none | Document of currently readable live file | 403 access removed; 404 unknown; 401 |
-| `PUT api/files/{uuid}` | WriteRequest + `If-Match: "N"`, `X-VJ-Version: V` | 200 Document of committed, possibly server-normalized revision | 409 **Document directly** with current revision/content; 403 read-only; 404 invalid base; 410 deleted without restore; 422 path/list invalid or collision; 413 too large; 428 missing/invalid precondition; 401 |
+| `PUT api/files/{uuid}` | WriteRequest + `If-Match: "N"`, `X-VJ-Version: V` | 200 Document of committed, possibly server-normalized revision, at the path it ended up at (a taken name gets a number) | 409 **Document directly** with current revision/content; 403 read-only; 404 invalid base; 410 deleted without restore; 422 path/list invalid; 413 too large; 428 missing/invalid precondition; 401 |
 | `DELETE api/files/{uuid}` | `If-Match: "N"`, `X-VJ-Version: V` | 200 Document with `deleted:true`, unchanged content revision | same 409 Document; 403; 404; 428; 401 |
 | `GET api/files/{uuid}/revisions/{revision}` | none | Document with immutable raw revision bytes | 404 pruned/unknown revision; 403 currently revoked; 401 |
 | `POST api/devices` | `{"name":"laptop"}` | 200 Device `{"id":"uuid","name":"laptop"}` | 401; 422 invalid name |
@@ -122,6 +122,11 @@ real OAuth or production multi-user isolation. It must only listen on loopback.
   Caller UUID creation is implemented. Retired native-known UUIDs are
   rejected (422) so an old immutable storage namespace cannot be reused. Uninitialized legacy
   revision-zero rows are not native documents (404).
+- **Names are unique per owner**, ignoring case and Unicode form, across all their folders
+  (`apps/files/names.py`). A create, move or restore to a name the owner already uses isn't
+  refused: the server numbers it ("Plan.md" becomes "Plan 2.md") and the response Document's
+  `meta.path` says where it went. The client installs the file at that path, moving its
+  local copy. A file that stays put keeps its name.
 - DELETE soft-deletes without changing the content revision. Edit-vs-delete restores through PUT at the tombstone's
   revision with `restore:true` (same ID). Only the owner can move, delete or restore. Editors preserve local edits
   privately when the owner deletes; read-only/revoked shares are never restored.
@@ -145,7 +150,10 @@ real OAuth or production multi-user isolation. It must only listen on loopback.
   raw local revision in a conflict copy. Do not pretend a device mtime is a server timestamp.
   Per-item/field server timestamps or accepted operation stamps are still a design decision.
 - Paths are relative, logically NFC-normalized and portable; reject traversal, absolute paths, symlinks,
-  Windows reserved names/characters, trailing dots/spaces, internal `.vj`/`.git`. Collision key
+  the characters vJournal names can't have on any platform (`:*?"<>|`, `models.BANNED_IN_NAMES`),
+  Windows reserved names, trailing dots/spaces, internal `.vj`/`.git`. A local file whose name
+  only breaks the name rules stays where it is, unsynced; a remote one is skipped
+  (`path::safe` vs `path::normalize`). Collision key
   is NFC + Unicode lowercase (not full Unicode case folding). Enforce the same policy server-side;
   additional filesystem-specific equivalences need platform testing. Client stops on collision.
   NFC logical names resolve to existing NFD filesystem spellings without manufacturing a deletion.
@@ -205,7 +213,7 @@ edits made while PUT is in flight. Its state and revision history disappear on r
   Document. Device ACK409 is an ordinary error envelope.
   Invalid integer/cursor/JSON: 400; auth: 401; forbidden: 403; absent/uninitialized:404;
   expired cursor/explicit restore needed:410; large body:413; path/list/envelope,
-  collision or retired UUID:422; absent/bad CAS:428; feature disabled:503.
+  or retired UUID:422; absent/bad CAS:428; feature disabled:503.
 - No GC is enabled: existing revision bytes, ChangeLog, recipient state and recovery
   blobs remain retained. 410 handling is tested using both explicit floors and actual mock GC;
   ACK/pins are implemented, but real pruning still requires deletion queue/storage,

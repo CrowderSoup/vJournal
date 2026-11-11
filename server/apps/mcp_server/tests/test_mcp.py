@@ -409,10 +409,10 @@ def test_append_to_daily_makes_it_from_the_template(aaron, connect, settings):
     mcp = connect(aaron)
     mcp.call("create_note", path="_Templates/daily", text="---\ntype: daily\n---\n# {{date:dddd [the] Do}}\n")
     first = mcp.call("append_to_daily", text="- coffee", date="2026-11-07")
-    assert first["created"] is True and first["path"] == "Daily/2026/11/07.md"
+    assert first["created"] is True and first["path"] == "Daily/2026-11-07.md"
     second = mcp.call("append_to_daily", text="Ran 3 miles.", heading="Run", date="2026-11-07")
     assert second["created"] is False
-    text = mcp.call("read_note", note="Daily/2026/11/07")["text"]
+    text = mcp.call("read_note", note="2026-11-07")["text"]
     assert text == "---\ntype: daily\n---\n# Saturday the 7th\n- coffee\n\n## Run\nRan 3 miles.\n"
     with pytest.raises(McpError, match="2026-11-07"):
         mcp.call("append_to_daily", text="x", date="tomorrow")

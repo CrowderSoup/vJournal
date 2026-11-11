@@ -1180,15 +1180,26 @@ async fn unrepresentable_server_name_skips_only_that_file() {
     let mut e = h.engine(&d);
     let r = e.sync_once().await.unwrap();
     assert_eq!(fs::read(d.path().join("Fine.md")).unwrap(), b"fine\n");
-    let question = d.path().join("Blog/New job, who dis?.md");
-    if cfg!(windows) {
-        assert_eq!(r.skipped, ["Blog/New job, who dis?.md"]);
-        assert!(!question.exists());
-    } else {
-        assert!(r.skipped.is_empty());
-        assert_eq!(fs::read(question).unwrap(), b"question\n");
-    }
+    // vJournal names never have `?` (the server renames them), so an old
+    // one is skipped everywhere, not just on Windows.
+    assert_eq!(r.skipped, ["Blog/New job, who dis?.md"]);
+    assert!(!d.path().join("Blog/New job, who dis?.md").exists());
     // The skip doesn't wedge later syncs.
     fs::write(d.path().join("Fine.md"), b"edited\n").unwrap();
     assert_eq!(e.sync_once().await.unwrap().pushed, 1);
+}
+
+#[tokio::test]
+async fn local_name_vjournal_cant_have_stays_put_unsynced() {
+    let h = Harness::new().await;
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    if cfg!(windows) {
+        return; // Windows can't hold the name at all.
+    }
+    fs::write(d.path().join("Who dis?.md"), b"local\n").unwrap();
+    fs::write(d.path().join("Fine.md"), b"fine\n").unwrap();
+    let r = e.sync_once().await.unwrap();
+    assert_eq!(r.pushed, 1);
+    assert_eq!(fs::read(d.path().join("Who dis?.md")).unwrap(), b"local\n");
 }

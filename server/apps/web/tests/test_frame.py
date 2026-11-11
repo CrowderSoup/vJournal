@@ -95,8 +95,7 @@ def test_lists_index_and_new(me, aaron):
 
 
 def test_failed_creates_go_back_to_new(me, aaron):
-    services.create_list(aaron, "Groceries")
-    assert me.post("/lists/new", {"title": "Groceries"})["Location"] == "/new"
+    assert me.post("/lists/new", {"title": ""})["Location"] == "/new"
     sharing.create_folder(aaron, "Household")
     assert me.post("/folders/new", {"name": "Household"})["Location"] == "/new"
 
@@ -139,7 +138,7 @@ def test_search_filters_show_as_removable_chips(me, aaron):
 
 def test_today_opens_todays_daily_note(me, aaron):
     now = timezone.localdate()
-    daily = note(aaron, f"Daily/{now:%Y}/{now:%m}/{now:%d}.md")
+    daily = note(aaron, f"Daily/{now:%Y-%m-%d}.md")
     assert me.get("/today")["Location"] == f"/n/{daily.id}/"
 
 
@@ -154,8 +153,8 @@ def test_no_note_today_makes_one_from_the_template(me, aaron):
     note(aaron, "_Templates/daily.md", "# {{date:dddd}}\n")
     now = timezone.localdate()
     location = me.get("/today")["Location"]
-    made = File.objects.get(owner=aaron, name=f"{now:%d}.md", deleted_at__isnull=True)
-    assert location == f"/n/{made.id}/" and made.path == f"Daily/{now:%Y}/{now:%m}/{now:%d}.md"
+    made = File.objects.get(owner=aaron, name=f"{now:%Y-%m-%d}.md", deleted_at__isnull=True)
+    assert location == f"/n/{made.id}/" and made.path == f"Daily/{now:%Y-%m-%d}.md"
     assert get_store().get(made.storage_key).decode() == f"# {now:%A}\n"
     assert me.get("/today")["Location"] == location  # once
 

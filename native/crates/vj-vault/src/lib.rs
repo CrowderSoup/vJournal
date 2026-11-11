@@ -305,7 +305,13 @@ impl Vault {
                     .to_str()
                     .context("non UTF-8 vault path")?
                     .replace(std::path::MAIN_SEPARATOR, "/");
-                paths.push(path::normalize(&relative)?);
+                match path::normalize(&relative) {
+                    Ok(p) => paths.push(p),
+                    // A name vJournal can't have ("Who dis?.md"): it stays
+                    // here, unsynced, rather than stopping the sync.
+                    Err(_) if path::safe(&relative).is_ok() => continue,
+                    Err(e) => return Err(e.into()),
+                }
             }
         }
         paths.sort();

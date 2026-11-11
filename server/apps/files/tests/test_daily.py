@@ -51,15 +51,15 @@ def test_render_fills_obsidian_placeholders():
 
 
 def test_daily_path(settings):
-    assert daily.daily_path(date(2026, 1, 5)) == "Daily/2026/01/05.md"
-    settings.DAILY_NOTES_FOLDER, settings.DAILY_NOTES_FORMAT = "/Journal/", "YYYY-MM-DD"
-    assert daily.daily_path(date(2026, 1, 5)) == "Journal/2026-01-05.md"
+    assert daily.daily_path(date(2026, 1, 5)) == "Daily/2026-01-05.md"
+    settings.DAILY_NOTES_FOLDER, settings.DAILY_NOTES_FORMAT = "/Journal/", "YYYY/MM/DD"
+    assert daily.daily_path(date(2026, 1, 5)) == "Journal/2026/01/05.md"
 
 
 def test_daily_note_is_found_or_made(aaron):
     editing.create_note(aaron, "_Templates/daily", "# {{date:dddd [the] Do}}\n")
     made, created = daily.daily_note(aaron, date(2026, 11, 8))
-    assert created and made.path == "Daily/2026/11/08.md"
+    assert created and made.path == "Daily/2026-11-08.md"
     assert editing._read(made) == "# Sunday the 8th\n"
     again, created = daily.daily_note(aaron, date(2026, 11, 8))
     assert (again.id, created) == (made.id, False)

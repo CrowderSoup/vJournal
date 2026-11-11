@@ -40,7 +40,7 @@ from django.db import connection, transaction
 from django.db.models import TextField, Value
 from django.utils import timezone
 
-from . import notefmt, semantic
+from . import names, notefmt, semantic
 from .models import File, Folder, Link, NoteMeta, Revision, Tag, validate_name
 from .services import Conflict, sha256
 from .storage import MARKDOWN, get_store, revision_key
@@ -72,10 +72,17 @@ def content_type_for(file: File) -> str:
     return guessed or "application/octet-stream"
 
 
-def create_file(owner, folder: Folder | None, name: str, data: bytes, *, author=None, ops: list) -> File:
-    """A new note or attachment (by its name), at revision 1."""
+def create_file(
+    owner, folder: Folder | None, name: str, data: bytes, *, author=None, ops: list, number: bool = True
+) -> File:
+    """A new note or attachment (by its name), at revision 1. A name the
+    owner already uses gets a number (apps.files.names). number=False keeps
+    the name as given, for an import that sorts names out afterwards
+    (apps.files.normalize) so it can fix the links too."""
     validate_name(name)
     with sync_atomic():
+        if number:
+            name = names.free_name(owner, name)
         file = File.objects.create(owner=owner, folder=folder, name=name, kind=kind_for(name), revision=1)
         _put_revision(file, 1, data, author, ops)
         if file.kind == File.Kind.NOTE:
@@ -102,6 +109,8 @@ def write_file(
         restored = restore and file.restore()
         if restored:
             fields.append("deleted_at")
+            if names.restore_name(file):
+                fields.append("name")
 
         changed = current_sha256(file) != sha256(data)
         if changed:

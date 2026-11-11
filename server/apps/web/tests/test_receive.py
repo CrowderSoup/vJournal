@@ -92,7 +92,7 @@ def test_cant_add_to_a_list_shared_read_only(me, aaron, avery):
 
 
 def test_save_as_a_new_note(me, aaron):
-    resp = me.post("/add", {"text": "https://example.com", "where": "note", "name": "Soup: the recipe"})
+    resp = me.post("/add", {"text": "https://example.com", "where": "note", "name": "Soup, the recipe"})
     file = File.objects.get(owner=aaron, kind=File.Kind.NOTE)
     assert resp["Location"] == f"/n/{file.id}/"
     assert text_of(file).strip() == "https://example.com"

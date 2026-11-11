@@ -272,7 +272,10 @@ def test_portable_paths_rejected(owner, path):
 def test_case_nfc_collision_and_device_ownership(owner, reader):
     c = authenticated(owner)
     assert write(c, uuid.uuid4(), path="Café.md").status_code == 200
-    assert write(c, uuid.uuid4(), path="CAFE\u0301.md").status_code == 422
+    # A name the owner already uses (ignoring case and Unicode form) gets a
+    # number, and the response says where it went.
+    second = write(c, uuid.uuid4(), path="Notes/CAFE\u0301.md")
+    assert second.status_code == 200 and second.json()["meta"]["path"] == "Notes/CAFÉ 2.md"
     d = c.post(
         "/api/devices", json.dumps({"name": "laptop"}), content_type="application/json"
     ).json()

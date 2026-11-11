@@ -37,6 +37,8 @@ class Command(BaseCommand):
             prefix = "would be " if dry_run else ""
             for path in report.created:
                 self.stdout.write(f"{prefix}created: {path}")
+        for change in report.renamed:
+            self.stdout.write(f"renamed: {change}")
         for path, why in report.skipped:
             self.stderr.write(f"skipped: {path} ({why})")
         self.stdout.write(("Dry run, nothing written. " if dry_run else "") + report.summary())
