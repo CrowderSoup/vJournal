@@ -60,7 +60,7 @@ def test_old_daily_notes_are_named_by_date_and_links_follow(aaron):
     # A rename isn't an edit: neither looks recently changed.
     assert set(File.objects.filter(pk__in=[day.pk, dream.pk]).values_list("updated_at", flat=True)) == {edited}
     # Devices hear about the rename.
-    assert ChangeLog.objects.filter(user=aaron, metadata__path="Daily/2026-11-10.md").exists()
+    assert ChangeLog.objects.filter(user=aaron, metadata__path="Notes/2026-11-10.md").exists()
 
 
 def test_characters_names_cant_have_are_dropped_or_become_dashes(aaron):

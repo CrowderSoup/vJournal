@@ -122,6 +122,16 @@ real OAuth or production multi-user isolation. It must only listen on loopback.
   Caller UUID creation is implemented. Retired native-known UUIDs are
   rejected (422) so an old immutable storage namespace cannot be reused. Uninitialized legacy
   revision-zero rows are not native documents (404).
+- **Paths follow one layout** (`apps/files/paths.py`), which is also where the native app
+  keeps files on disk. Your notes and attachments are `Notes/<name>`, your lists
+  `Lists/<name>.list`, both flat. Folders are only for sharing: a file in a shared folder
+  is `Shared/<owner>/<folders>/<name>` for everyone, its owner too. The path starts at the
+  outermost folder with a share, so an unshared folder never shows. A file shared on its own
+  is `Shared/<owner>/<name>` to the people it's shared with, and stays in `Notes/` or `Lists/`
+  for its owner. A PUT to any other path, a list outside `Lists/`, a note or attachment
+  outside `Notes/`, or a subfolder of either is 422. New files and folders under `Shared/` go
+  inside an existing shared folder (owner, or an editor of it). The client leaves a local file
+  that fits none of these where it is, unsynced (`vj_sync::engine::fits_layout`).
 - **Names are unique per owner**, ignoring case and Unicode form, across all their folders
   (`apps/files/names.py`). A create, move or restore to a name the owner already uses isn't
   refused: the server numbers it ("Plan.md" becomes "Plan 2.md") and the response Document's
@@ -167,7 +177,7 @@ real OAuth or production multi-user isolation. It must only listen on loopback.
 - Attachment conflicts preserve exact bytes. Text/list conflicts get `conflict_of` frontmatter
   without reserializing an existing frontmatter block (comments/CRLF/quoting survive);
   binary copies use the local conflict index, not invalid frontmatter prepended to an image.
-- Conflicts live in the caller's own `Conflicts/`, never inside a shared folder. Names contain
+- Conflicts live in the caller's own `Notes/` or `Lists/`, never inside a shared folder. Names contain
   a sanitized device, server timestamp in epoch milliseconds and a local-content digest for
   replay stability. They are uploaded as new ordinary files; server default ACLs must be private.
 
@@ -198,7 +208,8 @@ edits made while PUT is in flight. Its state and revision history disappear on r
 - Snapshot includes persistent metadata for formerly visible IDs, even after hard
   deletion/revocation; stale metadata is removal information, not new read access.
 - Path, extension/kind and list validation use the actual server model/formatter;
-  `Shared/<owner.username>/...` maps to the owner's namespace with existing ACL checks.
+  `Notes/`, `Lists/` and `Shared/<owner.username>/...` map to the owner's namespace with
+  existing ACL checks.
 - Native writes use clock-before-file locks and existing immutable revision storage.
   No-op content/path/ACL writes retain both revision and metadata version.
 - Device names are trimmed, 1–100 characters. DELETE device revokes the device and the

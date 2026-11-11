@@ -176,7 +176,7 @@ async fn read_only_delete_recreate_is_preserved_and_reverted() {
     assert_eq!(fs::read(&path).unwrap(), b"shared\n");
     let conflicts = e.index.conflicts().unwrap();
     assert_eq!(conflicts.len(), 1);
-    assert!(conflicts[0].0.starts_with("Conflicts/"));
+    assert!(conflicts[0].0.starts_with("Notes/Note (conflict, "));
     assert!(fs::read_to_string(d.path().join(&conflicts[0].0))
         .unwrap()
         .contains("not allowed but keep this"));
@@ -210,13 +210,17 @@ async fn remote_move_uses_same_id() {
 #[tokio::test]
 async fn local_move_uses_same_id() {
     let h = Harness::new().await;
-    let doc = h.server.seed("Note.md", Kind::Note, b"base\n");
+    let doc = h.server.seed("Notes/Note.md", Kind::Note, b"base\n");
     let d = TempDir::new().unwrap();
     let mut e = h.engine(&d);
     e.sync_once().await.unwrap();
-    fs::rename(d.path().join("Note.md"), d.path().join("Renamed.md")).unwrap();
+    fs::rename(
+        d.path().join("Notes/Note.md"),
+        d.path().join("Notes/Renamed.md"),
+    )
+    .unwrap();
     e.sync_once().await.unwrap();
-    assert_eq!(h.server.document(doc.meta.id).meta.path, "Renamed.md");
+    assert_eq!(h.server.document(doc.meta.id).meta.path, "Notes/Renamed.md");
     assert_eq!(h.server.documents().len(), 1);
 }
 #[tokio::test]
@@ -440,11 +444,12 @@ async fn revision_403_at_a_page_boundary_is_treated_as_revocation() {
 async fn decomposed_unicode_local_name_uploads_to_nfc_without_losing_bytes() {
     let h = Harness::new().await;
     let d = TempDir::new().unwrap();
-    fs::write(d.path().join("Cafe\u{301}.md"), b"unicode content").unwrap();
+    fs::create_dir(d.path().join("Notes")).unwrap();
+    fs::write(d.path().join("Notes/Cafe\u{301}.md"), b"unicode content").unwrap();
     let mut e = h.engine(&d);
     e.sync_once().await.unwrap();
     let docs = h.server.documents();
-    assert_eq!(docs[0].meta.path, "Café.md");
+    assert_eq!(docs[0].meta.path, "Notes/Café.md");
     assert_eq!(docs[0].content, b"unicode content");
     assert_eq!(e.vault.scan().unwrap().len(), 1);
     assert_eq!(
@@ -718,7 +723,7 @@ async fn shared_editor_cannot_restore_owner_deleted_file_and_keeps_private_edit(
         .server
         .documents()
         .iter()
-        .any(|d| d.meta.path.starts_with("Conflicts/")
+        .any(|d| d.meta.path.starts_with("Notes/N (conflict, ")
             && String::from_utf8_lossy(&d.content).contains("my unsynced edit")));
 }
 
@@ -1197,9 +1202,70 @@ async fn local_name_vjournal_cant_have_stays_put_unsynced() {
     if cfg!(windows) {
         return; // Windows can't hold the name at all.
     }
-    fs::write(d.path().join("Who dis?.md"), b"local\n").unwrap();
-    fs::write(d.path().join("Fine.md"), b"fine\n").unwrap();
+    fs::create_dir(d.path().join("Notes")).unwrap();
+    fs::write(d.path().join("Notes/Who dis?.md"), b"local\n").unwrap();
+    fs::write(d.path().join("Notes/Fine.md"), b"fine\n").unwrap();
     let r = e.sync_once().await.unwrap();
     assert_eq!(r.pushed, 1);
-    assert_eq!(fs::read(d.path().join("Who dis?.md")).unwrap(), b"local\n");
+    assert_eq!(
+        fs::read(d.path().join("Notes/Who dis?.md")).unwrap(),
+        b"local\n"
+    );
+}
+
+#[tokio::test]
+async fn local_files_outside_the_layout_stay_put_unsynced() {
+    let h = Harness::new().await;
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    for dir in ["Notes", "Lists", "Projects", "Notes/Sub"] {
+        fs::create_dir_all(d.path().join(dir)).unwrap();
+    }
+    let list = b"---\ntype: list\ntitle: L\n---\n";
+    fs::write(d.path().join("Loose.md"), b"root\n").unwrap();
+    fs::write(d.path().join("Projects/Plan.md"), b"own folder\n").unwrap();
+    fs::write(d.path().join("Notes/Sub/Deep.md"), b"nested\n").unwrap();
+    fs::write(d.path().join("Notes/L.list"), list).unwrap();
+    fs::write(d.path().join("Lists/N.md"), b"note in lists\n").unwrap();
+    fs::write(d.path().join("Notes/Fine.md"), b"fine\n").unwrap();
+    fs::write(d.path().join("Lists/Fine.list"), list).unwrap();
+    let r = e.sync_once().await.unwrap();
+    assert_eq!(r.pushed, 2);
+    let mut skipped = r.skipped.clone();
+    skipped.sort();
+    assert_eq!(
+        skipped,
+        [
+            "Lists/N.md",
+            "Loose.md",
+            "Notes/L.list",
+            "Notes/Sub/Deep.md",
+            "Projects/Plan.md"
+        ]
+    );
+    assert_eq!(fs::read(d.path().join("Loose.md")).unwrap(), b"root\n");
+    // Moving one into the layout syncs it.
+    fs::rename(d.path().join("Loose.md"), d.path().join("Notes/Loose.md")).unwrap();
+    assert_eq!(e.sync_once().await.unwrap().pushed, 1);
+    assert!(h
+        .server
+        .documents()
+        .iter()
+        .any(|d| d.meta.path == "Notes/Loose.md"));
+}
+
+#[tokio::test]
+async fn remote_layout_move_moves_the_local_copy() {
+    // The first sync after #362: every path changes at once.
+    let h = Harness::new().await;
+    let note = h.server.seed("Projects/Plan.md", Kind::Note, b"plan\n");
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    e.sync_once().await.unwrap();
+    h.server.move_file(note.meta.id, "Notes/Plan.md");
+    let r = e.sync_once().await.unwrap();
+    assert_eq!(r.pushed, 0);
+    assert!(!d.path().join("Projects/Plan.md").exists());
+    assert_eq!(fs::read(d.path().join("Notes/Plan.md")).unwrap(), b"plan\n");
+    assert_eq!(h.server.documents().len(), 1);
 }

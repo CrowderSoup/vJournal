@@ -14,10 +14,11 @@ else's file exists.
 
 from __future__ import annotations
 
+import unicodedata
 import uuid
 
 from . import permissions
-from .models import File, Folder
+from .models import File, Folder, Share
 from .sharing import SHARED_ROOT, UnknownUser, find_user
 
 
@@ -80,6 +81,75 @@ def display_path(user, target: File | Folder) -> str:
     if target.owner_id == user.pk:
         return target.path
     return f"{SHARED_ROOT}/{target.owner.username}/{target.path}"
+
+
+# --- the native app's layout ------------------------------------------------------
+#
+# What the sync API calls a file, which is also where the native app keeps
+# it on disk:
+#
+#   Notes/<name>                  your notes and files (images, PDFs)
+#   Lists/<name>.list             your lists
+#   Shared/<owner>/<folders>/<name>  anything in a shared folder, yours too
+#   Shared/<owner>/<name>         a file shared with you on its own
+#
+# Folders only exist for sharing. A folder is "shared" when it has a Share
+# row; the path starts at the outermost shared folder above the file, so an
+# unshared folder a file still sits in (from before folders went away)
+# never shows.
+
+NOTES_ROOT = "Notes"
+LISTS_ROOT = "Lists"
+
+
+def shared_part(chain: list[Folder], shared_ids) -> list[str] | None:
+    """The folder names from the outermost shared folder in `chain` (the
+    file's folder first, then its parents) down to the file's own folder,
+    or None if none of them is shared."""
+    for i in range(len(chain) - 1, -1, -1):
+        if chain[i].pk in shared_ids:
+            return [folder.name for folder in reversed(chain[: i + 1])]
+    return None
+
+
+def layout_path(file: File, owner_name: str, *, own: bool, shared: list[str] | None) -> str:
+    if shared:
+        return "/".join([SHARED_ROOT, owner_name, *shared, file.name])
+    if own:
+        return f"{LISTS_ROOT if file.kind == File.Kind.LIST else NOTES_ROOT}/{file.name}"
+    return f"{SHARED_ROOT}/{owner_name}/{file.name}"
+
+
+def sync_path(user, file: File) -> str:
+    """Where `user` sees `file` in the native app's layout."""
+    chain, folder = [], file.folder
+    while folder is not None:
+        chain.append(folder)
+        folder = folder.parent
+    shared_ids = set(Share.objects.filter(folder__in=chain).values_list("folder_id", flat=True)) if chain else set()
+    return layout_path(
+        file, file.owner.username, own=file.owner_id == user.pk, shared=shared_part(chain, shared_ids)
+    )
+
+
+def shared_root(owner, name: str) -> Folder | None:
+    """The owner's shared folder that `Shared/<owner>/<name>` names: one
+    with a share and no shared folder above it."""
+    wanted = names_key(name)
+    for folder in Folder.objects.filter(owner=owner, shares__isnull=False).distinct():
+        if names_key(folder.name) != wanted:
+            continue
+        parent, covered = folder.parent, False
+        while parent is not None and not covered:
+            covered = parent.shares.exists()
+            parent = parent.parent
+        if not covered:
+            return folder
+    return None
+
+
+def names_key(name: str) -> str:
+    return unicodedata.normalize("NFC", name).lower()
 
 
 def _resolve_path(user, ref: str, *, deleted_only: bool = False) -> File | Folder | None:

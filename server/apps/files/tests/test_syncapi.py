@@ -15,7 +15,7 @@ from oauth2_provider.models import (
     get_device_grant_model,
 )
 
-from apps.files import editing, services
+from apps.files import editing, services, sharing
 from apps.files.models import (
     ChangeLog,
     File,
@@ -63,7 +63,7 @@ def authenticated(user, *, scope="vjournal", audience=None):
 
 
 def write(
-    c, id, path="N.md", text="one", revision=0, version=0, kind="note", restore=False
+    c, id, path="Notes/N.md", text="one", revision=0, version=0, kind="note", restore=False
 ):
     data = text if isinstance(text, bytes) else text.encode()
     return c.put(
@@ -136,7 +136,7 @@ def test_metadata_cas_stops_stale_move_delete_and_noop_keeps_revision(owner):
     v = doc["meta"]["version"]
     noop = write(c, id, revision=1, version=v).json()
     assert noop["meta"]["revision"] == 1 and noop["meta"]["version"] == v
-    moved = write(c, id, path="New.md", revision=1, version=v).json()
+    moved = write(c, id, path="Notes/New.md", revision=1, version=v).json()
     assert moved["meta"]["revision"] == 1 and moved["meta"]["version"] > v
     assert write(c, id, revision=1, version=v).status_code == 409
     stale = c.delete(
@@ -150,8 +150,8 @@ def test_metadata_cas_stops_stale_move_delete_and_noop_keeps_revision(owner):
     assert deleted.status_code == 200 and deleted.json()["meta"]["revision"] == 1
     assert deleted.json()["meta"]["deleted"]
     dv = deleted.json()["meta"]["version"]
-    assert write(c, id, path="New.md", revision=1, version=dv).status_code == 410
-    restored = write(c, id, path="New.md", revision=1, version=dv, restore=True)
+    assert write(c, id, path="Notes/New.md", revision=1, version=dv).status_code == 410
+    restored = write(c, id, path="Notes/New.md", revision=1, version=dv, restore=True)
     assert restored.status_code == 200 and not restored.json()["meta"]["deleted"]
     assert restored.json()["meta"]["revision"] == 1
 
@@ -168,7 +168,7 @@ def test_changes_pagination_invisible_gaps_and_bootstrap(owner, reader, settings
     first = c.get("/api/sync/changes?cursor=0&limit=1").json()
     assert (
         len(first["changes"]) == 1
-        and first["changes"][0]["file"]["path"] == "Before.md"
+        and first["changes"][0]["file"]["path"] == "Notes/Before.md"
     )
     assert not first["has_more"]
     assert first["cursor"] == SyncClock.objects.get(pk=1).watermark
@@ -229,12 +229,12 @@ def test_lists_follow_real_grammar_assign_ids_and_preserve_existing_bytes(owner)
     c = authenticated(owner)
     id = uuid.uuid4()
     raw = b"---\r\ntype: list\r\ntitle: T\r\n---\r\n- [X] Tent [[Trips/Plan|alias]] ^existinglongid\r\n"
-    doc = write(c, id, path="T.list", kind="list", text=raw)
+    doc = write(c, id, path="Lists/T.list", kind="list", text=raw)
     assert doc.status_code == 200 and base64.b64decode(doc.json()["content"]) == raw
     assigned = write(
         c,
         uuid.uuid4(),
-        path="Draft.list",
+        path="Lists/Draft.list",
         kind="list",
         text="---\ntype: list\ntitle: Draft\n---\n- [ ] Missing\n",
     )
@@ -245,7 +245,7 @@ def test_lists_follow_real_grammar_assign_ids_and_preserve_existing_bytes(owner)
         write(
             c,
             uuid.uuid4(),
-            path="Bad.list",
+            path="Lists/Bad.list",
             kind="list",
             text="---\ntitle: Missing type\n---\n",
         ).status_code
@@ -271,7 +271,7 @@ def test_portable_paths_rejected(owner, path):
 
 def test_case_nfc_collision_and_device_ownership(owner, reader):
     c = authenticated(owner)
-    assert write(c, uuid.uuid4(), path="Café.md").status_code == 200
+    assert write(c, uuid.uuid4(), path="Notes/Café.md").status_code == 200
     # A name the owner already uses (ignoring case and Unicode form) gets a
     # number, and the response says where it went.
     second = write(c, uuid.uuid4(), path="Notes/CAFE\u0301.md")
@@ -457,7 +457,7 @@ def test_uninitialized_legacy_row_is_not_a_native_document(owner):
     c = authenticated(owner)
     file = File.objects.create(owner=owner, name="Pending.md", kind=File.Kind.NOTE)
     assert c.get(f"/api/files/{file.id}").status_code == 404
-    assert write(c, file.id, path="Pending.md").status_code == 404
+    assert write(c, file.id, path="Notes/Pending.md").status_code == 404
     assert (
         c.delete(
             f"/api/files/{file.id}", headers={"If-Match": '"0"', "X-VJ-Version": "0"}
@@ -492,7 +492,7 @@ def test_list_title_and_bounded_note_title(owner):
     response = write(
         c,
         list_id,
-        path="L.list",
+        path="Lists/L.list",
         kind="list",
         text="---\ntype: list\ntitle: Groceries\n---\n- [ ] Milk ^abc123\n",
     )
@@ -651,3 +651,95 @@ def test_ack_validation_does_not_accept_fake_empty_bases_or_invalid_folders(owne
     for folders in ["Notes", ["../bad"], [True]]:
         assert ack_device(c, device, 0, [], folders).status_code == 422
     assert ack_device(c, device, True, []).status_code == 400
+
+
+# --- the native layout: Notes/, Lists/, Shared/<owner>/ ------------------------------
+
+
+def meta_of(response):
+    assert response.status_code == 200, response.content
+    return response.json()["meta"]
+
+
+@pytest.mark.parametrize(
+    "path, kind",
+    [
+        ("Projects/N.md", "note"),  # no root
+        ("Notes/Sub/N.md", "note"),  # Notes/ has no folders
+        ("Lists/N.md", "note"),  # a note in Lists/
+        ("Notes/L.list", "list"),  # a list in Notes/
+        ("Lists/Sub/L.list", "list"),
+        ("Shared/native-owner/N.md", "note"),  # no folder to go in
+        ("Shared/native-owner/Nope/N.md", "note"),  # no such shared folder
+        ("N.md", "note"),
+    ],
+)
+def test_paths_follow_the_layout(owner, path, kind):
+    text = "---\ntype: list\ntitle: L\n---\n" if kind == "list" else "one"
+    assert write(authenticated(owner), uuid.uuid4(), path=path, kind=kind, text=text).status_code == 422
+    assert not File.objects.exists()
+
+
+def test_attachments_go_in_notes(owner):
+    meta = meta_of(write(authenticated(owner), uuid.uuid4(), path="Notes/photo.png", kind="attachment", text=b"\x89PNG"))
+    assert meta["path"] == "Notes/photo.png"
+    assert File.objects.get().folder is None
+
+
+def test_files_in_an_unshared_folder_show_flat(owner):
+    note = editing.create_note(owner, "Projects/Old/Plan.md", "one")
+    c = authenticated(owner)
+    image = c.get(f"/api/files/{note.file.id}").json()["meta"]
+    assert image["path"] == "Notes/Plan.md"
+    # Writing it back at the same path leaves it where it is.
+    meta = meta_of(write(c, note.file.id, path="Notes/Plan.md", text="two", revision=1, version=image["version"]))
+    assert (meta["path"], meta["revision"]) == ("Notes/Plan.md", 2)
+    assert File.objects.get(pk=note.file.id).folder.name == "Old"
+
+
+def test_shared_folders_are_under_shared_for_everyone(owner, reader):
+    folder = sharing.create_folder(owner, "Home")
+    household = sharing.create_folder(owner, "Household", parent=folder)
+    Share.objects.create(folder=household, user=reader, role="edit")
+    note = editing.create_note(owner, "Home/Household/Sub/Chores.md", "one")
+    lst = services.create_list(owner, "Groceries").file
+    Share.objects.create(file=lst, user=reader, role="read")
+
+    def path(user, file):
+        return authenticated(user).get(f"/api/files/{file.id}").json()["meta"]["path"]
+
+    # The path starts at the shared folder; Home isn't shared and doesn't show.
+    assert path(owner, note.file) == "Shared/native-owner/Household/Sub/Chores.md"
+    assert path(reader, note.file) == "Shared/native-owner/Household/Sub/Chores.md"
+    # A file shared on its own stays where its owner keeps it.
+    assert path(owner, lst) == "Lists/Groceries.list"
+    assert path(reader, lst) == "Shared/native-owner/Groceries.list"
+
+
+def test_moving_into_and_out_of_a_shared_folder(owner, reader):
+    household = sharing.create_folder(owner, "Household")
+    Share.objects.create(folder=household, user=reader, role="read")
+    c = authenticated(owner)
+    id = uuid.uuid4()
+    meta = meta_of(write(c, id, path="Notes/Chores.md"))
+    meta = meta_of(write(c, id, path="Shared/native-owner/household/Rooms/Chores.md", revision=1, version=meta["version"]))
+    assert meta["path"] == "Shared/native-owner/Household/Rooms/Chores.md"
+    file = File.objects.get(pk=id)
+    assert (file.folder.name, file.folder.parent) == ("Rooms", household)
+    meta = meta_of(write(c, id, path="Notes/Chores.md", revision=1, version=meta["version"]))
+    assert meta["path"] == "Notes/Chores.md"
+    assert File.objects.get(pk=id).folder is None
+
+
+def test_editors_add_inside_a_shared_folder_and_readers_cant(owner, reader):
+    editor = User.objects.create_user("native-editor")
+    household = sharing.create_folder(owner, "Household")
+    Share.objects.create(folder=household, user=editor, role="edit")
+    Share.objects.create(folder=household, user=reader, role="read")
+    meta = meta_of(write(authenticated(editor), uuid.uuid4(), path="Shared/native-owner/Household/New/N.md"))
+    assert meta["path"] == "Shared/native-owner/Household/New/N.md"
+    assert File.objects.get().owner == owner
+    assert write(authenticated(reader), uuid.uuid4(), path="Shared/native-owner/Household/R.md").status_code == 403
+    # Someone else's unshared folder looks like nothing.
+    sharing.create_folder(owner, "Private")
+    assert write(authenticated(editor), uuid.uuid4(), path="Shared/native-owner/Private/N.md").status_code == 403

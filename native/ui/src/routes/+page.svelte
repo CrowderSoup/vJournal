@@ -59,6 +59,9 @@
     metadata_only: 0,
   });
   let conflicts = $state<Conflict[]>([]);
+  // Conflict copies sit beside your other notes and lists; the daemon's
+  // list says which they are.
+  const conflictPaths = $derived(new Set(conflicts.map((c) => c.path)));
   let note = $state<Note | null>(null);
   let buffer = $state('');
   let drafts = $state<Record<string, { note: Note; buffer: string }>>({});
@@ -105,7 +108,7 @@
           label: '',
           path: '',
           children: [],
-          files: entries.filter((entry) => entry.path.startsWith('Conflicts/')),
+          files: entries.filter((entry) => conflictPaths.has(entry.path)),
         }
       : tabTree(entries, tab, filter),
   );
@@ -198,7 +201,7 @@
     if (entry.kind === 'attachment') return;
     focusEditor = focus;
     drawer = false;
-    if (!entry.path.startsWith('Conflicts/')) tab = tabOf(entry);
+    if (!conflictPaths.has(entry.path)) tab = tabOf(entry);
     const own = session;
     const operation = ++opening;
     loading = true;
@@ -885,7 +888,7 @@
                 >{:else if current?.role === 'edit'}<span class="chip plain"
                   >Shared with you</span
                 >{/if}
-              {#if current?.path.startsWith('Conflicts/')}<span
+              {#if current && conflictPaths.has(current.path)}<span
                   class="chip danger">Conflict copy</span
                 >{/if}
             </div>

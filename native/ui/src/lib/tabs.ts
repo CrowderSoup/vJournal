@@ -26,9 +26,11 @@ const matches = (entry: Entry, filter: string) =>
     .toLowerCase()
     .includes(filter.toLowerCase());
 
-/** The tab a file belongs on. */
+/** The tab a file belongs on. Your own shared folders are under
+ * Shared/<you>/, so they're on Shared too. */
 export function tabOf(entry: Entry): Tab {
-  if (entry.role !== 'owner') return 'shared';
+  if (entry.role !== 'owner' || entry.path.startsWith(SHARED + '/'))
+    return 'shared';
   return entry.kind === 'list' ? 'lists' : 'notes';
 }
 

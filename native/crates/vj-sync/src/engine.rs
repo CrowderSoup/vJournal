@@ -131,6 +131,10 @@ impl Engine {
             if state.meta.path == *p || !self.vault.same_file(&state.meta.path, p)? {
                 state.meta.path = p.clone();
             }
+            if state.meta.revision == 0 {
+                // Never uploaded, so there's nothing on the server to move.
+                state.base_path = state.meta.path.clone();
+            }
             state.local_hash = h;
             state.state = State::scanned(&state.meta, &state.base_path, &state.local_hash);
             if previous_path != state.meta.path
@@ -215,6 +219,15 @@ impl Engine {
         // Rescan after network I/O: an editor may have changed a file during pull.
         self.scan()?;
         for file in self.index.all()? {
+            if file.state == State::Dirty
+                && (file.meta.revision == 0 || file.meta.path != file.base_path)
+                && !fits_layout(&file.meta.path, file.meta.kind)
+            {
+                // Somewhere the server keeps nothing (a folder of your own,
+                // a note in Lists/): it stays here, unsynced, until moved.
+                report.skipped.push(file.meta.path.clone());
+                continue;
+            }
             if matches!(file.state, State::Dirty | State::PendingDelete) {
                 self.push(file, &mut report).await?;
             }
@@ -682,8 +695,11 @@ impl Engine {
                 .unwrap_or("bin"),
         };
         let digest = hash(bytes);
+        // Your own copy, beside your other notes or lists, even when the
+        // original is in someone's shared folder.
+        let root = if kind == Kind::List { LISTS } else { NOTES };
         let mut path = format!(
-            "Conflicts/{stem} (conflict, {}, {}-{}).{extension}",
+            "{root}/{stem} (conflict, {}, {}-{}).{extension}",
             self.device,
             original.modified_at,
             &digest[..12]
@@ -694,7 +710,7 @@ impl Engine {
             .is_some_and(|existing| existing != content)
         {
             path = format!(
-                "Conflicts/{stem} (conflict, {}, {}-{}).{extension}",
+                "{root}/{stem} (conflict, {}, {}-{}).{extension}",
                 self.device,
                 original.modified_at,
                 Uuid::new_v4()
@@ -924,6 +940,22 @@ fn now() -> i64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as i64
+}
+pub const NOTES: &str = "Notes";
+pub const LISTS: &str = "Lists";
+pub const SHARED: &str = "Shared";
+/// Whether the server keeps a file of this kind at this path (the server's
+/// `apps/files/paths.py` layout): `Notes/<name>` for notes and attachments,
+/// `Lists/<name>` for lists, or inside a shared folder,
+/// `Shared/<owner>/<folder>/…/<name>`. Folders are only for sharing.
+pub fn fits_layout(path: &str, kind: Kind) -> bool {
+    let parts: Vec<&str> = path.split('/').collect();
+    match parts.as_slice() {
+        [root, _] if *root == NOTES => kind != Kind::List,
+        [root, _] if *root == LISTS => kind == Kind::List,
+        [root, ..] if *root == SHARED => parts.len() >= 4,
+        _ => false,
+    }
 }
 pub fn kind_for_path(path: &str) -> Option<Kind> {
     match Path::new(path)
