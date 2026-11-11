@@ -154,14 +154,6 @@ def _folder_roles_for(user) -> dict:
         s.folder_id: s.role
         for s in Share.objects.filter(user=user, folder__isnull=False).exclude(folder__owner=user)
     }
-    # A list shared on its own brings its notes folder (permissions.folder_role).
-    list_roles = dict(
-        Share.objects.filter(user=user, file__isnull=False, file__deleted_at__isnull=True)
-        .exclude(file__owner=user)
-        .values_list("file_id", "role")
-    )
-    for folder_id, list_id in Folder.objects.filter(notes_for_id__in=list_roles.keys()).values_list("id", "notes_for_id"):
-        frontier[folder_id] = permissions.strongest(frontier.get(folder_id), list_roles[list_id])
     while frontier:
         nxt: dict = {}
         for folder_id, role in frontier.items():
@@ -192,6 +184,6 @@ def addable_folders(user) -> list[tuple[Folder, str]]:
     shared = [
         (f, display_path(user, f))
         for f in Folder.objects.filter(pk__in=edit_ids).select_related("owner", "parent")
-        if in_share(f)  # not a shared list's item-notes folder
+        if in_share(f)
     ]
     return sorted(own, key=lambda p: p[1].lower()) + sorted(shared, key=lambda p: p[1].lower())

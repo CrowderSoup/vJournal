@@ -524,7 +524,7 @@ def _folder_page(request, folder: str):
     except PathNotFound:
         current = None
     if current is not None and not in_share(current):
-        current = None  # an old unshared folder: its files go by name now
+        current = None  # a folder nobody shares has no page
     if current is None and not counts and not lists_here and not notes_here:
         raise Http404
 

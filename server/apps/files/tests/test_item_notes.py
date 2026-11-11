@@ -2,7 +2,7 @@ import pytest
 from django.core.exceptions import PermissionDenied
 
 from apps.files import editing, item_notes, listfmt, notes, permissions, reading, services, sharing
-from apps.files.models import File, Folder
+from apps.files.models import File
 from apps.files.storage import get_store
 from apps.users.models import User
 
@@ -208,14 +208,6 @@ def test_items_show_their_notes_first_words(aaron, trip):
     editing.update_note(aaron, note.id, "---\ntags: [gear]\n---\n# Tent\n\nThe green one, not the  orange.\n", base_revision=1)
     found = item_notes.notes_for_items(aaron, trip.file, services.get_list(aaron, trip.file.id).doc)
     assert found[tent(trip).id].snippet == "The green one, not the orange."
-
-
-def test_an_old_notes_folder_still_follows_its_list(aaron, avery, trip):
-    old = Folder.objects.create(owner=aaron, name="Camping trip", notes_for=trip.file)
-    note = notes.create_file(aaron, old, "Stove.md", b"", author=aaron, ops=[])
-    sharing.share(aaron, trip.file, "avery", "read")
-    assert permissions.can_read(avery, note)
-    assert item_notes.list_for_note(aaron, note)[0].id == trip.file.id
 
 
 def test_a_note_knows_its_list_and_item(aaron, avery, trip):

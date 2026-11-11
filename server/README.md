@@ -81,8 +81,7 @@ python manage.py normalize_names
 
 A daily note is named by its date in `DAILY_NOTES_FORMAT` (`YYYY-MM-DD`,
 moment.js style) and starts from the `DAILY_NOTES_TEMPLATE` template
-(`daily`). Templates are notes tagged `#template` (or, until
-`flatten_folders` runs, notes still in `_Templates/`). They fill
+(`daily`). Templates are notes tagged `#template`. They fill
 `{{title}}`, `{{date}}`, `{{time}}`, and `{{date:FORMAT}}`, and leave the
 `#template` tag out.
 
@@ -91,10 +90,12 @@ and tags group notes; a path into a folder that isn't shared is refused.
 When the last share on a folder is removed, its files move to the top
 level, tagged with the folder's path (`Blog Posts/Drafts` becomes
 `#blog-posts/drafts`), and the folder goes away (`apps/files/flatten.py`).
-`flatten_folders` does the same for every folder nobody shares, from before
-folders went away. A list's old item-notes folder gives its notes a
-`list: "[[List]]"` line instead of a tag, `_Templates` gives `#template`,
-and `Daily` gives nothing. It previews unless told to apply:
+A note on a list item names its list in its frontmatter
+(`list: "[[Groceries]]"`) and is shared with whoever holds the list.
+
+`flatten_folders` does the same emptying for every folder nobody shares. It
+ran once to move everything out of the folders from before (vTodo #362);
+now it's a repair, and finds nothing. It previews unless told to apply:
 
 ```sh
 python manage.py flatten_folders            # the tags and folders it would make and empty

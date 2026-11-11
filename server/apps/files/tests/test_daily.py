@@ -91,12 +91,9 @@ def test_templates_and_create_from_template(aaron):
     editing.create_note(aaron, "project", "# {{title}}\n#template\n")
     editing.create_note(aaron, "person", "---\ntags:\n  - template\n  - people\n---\n# {{title}}\n")
     editing.create_note(aaron, "Projects", "not a template #templates")
-    old = Folder.objects.create(owner=aaron, name="_Templates")  # until flatten_folders runs
-    notes.create_file(aaron, old, "meeting.md", b"# {{title}}\n", ops=[])
-    assert daily.templates(aaron) == ["meeting", "person", "project"]
+    assert daily.templates(aaron) == ["person", "project"]
 
     assert daily.create_from_template(aaron, "project.md", "Shed").text == "# Shed\n"
     assert daily.create_from_template(aaron, "person", "Sam").text == "---\ntags:\n  - people\n---\n# Sam\n"
-    assert daily.create_from_template(aaron, "_Templates/meeting", "Standup").text == "# Standup\n"
     with pytest.raises(ValidationError):
         daily.create_from_template(aaron, "nope", "X")

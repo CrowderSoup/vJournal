@@ -1,5 +1,7 @@
-"""Empty every folder nobody shares (vTodo #362), moving its files to the
-top level with the folder's path as a tag. See apps.files.flatten.
+"""Empty every folder nobody shares, moving its files to the top level with
+the folder's path as a tag. See apps.files.flatten. vTodo #362 ran it once
+for the folders from before folders went away; there shouldn't be any now,
+so it's a repair.
 
     python manage.py flatten_folders                  # preview: the tags, the folders
     python manage.py flatten_folders --files          # preview, every file too
@@ -41,12 +43,9 @@ class Command(BaseCommand):
                 self.stdout.write(f"  keep shared folder {path}")
             for tag, count in sorted(report.tag_counts().items()):
                 self.stdout.write(f"  #{tag}: {count} {'file' if count == 1 else 'files'}")
-            listed = [m for m in report.moves if m.item_list is not None]
-            if listed:
-                self.stdout.write(f"  {len(listed)} item notes get a list: line")
-            untagged = [m for m in report.moves if not m.tags and m.item_list is None]
+            untagged = [m for m in report.moves if not m.tags]
             if untagged:
-                self.stdout.write(f"  {len(untagged)} files move untagged (lists, Daily, deleted files)")
+                self.stdout.write(f"  {len(untagged)} files move untagged (lists, deleted files)")
             if files:
                 verb = "moved" if apply else "would move"
                 for move in report.moves:
