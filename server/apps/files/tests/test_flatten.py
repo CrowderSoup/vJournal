@@ -1,9 +1,12 @@
 """Folders are only for sharing: making them, and emptying one nobody shares."""
 
+import io
+
 import pytest
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.management import call_command
 
-from apps.files import editing, notes, services, sharing, tags
+from apps.files import daily, editing, notes, permissions, services, sharing, tags
 from apps.files.models import File, Folder, Tag
 from apps.files.paths import folder_tag, sync_path
 from apps.files.storage import get_store
@@ -134,7 +137,7 @@ def test_the_last_share_going_empties_the_folder(aaron, avery, rosa, household):
         file.refresh_from_db()
         assert file.folder is None
     assert text_of(chores) == "---\ntags:\n  - weekly\n  - household\n---\n- dishes\n"
-    assert chores.revision == 2 and chores.revisions.get(number=2).ops == [{"op": "tag", "tags": ["household"]}]
+    assert chores.revision == 2 and chores.revisions.get(number=2).ops == [{"op": "flatten", "tags": ["household"]}]
     assert text_of(recipes) == "---\ntags:\n  - household/kitchen\n---\nSoup\n"
     assert tags.stored(photo) == ["household/kitchen"]
     assert groceries.revision == 1  # lists don't hold tags yet
@@ -171,14 +174,93 @@ def test_a_folder_someone_still_shares_stays(aaron, avery, rosa, household):
     assert Folder.objects.filter(pk=kids.pk).exists()
 
 
-def test_a_lists_old_item_notes_folder_stays_with_it(aaron, avery):
+def test_a_lists_old_item_notes_folder_turns_into_list_lines(aaron, avery, rosa):
     home = sharing.create_folder(aaron, "Trips", usernames=["avery"])
-    trip = services.create_list(aaron, "Camping", folder=home)
-    old = Folder.objects.create(owner=aaron, parent=home, name="Camping", notes_for=trip.file)
-    note = notes.create_file(aaron, old, "Tent.md", b"", author=aaron, ops=[])
+    trip = services.create_list(aaron, "Camping", folder=home).file
+    sharing.share(aaron, trip, "rosa", "read")
+    old = Folder.objects.create(owner=aaron, parent=home, name="Camping", notes_for=trip)
+    note = notes.create_file(aaron, old, "Tent.md", b"Green one.\n", author=aaron, ops=[])
 
     sharing.unshare(aaron, home, "avery")
     note.refresh_from_db()
-    assert note.folder.notes_for_id == trip.file.id and note.revision == 1
-    trip.file.refresh_from_db()
-    assert trip.file.folder is None
+    assert note.folder is None and note.item_list_id == trip.id
+    assert text_of(note) == '---\nlist: "[[Camping]]"\n---\nGreen one.\n'  # no #trips/camping
+    assert permissions.can_read(rosa, note) and not permissions.can_read(avery, note)
+    assert not Folder.objects.exists()
+
+
+# --- flatten_folders ----------------------------------------------------------------
+
+
+def old(owner, path, data=b"x\n"):
+    """A file in folders nobody shares, from before folders went away."""
+    *parents, name = path.split("/")
+    folder = None
+    for part in parents:
+        folder, _ = Folder.objects.get_or_create(owner=owner, parent=folder, name=part)
+    return notes.create_file(owner, folder, name, data, author=owner, ops=[])
+
+
+@pytest.fixture
+def vault(aaron, avery):
+    plan = old(aaron, "Blog Posts/Drafts/Plan.md", b"---\ntitle: Plan\n---\nSee [[Blog Posts/Drafts/Notes]].\n")
+    old(aaron, "Blog Posts/Drafts/Notes.md")
+    old(aaron, "Blog Posts/Drafts/cover.png", b"\x89PNG")
+    old(aaron, "_Templates/daily.md", b"# {{date}}\n")
+    old(aaron, "Daily/2026-11-10.md", b"Tuesday\n")
+    old(aaron, "Dreams/Dreams 2026-11-10.md", b"A boat.\n")
+    camping = services.create_list(aaron, "Camping")
+    camping = services.edit_list(aaron, camping.file.id, [{"op": "add", "text": "Tent", "note": "Camping/Tent"}])
+    old(aaron, "Camping/Tent.md")
+    Folder.objects.filter(name="Camping").update(notes_for=camping.file)
+    home = sharing.create_folder(aaron, "Household", usernames=["avery"])
+    chores = editing.create_note(aaron, "Shared/aaron/Household/Chores", "x\n").file
+    # An item-notes folder inside a shared one is converted too.
+    groceries = services.create_list(aaron, "Groceries", folder=home)
+    old_notes = Folder.objects.create(owner=aaron, parent=home, name="Groceries", notes_for=groceries.file)
+    milk = notes.create_file(aaron, old_notes, "Milk.md", b"Oat.\n", author=aaron, ops=[])
+    return {"plan": plan, "camping": camping.file, "chores": chores, "milk": milk, "groceries": groceries.file}
+
+
+def test_the_preview_writes_nothing(aaron, vault):
+    out = io.StringIO()
+    call_command("flatten_folders", stdout=out)
+    text = out.getvalue()
+    assert "keep shared folder Household" in text
+    assert "#blog-posts/drafts: 3 files" in text and "#template: 1 file" in text and "#dreams: 1 file" in text
+    assert "#daily" not in text and "2 item notes get a list: line" in text
+    assert "Preview, nothing written." in text
+    assert Folder.objects.filter(name="Blog Posts").exists() and vault["plan"].revision == 1
+
+
+def test_apply_empties_every_unshared_folder(aaron, avery, vault):
+    out = io.StringIO()
+    call_command("flatten_folders", "--owner", "aaron", "--apply", "--files", stdout=out)
+    assert "moved Blog Posts/Drafts/Plan.md -> Plan.md (#blog-posts/drafts)" in out.getvalue()
+
+    # Only the shared folder is left, without its old item-notes folder.
+    assert list(Folder.objects.values_list("name", flat=True)) == ["Household"]
+    assert text_of(vault["plan"]) == (
+        "---\ntitle: Plan\ntags:\n  - blog-posts/drafts\n---\nSee [[Blog Posts/Drafts/Notes]].\n"
+    )
+    # The link still finds Notes.md by name.
+    assert vault["plan"].links_out.get().target.name == "Notes.md"
+    assert tags.stored(File.objects.get(name="cover.png")) == ["blog-posts/drafts"]
+    template = File.objects.get(name="daily.md")
+    assert text_of(template) == "---\ntags:\n  - template\n---\n# {{date}}\n"
+    assert template.folder is None and daily.templates(aaron) == ["daily"]
+    assert text_of(File.objects.get(name="2026-11-10.md")) == "Tuesday\n"
+
+    tent = File.objects.get(name="Tent.md")
+    assert text_of(tent) == '---\nlist: "[[Camping]]"\n---\nx\n' and tent.item_list_id == vault["camping"].id
+    milk = vault["milk"]
+    assert text_of(milk) == '---\nlist: "[[Groceries]]"\n---\nOat.\n' and milk.folder is None
+    assert permissions.can_read(avery, milk)  # through the list, in the shared folder
+
+    vault["chores"].refresh_from_db()
+    assert vault["chores"].folder.name == "Household" and vault["chores"].revision == 1
+
+    # Running it again changes nothing.
+    again = io.StringIO()
+    call_command("flatten_folders", "--apply", stdout=again)
+    assert again.getvalue() == ""

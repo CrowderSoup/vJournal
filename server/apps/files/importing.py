@@ -4,17 +4,21 @@ and it never changes or deletes anything already in vJournal.
 
 For every file in the folder:
 
-- nothing at that path in vJournal: a new note (.md) or attachment
-  (anything else), revision 1, with the folder's modified time as its
-  updated_at;
-- the same bytes already there: left alone, so running it twice is safe;
-- something else already there (different bytes, or a list): skipped and
-  reported.
+- nothing like it in vJournal: a new note (.md) or attachment (anything
+  else), revision 1, with the folder's modified time as its updated_at;
+- the same bytes already brought in, by name: left alone, so running it
+  twice is safe;
+- a list already at that path: skipped and reported.
+
+Folders are only for sharing, so what came in inside folders then moves to
+the top level, tagged with the folder's path (apps.files.flatten): a note
+gets a second revision adding the tag, and revision 1 stays the bytes from
+the folder.
 
 Files are copied byte for byte, except where a name has to change. Names
 are unique per owner (apps.files.names), so an imported file whose name the
 owner already uses gets a number ("Plan 2.md"), and a daily note in the old
-layout (Daily/2026/11/10.md) is named by its date (Daily/2026-11-10.md).
+layout (Daily/2026/11/10.md) is named by its date (2026-11-10.md).
 Links in the imported notes that meant a renamed file are rewritten to its
 new name, so they keep working.
 
@@ -33,7 +37,7 @@ from pathlib import Path
 
 from django.core.exceptions import ValidationError
 
-from . import names, notefmt, notes
+from . import flatten, names, notefmt, notes
 from .models import File, Folder, validate_name
 from .normalize import RELINK_OP, retarget
 from .services import LIST_SUFFIX, sha256
@@ -43,6 +47,7 @@ from .syncjournal import sync_atomic
 IMPORT_OP = {"op": "import"}
 # Where daily notes were kept before folders went away.
 OLD_DAILY_FOLDER = "Daily"
+_DATE_NAME = re.compile(r"^\d{4}-\d{2}-\d{2}\.md$")
 _OLD_DAILY = re.compile(r"^(\d{4})/(\d{2})/(\d{2})\.md$")
 
 
@@ -78,10 +83,11 @@ def import_folder(root, owner, *, dry_run: bool = False) -> Report:
     folder_for = _FolderMaker(owner, folders, paths)
 
     imported: dict[str, File] = {}  # path in the folder -> the file made from it
+    mtimes: dict = {}
     daily_root = OLD_DAILY_FOLDER
     # A daily note keeps its date: the dates of daily notes in vJournal or
     # coming in with this import, which no other file takes.
-    dates = {names.key(f.name) for p, f in live.items() if p.rpartition("/")[0] == daily_root}
+    dates = {names.key(f.name) for f in live.values() if _DATE_NAME.fullmatch(f.name)}
     dates |= {names.key(_target(p)[1]) for p in files if _target(p)[0] == daily_root}
     for path, full in sorted(files.items()):
         try:
@@ -95,7 +101,7 @@ def import_folder(root, owner, *, dry_run: bool = False) -> Report:
         if (existing := live.get(path)) is not None and existing.kind not in notes.KINDS:
             report.skipped.append((path, f"a {existing.kind} in vJournal already has this path"))
             continue
-        if _already_there(live, folder_path, name, data):
+        if _already_there(live, name, data):
             report.unchanged += 1
             continue
         if not dry_run:
@@ -107,6 +113,7 @@ def import_folder(root, owner, *, dry_run: bool = False) -> Report:
             File.objects.filter(pk=created.pk).update(updated_at=mtime)
             created.refresh_from_db()
             imported[path] = created
+            mtimes[created.pk] = mtime
             if (final := f"{folder_path}/{created.name}" if folder_path else created.name) != path:
                 report.renamed.append(f"{path} -> {final}")
         report.created.append(path)
@@ -114,6 +121,11 @@ def import_folder(root, owner, *, dry_run: bool = False) -> Report:
     if imported:
         _relink(owner, live, imported)
         notes.resolve_links(owner)
+        # Folders are only for sharing: what came in inside folders moves to
+        # the top level, tagged with the folder's path (apps.files.flatten).
+        flatten.apply(flatten.plan(owner), author=owner)
+        for pk, mtime in mtimes.items():
+            File.objects.filter(pk=pk).update(updated_at=mtime)
     return report
 
 
@@ -128,20 +140,19 @@ def _target(path: str) -> tuple[str, str]:
     return folder_path, name
 
 
-def _already_there(live: dict, folder_path: str, name: str, data: bytes) -> bool:
+def _already_there(live: dict, name: str, data: bytes) -> bool:
     """Whether an earlier import brought these bytes in already, under this
-    name or a numbered version of it (Plan.md, Plan 2.md)."""
+    name or a numbered version of it (Plan.md, Plan 2.md). An imported file
+    is the bytes of its first revision: moving it out of its folder may have
+    added a tag since."""
     stem, suffix = names.split(name)
     numbered = re.compile(re.escape(stem) + r"( \d+)?" + re.escape(suffix), re.IGNORECASE)
     digest = sha256(data)
-    prefix = f"{folder_path}/" if folder_path else ""
     return any(
-        p.startswith(prefix)
-        and "/" not in p[len(prefix) :]
-        and numbered.fullmatch(p[len(prefix) :])
+        numbered.fullmatch(f.name)
         and f.kind in notes.KINDS
-        and notes.current_sha256(f) == digest
-        for p, f in live.items()
+        and (notes.current_sha256(f) == digest or f.revisions.filter(number=1, sha256=digest).exists())
+        for f in live.values()
     )
 
 

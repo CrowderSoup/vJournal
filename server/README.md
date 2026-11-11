@@ -91,6 +91,16 @@ and tags group notes; a path into a folder that isn't shared is refused.
 When the last share on a folder is removed, its files move to the top
 level, tagged with the folder's path (`Blog Posts/Drafts` becomes
 `#blog-posts/drafts`), and the folder goes away (`apps/files/flatten.py`).
+`flatten_folders` does the same for every folder nobody shares, from before
+folders went away. A list's old item-notes folder gives its notes a
+`list: "[[List]]"` line instead of a tag, `_Templates` gives `#template`,
+and `Daily` gives nothing. It previews unless told to apply:
+
+```sh
+python manage.py flatten_folders            # the tags and folders it would make and empty
+python manage.py flatten_folders --files    # and every file
+python manage.py flatten_folders --apply
+```
 
 `python manage.py reindex_notes` rebuilds the index (links, tags,
 frontmatter, search) of notes indexed from an older revision or by an older
