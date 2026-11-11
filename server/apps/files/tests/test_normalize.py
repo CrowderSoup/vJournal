@@ -6,7 +6,7 @@ from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.utils import timezone
 
-from apps.files import editing, normalize, notes, services
+from apps.files import editing, normalize, notes
 from apps.files.models import ChangeLog, File, Folder, SyncClock
 from apps.files.storage import get_store
 from apps.users.models import User
@@ -24,8 +24,8 @@ def aaron(db):
 
 
 def legacy(owner, path, text=""):
-    """A note the way they were before names were unique: no numbering, and
-    no name rules beyond the old ones."""
+    """A file the way they could be before the name rules: no check on its
+    name. (Names are still unique: the database sees to that.)"""
     folder = None
     *parents, name = path.split("/")
     for part in parents:
@@ -63,23 +63,6 @@ def test_old_daily_notes_are_named_by_date_and_links_follow(aaron):
     assert ChangeLog.objects.filter(user=aaron, metadata__path="Daily/2026-11-10.md").exists()
 
 
-def test_duplicates_keep_the_oldest_name_and_links_follow_the_rest(aaron):
-    first = legacy(aaron, "Archive/Plan.md")
-    second = legacy(aaron, "Projects/plan.md")
-    groceries = services.create_list(aaron, "Plan")  # Plan.list is a different name
-    home = legacy(aaron, "Home.md", "[[Projects/plan]] and [[Archive/Plan|old]] and [[plan.md]]\n")
-    notes.resolve_links(aaron)
-
-    normalize.normalize(aaron)
-
-    first.refresh_from_db(), second.refresh_from_db()
-    assert (first.name, second.name) == ("Plan.md", "plan 2.md")
-    assert File.objects.get(pk=groceries.file.id).name == "Plan.list"
-    # Each link still means the note it meant: [[plan.md]] matched
-    # Projects/plan.md exactly, so it follows it to "plan 2".
-    assert text(home) == "[[plan 2]] and [[Archive/Plan|old]] and [[plan 2.md]]\n"
-
-
 def test_characters_names_cant_have_are_dropped_or_become_dashes(aaron):
     soup = legacy(aaron, "Recipes/Soup: the recipe.md")
     who = legacy(aaron, "Blog/New job, who dis?.md")
@@ -106,10 +89,8 @@ def test_a_daily_note_keeps_its_date_and_a_namesake_takes_its_folder(aaron):
 
 
 def test_renames_name_particular_files_first(aaron):
-    project = legacy(aaron, "Projects/PADD.md")
     post = legacy(aaron, "Blog Posts/Posts/PADD.md")
     original = legacy(aaron, "Images/_originals/Shot.png")
-    legacy(aaron, "Images/Shot.png")
     home = legacy(aaron, "Home.md", "![[_originals/Shot.png]] [[Blog Posts/Posts/PADD]]\n")
     notes.resolve_links(aaron)
 
@@ -118,8 +99,8 @@ def test_renames_name_particular_files_first(aaron):
         renames={"Blog Posts/Posts/PADD.md": "PADD (blog post).md", "Images/_originals/Shot.png": "Shot-original.png"},
     )
 
-    project.refresh_from_db(), post.refresh_from_db(), original.refresh_from_db()
-    assert (project.name, post.name, original.name) == ("PADD.md", "PADD (blog post).md", "Shot-original.png")
+    post.refresh_from_db(), original.refresh_from_db()
+    assert (post.name, original.name) == ("PADD (blog post).md", "Shot-original.png")
     assert text(home) == "![[Shot-original.png]] [[PADD (blog post)]]\n"
     with pytest.raises(ValueError, match="not found: Nope.md"):
         normalize.plan(aaron, {"Nope.md": "x.md"})

@@ -15,6 +15,7 @@ from django.utils import timezone
 
 from .syncjournal import SyncTrackedModel
 from django.db.models import Q
+from django.db.models.functions import Lower
 from pgvector.django import VectorField
 
 from .storage import revision_key
@@ -96,15 +97,13 @@ class File(SyncTrackedModel):
     class Meta:
         constraints = [
             # Deleted lists don't occupy the name, so a new list can reuse it.
+            # A person's live files have unique names, ignoring case, across
+            # all their folders (apps.files.names numbers a taken name).
             models.UniqueConstraint(
-                fields=["owner", "folder", "name"],
+                Lower("name"),
+                "owner",
                 condition=Q(deleted_at__isnull=True),
-                name="file_unique_name",
-            ),
-            models.UniqueConstraint(
-                fields=["owner", "name"],
-                condition=Q(folder__isnull=True, deleted_at__isnull=True),
-                name="file_unique_root_name",
+                name="file_unique_owner_name",
             ),
         ]
 

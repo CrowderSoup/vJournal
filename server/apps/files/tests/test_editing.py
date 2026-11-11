@@ -339,3 +339,17 @@ def test_append_under_a_heading_of_the_wrong_level_adds_one(aaron):
     state = editing.create_note(aaron, "Note", "# Notes\nx\n")
     result = editing.append_to_note(aaron, state.file.id, "y", heading="## Notes")
     assert result.text == "# Notes\nx\n\n## Notes\ny\n"
+
+
+def test_the_database_refuses_a_second_file_with_a_name(aaron):
+    from django.db import IntegrityError, transaction
+
+    from apps.files.models import File
+
+    editing.create_note(aaron, "Plan", "")
+    with pytest.raises(IntegrityError), transaction.atomic():
+        File.objects.create(owner=aaron, name="PLAN.md", kind=File.Kind.NOTE, revision=1)
+    # A deleted file doesn't hold its name, and other people have their own.
+    plan = File.objects.get(owner=aaron, name="Plan.md")
+    editing.delete_note(aaron, plan.id)
+    File.objects.create(owner=aaron, name="plan.md", kind=File.Kind.NOTE, revision=1)

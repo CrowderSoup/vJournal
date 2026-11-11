@@ -72,17 +72,12 @@ def content_type_for(file: File) -> str:
     return guessed or "application/octet-stream"
 
 
-def create_file(
-    owner, folder: Folder | None, name: str, data: bytes, *, author=None, ops: list, number: bool = True
-) -> File:
+def create_file(owner, folder: Folder | None, name: str, data: bytes, *, author=None, ops: list) -> File:
     """A new note or attachment (by its name), at revision 1. A name the
-    owner already uses gets a number (apps.files.names). number=False keeps
-    the name as given, for an import that sorts names out afterwards
-    (apps.files.normalize) so it can fix the links too."""
+    owner already uses gets a number (apps.files.names)."""
     validate_name(name)
     with sync_atomic():
-        if number:
-            name = names.free_name(owner, name)
+        name = names.free_name(owner, name)
         file = File.objects.create(owner=owner, folder=folder, name=name, kind=kind_for(name), revision=1)
         _put_revision(file, 1, data, author, ops)
         if file.kind == File.Kind.NOTE:
