@@ -19,9 +19,14 @@ asks the window first while notes are unsaved. The tray follows a `vj sync --dae
 instead when one already owns the folder. Linux needs `libayatana-appindicator` and a
 bar that hosts tray icons; GNOME needs the AppIndicator extension.
 
-**Not yet verified:** macOS and Windows builds, installers/bundling (disabled), signing,
-IME and mixed-newline editing, and close-with-unsaved-buffer behavior. CI only checks
-this crate's formatting.
+**macOS (Apple silicon):** `.forgejo/workflows/macos.yml` builds `vJournal.app` on the
+MacBook runner, on `main` and by hand. Running the app on macOS has not been verified
+yet; see [macOS app](#macos-app).
+
+**Not yet verified:** running on macOS, Windows builds, installers and Linux bundling
+(disabled), Developer ID signing and notarisation, IME and mixed-newline editing, and
+close-with-unsaved-buffer behavior. CI checks this crate's formatting and builds the
+macOS app.
 
 ## Laptop
 1. Install Rust>=1.90 and platform tooling per https://v2.tauri.app/start/prerequisites/
@@ -34,7 +39,29 @@ this crate's formatting.
    `vj --vault /absolute/disposable-vault sync --daemon` in separate terminals.
 3. `npm ci` at the repository root, then `npm --prefix ui run tauri:dev`. Enter that absolute vault.
 4. `npm --prefix ui run tauri:build` for a release binary in `src-tauri/target/release/`.
-   Bundling/installers are disabled in the config; signing/updaters are not set up.
+   On macOS it also bundles `src-tauri/target/release/bundle/macos/vJournal.app`
+   (`tauri.macos.conf.json`); elsewhere bundling/installers are disabled. Updaters are
+   not set up.
+
+## macOS app
+
+`tauri.macos.conf.json` turns bundling on for macOS only: an `.app` (no `.dmg`),
+`icons/icon.icns` (the logo on a paper tile, the shape macOS expects; `icons/macos.png`
+is the same at 1024px), macOS 11 or later. The app has an
+ad-hoc signature (`signingIdentity: "-"`), because Apple silicon won't run unsigned
+code, but no Developer ID and no notarisation, so Gatekeeper blocks it the first time.
+
+To get a CI build: open a `macos` run in Forgejo, download `vjournal-macos`, and unzip it
+twice (Forgejo zips the uploaded zip). Move `vJournal.app` to Applications and open it.
+macOS says it can't check the app for malware; click Done, then in System Settings →
+Privacy & Security, click Open Anyway next to vJournal. Or, from a terminal:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/vJournal.app
+```
+
+Each build is a new ad-hoc signature, so macOS may ask again after an update. The
+version in About is `0.1.<run number>`.
 
 `rpc` forwards typed `vj-ipc::Call`; subscribe/unsubscribe own bounded cancellable
 Channel tasks. The shell never spawns a daemon process; signed in here, it hosts the
