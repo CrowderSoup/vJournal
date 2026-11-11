@@ -198,7 +198,7 @@ def delete_list(request, file_id):
 
 @login_required
 def recently_deleted(request):
-    """Lists and notes the owner deleted (or the vault did), newest first.
+    """Lists and notes the owner deleted, newest first.
     Restoring one brings it back for them."""
     notes = (
         File.objects.filter(owner=request.user, kind=File.Kind.NOTE, deleted_at__isnull=False)
@@ -553,7 +553,7 @@ def _from_list(user, note):
 @login_required
 def note_edit(request, file_id):
     """The whole note in a textarea. Saving sends the revision it started
-    from; if someone (or the vault, or an agent) saved since, the editor
+    from; if someone (another device, or an agent) saved since, the editor
     comes back with your text and theirs to compare, and nothing is lost."""
     entry = _editable_note(request, file_id)
     file = entry.file

@@ -53,12 +53,12 @@ people share. A list is a title and items, optionally grouped in sections. \
 Items have a stable id: use it to check, rename, move, or remove them. Dateless \
 checklists belong here; anything with a due date, owner, or status is a vTodo \
 task instead. Lists shared with you appear under Shared/<owner>/. vJournal also \
-holds notes (Markdown, kept in step with an Obsidian vault): find them with \
-search, open one with read_note, and see what links to it with backlinks. To \
+holds notes (Markdown): find them with search, open one with read_note, and \
+see what links to it with backlinks. To \
 jot something down for today, use append_to_daily. To change a note, prefer \
 append_to_note; update_note replaces the whole text and needs the revision \
-from read_note. Write Obsidian-flavored Markdown: [[wikilinks]] to other \
-notes, #tags, and frontmatter between --- lines."""
+from read_note. Write Markdown with [[wikilinks]] to other notes, #tags, \
+and frontmatter between --- lines."""
 
 server = MCPServer(
     "vjournal",
@@ -191,8 +191,8 @@ def get_list(user, list: str) -> dict:
 def search(
     user, query: str = "", tags: list[str] | None = None, path: str | None = None, limit: int = 10
 ) -> dict:
-    """Search your notes (Markdown imported from an Obsidian vault), and notes
-    shared with you. Lists aren't searched: use list_files for those.
+    """Search your notes, and notes shared with you. Lists aren't
+    searched: use list_files for those.
 
     `query` is words, with English stemming; "exact phrase", -excluded, and
     or work. Titles count most, then tags and headings, folders, and the
@@ -301,7 +301,7 @@ def move_note(user, note: str, new_path: str) -> dict:
 @tool(DESTRUCTIVE)
 def delete_note(user, note: str) -> dict:
     """Delete a note. Only the owner can. It can be brought back with
-    restore_note, with its history; the vault copy goes to .trash/."""
+    restore_note, with its history."""
     return editing.delete_note(user, _note(user, note).id)
 
 

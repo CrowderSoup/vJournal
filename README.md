@@ -1,7 +1,6 @@
 # vJournal
 
-Notes and lists that stay in step between the web, an Obsidian vault and a
-native app. One repository, so the client and the server change together.
+Notes and lists that stay in step between the web and a native app. One repository, so the client and the server change together.
 
 | Directory | What it is |
 | --- | --- |

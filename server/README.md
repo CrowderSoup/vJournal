@@ -23,8 +23,8 @@ MCP first, UI second. The spec lives in the vault (`Projects/vJournal spec`).
   `![[embeds]]`, and `#tags`. Pure functions; it never rewrites a note.
 - `apps/files/notes.py`: storing notes and attachments byte for byte,
   indexing notes, and resolving links the way Obsidian does.
-- `apps/files/vault.py`: the two-way vault sync behind
-  `manage.py import_notes` and the push API.
+- `apps/files/importing.py`: the one-way folder import behind
+  `manage.py import_notes`.
 - `apps/files/editing.py`: writing notes (create, update with a base
   revision, append, move, delete, restore), with permissions.
 - `apps/files/reading.py`: reading a note and its backlinks, over what
@@ -39,75 +39,27 @@ MCP first, UI second. The spec lives in the vault (`Projects/vJournal spec`).
   Notes are cut into sections at their headings, each embedded by a local
   model, and stored in pgvector as offsets plus a vector.
 
-## Importing the vault
+## Importing a folder of notes
 
 ```sh
-python manage.py import_notes ~/Obsidian/Notes --owner CrowderSoup --dry-run   # report only
-python manage.py import_notes ~/Obsidian/Notes --owner CrowderSoup
+python manage.py import_notes ~/Notes --owner CrowderSoup --dry-run   # report only
+python manage.py import_notes ~/Notes --owner CrowderSoup
 ```
 
-`--owner` is the vJournal username (matched ignoring case), which comes from
-Pocket ID; check it in the admin. The folder is wherever the vault lives on
-the machine running the import.
+For bringing in an existing folder of Markdown, such as an old Obsidian
+vault. `--owner` is the vJournal username (matched ignoring case), which
+comes from Pocket ID; check it in the admin. The folder is wherever it lives
+on the machine running the import.
 
-Run it as often as you like. Files match by path: new ones are created,
-changed ones get a new revision, unchanged ones write nothing, and ones gone
-from the folder are soft-deleted (and restored with their history if they
-come back). `.md` files become notes; everything else becomes an attachment.
-Dot folders and files (`.obsidian/`, `.trash/`, ...), symlinks, and `.list`
-files are skipped. Paths it skipped or couldn't read are never deleted,
-and a folder with no files is refused unless you pass `--allow-empty`.
+It only adds. A path vJournal doesn't have yet becomes a new note (`.md`) or
+attachment (anything else); the same bytes already there are left alone, so
+running it twice is safe; anything else already at that path is skipped and
+reported. It never changes or deletes what's in vJournal. Dot folders and
+files (`.obsidian/`, `.trash/`, ...), symlinks, and `.list` files are
+skipped.
 
 It needs the same database and file store as the running site
 (`DATABASE_URL`, `FILE_STORE=s3`, and the `FILE_STORE_S3_*` settings).
-
-`import_notes` only reads the folder: files changed in vJournal are
-skipped, and the push below writes them to the vault.
-
-### Keeping it current, both ways
-
-`scripts/push_vault.py` syncs a vault from the machine that has it, over
-HTTPS, with the same rules as `import_notes`. It sends a manifest (each
-file's sha256 and modified time) and then only the files vJournal asks
-for, so a push with nothing changed is a few KB. Standard library only.
-
-It also writes back what changed in vJournal: edited, created, and moved
-notes are written to the vault, and deleted ones go to the vault's
-`.trash/`. vJournal remembers what the vault last held for each file, so
-it knows which side changed. When both did, vJournal's version wins and
-the vault's version is kept next to it as `Name (conflict YYYY-MM-DD).md`,
-in both places. Each write says what the file should be first, and is
-skipped if it changed since the scan (the next run sorts it out). More
-than `--max-trash` (25) deletes in one run are held back.
-
-```sh
-python manage.py create_api_token CrowderSoup --name home-server   # prints the token once
-VJOURNAL_TOKEN=vj_... scripts/push_vault.py ~/Notes --dry-run
-VJOURNAL_TOKEN=vj_... scripts/push_vault.py ~/Notes
-```
-
-Tokens are stored hashed. Revoke one by deleting it in the admin.
-
-`--watch` keeps it running and syncs within seconds: after the folder
-changes and settles for a few seconds, when vJournal says a note changed
-there (a long poll on `/api/vault/wait`), and every 15 minutes regardless.
-Errors are logged and retried with a backoff. As a systemd user service:
-
-```ini
-# ~/.config/systemd/user/vjournal-sync.service
-[Unit]
-Description=Keep ~/Notes and vJournal in step
-After=network-online.target
-
-[Service]
-EnvironmentFile=%h/.config/vjournal/push.env   # VJOURNAL_TOKEN=vj_...
-ExecStart=/usr/bin/python3 %h/vJournal/scripts/push_vault.py %h/Notes --watch
-Restart=always
-RestartSec=30
-
-[Install]
-WantedBy=default.target
-```
 
 Daily notes and templates follow Obsidian's core plugins:
 `DAILY_NOTES_FOLDER` (`Daily`), `DAILY_NOTES_FORMAT` (`YYYY/MM/DD`, moment.js
@@ -178,9 +130,6 @@ through the same services as everything else. The tools:
 
 - Finding things: `list_files`, `get_list`, `search` (notes: words, tags,
   folder)
-- Vault push (not MCP; `Authorization: Bearer` API token):
-  `POST /api/vault/plan`, `POST /api/vault/push`, `POST /api/vault/ack`.
-  See `apps/web/api.py`.
 - Notes: `read_note` (text, revision, frontmatter, tags, links),
   `backlinks`. A note is named by path, id, or the way a `[[wikilink]]`
   names it.

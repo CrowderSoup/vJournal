@@ -33,7 +33,7 @@ Rollback rolls back the counter. No lower seq can commit after a visible waterma
 
 Nested `sync_atomic` uses a ContextVar to reconcile at the outer boundary. Ordinary
 File/Folder/Revision/Share save/delete/update/bulk paths are tracked too. Services,
-web, MCP, legacy vault imports, notes, editing, daily, sharing and item-note changes
+web, MCP, folder imports, notes, editing, daily, sharing and item-note changes
 are covered; MCP's outer transaction acquires the clock before any file lock. Custom
 raw SQL outside these hooks is unsupported. User/ACL changes are also reconciled when
 a native request constructs its feed/snapshot.
@@ -80,8 +80,8 @@ hashed-token storage and auth-code PKCE remain inherited from DOT.
 
 Enable `NATIVE_SYNC_ENABLED`, set actual `PUBLIC_URL`, run `register_native_client`.
 Native tokens explicitly request `<base>/api/sync`; DOT permits legacy empty-resource
-tokens as unrestricted and checks configured nonempty audiences. Personal-token vault
-API is separate. Tightening legacy unbound tokens is a separate policy decision.
+tokens as unrestricted and checks configured nonempty audiences. Tightening legacy
+unbound tokens is a separate policy decision.
 SSE runs under **ASGI**, polls/rechecks token authorization each second, emits only
 watermark nudges and closes after30 seconds. HTTP polling remains the correctness path.
 Revoking a device (`DELETE api/devices/{uuid}`) revokes the refresh-token family it

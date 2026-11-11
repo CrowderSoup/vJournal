@@ -1,7 +1,7 @@
 {% load static %}
 {% if conflict %}
   <div class="notice" role="alert">
-    <p><strong>This note changed while you were editing.</strong> Someone, an agent, or your vault saved a newer version. Your text is still here. Saving now replaces their version, so compare first.</p>
+    <p><strong>This note changed while you were editing.</strong> Someone, an agent, or another device saved a newer version. Your text is still here. Saving now replaces their version, so compare first.</p>
     {% if changes %}
       <p class="label" style="margin:0">What changed since you opened it</p>
       <div class="changes">{% for kind, line in changes %}<div class="{% if kind == '+' %}added{% else %}removed{% endif %}"><span aria-hidden="true">{{ kind }}</span> {{ line|default:" " }}</div>{% endfor %}</div>
