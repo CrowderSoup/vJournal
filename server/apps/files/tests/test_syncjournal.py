@@ -101,16 +101,13 @@ def test_rollback_never_advances_watermark_or_publishes_image(users):
     assert not ChangeLog.objects.exists()
 
 
-def test_vault_import_delete_uses_same_hooks(users, tmp_path):
-    from apps.files.vault import import_vault
+def test_folder_import_uses_same_hooks(users, tmp_path):
+    from apps.files.importing import import_folder
 
     a, _ = users
     (tmp_path / "Imported.md").write_text("one")
-    import_vault(tmp_path, a)
+    import_folder(tmp_path, a)
     assert images(a)[-1]["path"] == "Imported.md"
-    (tmp_path / "Imported.md").unlink()
-    import_vault(tmp_path, a, allow_empty=True)
-    assert images(a)[-1]["deleted"]
 
 
 @pytest.mark.django_db(transaction=True)

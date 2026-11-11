@@ -85,12 +85,6 @@ class File(SyncTrackedModel):
     # The file's lifecycle: null while it's live, the time it was deleted
     # otherwise. Change it only through soft_delete() and restore().
     deleted_at = models.DateTimeField(null=True, blank=True, db_index=True)
-    # Where the owner's vault last had this file, and what it held: the
-    # common ancestor the vault push compares both sides with (see
-    # apps.files.vault). Null for a file the vault hasn't seen yet, such as
-    # a note created in vJournal, until the push writes it there.
-    vault_path = models.TextField(null=True, blank=True)
-    vault_sha256 = models.CharField(max_length=64, blank=True, default="")
 
     class Meta:
         constraints = [
@@ -121,8 +115,7 @@ class File(SyncTrackedModel):
     #          <----------------
     #              restore()
     #
-    # The owner deletes a list or note, or import_notes finds a note or
-    # attachment gone from the vault. The row, its shares, and its revisions
+    # The owner deletes a list or note. The row, its shares, and its revisions
     # stay so it can be restored; nothing purges deleted files. A deleted file
     # doesn't occupy its name, so restore() can collide with a live file on
     # save (IntegrityError). Both transitions change only this instance; the

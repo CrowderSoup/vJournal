@@ -1,7 +1,7 @@
-"""Opt-in native sync API; legacy /api/vault remains unchanged.
+"""Native sync API.
 
 Authentication mirrors the existing MCP verifier: DOT hash, scope, expiry, active
-user and RFC8707 audience. This API does not accept personal vault-push tokens.
+user and RFC8707 audience.
 All metadata/content reads use the clock lock for a consistent view. Production
 optimization: a materialized snapshot/read transaction rather than a global writer
 lock around storage I/O, without weakening watermark or ACL guarantees.
@@ -432,9 +432,7 @@ def file(request, user, file_id):
                 notes.index_note(current, data)
         notes.resolve_links(current.owner)
         file_key, number = current.id, current.revision
-        owner_key = events.vault_key(current.owner_id)
         transaction.on_commit(lambda: events.publish(file_key, number), robust=True)
-        transaction.on_commit(lambda: events.publish(owner_key, 0), robust=True)
         reconcile(clock)
         return JsonResponse(_document(user, current))
 

@@ -127,7 +127,7 @@ The Django app already has most of what's needed: stable file ids, paths, kind, 
 | POST /api/devices | Register and revoke devices; shown in settings |
 | Tombstones | Keep deleted ids with deleted_at so offline devices learn about deletes |
 
-The existing Obsidian sync is now only a backup, and nobody edits there. It's out of scope and gets retired once the vj daemon is syncing across devices (end of Phase 0).
+The Obsidian vault sync was removed on 2026-11-10. vJournal no longer syncs with Obsidian.
 
 ## Platform specifics
 On desktop the vault is an ordinary folder. On Android the OS controls file access, so "sync files to the device" means exposing the vault through a DocumentsProvider.
@@ -192,6 +192,7 @@ With Tauri, the biggest risk moves from the editor to Android background sync. E
 | 2026-11-08 | App shell: Tauri v2; iOS out of scope | One app for Android and desktop today; CodeMirror 6 handles the note editor |
 | 2026-11-08 | Notes merge on the client with diff3 over the raw text | The server stores each revision as a byte-exact blob (files/<file_id>/<revision>), and NoteMeta, Link and Tag are index-only. Clients can merge text safely, and the server can return any base revision by number. |
 | 2026-11-08 | Obsidian is retired once Phase 0 lands; no bridge work | Obsidian is already backup-only, with no editing there. The vj daemon takes over the backup and cross-device role. |
+| 2026-11-10 | The Obsidian vault sync is removed (server push API, `push_vault.py`, vault baselines, API tokens) | Aaron no longer uses Obsidian. `import_notes` stays for one-time imports, and notes keep their `[[links]]` |
 | 2026-11-08 | No end-to-end encryption | vJournal doesn't hold secrets. MCP, the home-server agent, server-side search and household sharing all need the server to read the text. HTTPS, encryption at rest and device revocation instead. |
 | 2026-11-08 | Attachments sync as ordinary files (kind attachment, files/<uuid>/<revision> in Spaces); 25 MB cap; photos, screenshots and PDFs only | The server already stores attachments this way, so no separate content-addressed store: today's 81 files total about 56 MB. vJournal sets no size limit yet, so 25 MB has to be added; that covers the largest current file (a 10 MB PDF). No audio or video. Android downloads attachments when opened, with a per-folder keep-offline toggle. |
 | 2026-11-08 | .list files on disk are byte-identical to the server's stored markdown | The server stores each list as a strict-format markdown file with a ^id on every item, and re-serializes it on each edit. The client writes exactly the bytes of the latest revision and never reformats them. |

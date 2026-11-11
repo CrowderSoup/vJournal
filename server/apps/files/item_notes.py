@@ -2,7 +2,7 @@
 
 An item links to a note with a [[wikilink]] at the end of its line
 (apps.files.listfmt). The note is an ordinary note: search finds it, it syncs
-to the vault, and it can be opened on its own.
+like any other, and it can be opened on its own.
 
 A note made from an item goes in the list's notes folder, beside the list:
 Trips/Camping trip.list keeps its notes in Trips/Camping trip/. vJournal

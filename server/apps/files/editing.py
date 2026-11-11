@@ -27,9 +27,9 @@ import re
 from dataclasses import dataclass
 
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError
 
-from . import events, notes, permissions
+from . import notes, permissions
 from .models import File, Folder, validate_name
 from .paths import display_path
 from .services import Conflict
@@ -319,8 +319,3 @@ def _relink(owner) -> None:
     # links resolve against the owner's files. In the same transaction, so
     # the index is right as soon as the write returns.
     notes.resolve_links(owner)
-    # Wake the owner's vault sync, so the change reaches their vault in
-    # seconds. robust: a failed announcement never fails the write; the
-    # sync's periodic run catches up.
-    key = events.vault_key(owner.pk)
-    transaction.on_commit(lambda: events.publish(key, 0), robust=True)

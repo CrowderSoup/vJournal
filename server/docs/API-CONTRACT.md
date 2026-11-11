@@ -17,8 +17,7 @@ Everything here is implemented in `server/` and on in production, except what
 | The OAuth device grant under `/o/` | django-oauth-toolkit, with the bridge in `apps/files/native_oauth.py` |
 | Server-side retention GC | Not implemented |
 
-The older `/api/vault/{plan,push,ack,wait}` personal-token protocol is separate and not
-used by this client. The server's design is in [NATIVE-SYNC](NATIVE-SYNC.md).
+The server's design is in [NATIVE-SYNC](NATIVE-SYNC.md).
 
 ## Transport and shared types
 

@@ -30,7 +30,7 @@
                 <summary class="btn danger"><svg class="i"><use href="#i-trash"/></svg>Delete note…</summary>
                 <form method="post" action="{% url 'note-delete' entry.file.id %}">
                   {% csrf_token %}
-                  <p class="muted" style="margin:8px 4px">It goes to Recently deleted, and the vault's copy to .trash. You can bring it back.</p>
+                  <p class="muted" style="margin:8px 4px">It goes to Recently deleted. You can bring it back.</p>
                   <button class="btn solid-danger" type="submit">Delete “{{ title }}”</button>
                 </form>
               </details>
