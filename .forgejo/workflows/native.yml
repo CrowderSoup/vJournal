@@ -1,7 +1,8 @@
 name: rust
 
-# Linux only: the NUC runner has no macOS or Windows hosts. The Windows
-# pipe and macOS socket-path code are no longer exercised in CI.
+# Linux only, in Docker on either runner. No Windows host, and macos.yml
+# builds the app but doesn't run these tests, so the Windows pipe and macOS
+# socket-path code are not exercised in CI.
 on:
   push:
     branches: [main]
@@ -19,7 +20,7 @@ defaults:
 
 jobs:
   test:
-    # The NUC runner's default image, node:22-bookworm: checkout needs Node,
+    # The runners' default image, node:22-bookworm: checkout needs Node,
     # and it has curl and a C compiler for bundled SQLite and ring.
     runs-on: docker
     timeout-minutes: 30

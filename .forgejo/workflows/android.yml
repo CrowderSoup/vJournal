@@ -20,7 +20,9 @@ on:
 
 jobs:
   apk:
-    runs-on: docker
+    # The NUC only: the Android build tools are x86 Linux only, and the
+    # MacBook runner also takes `docker` jobs.
+    runs-on: docker-amd64
     container:
       image: node:24-bookworm
     timeout-minutes: 90
