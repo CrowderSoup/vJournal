@@ -229,6 +229,12 @@ code {
 .round:hover {
   color: var(--teal);
 }
+/* A toggle that's on, like the pin on a pinned note. */
+.round[aria-pressed='true'],
+.round[aria-pressed='true']:hover {
+  background: var(--teal);
+  color: var(--on-teal);
+}
 .round.ghost {
   background: transparent;
   box-shadow: none;
