@@ -17,7 +17,7 @@
           <dl class="props">{% for key, value in properties %}<dt>{{ key }}</dt><dd>{{ value|default:"—" }}</dd>{% endfor %}</dl>
         {% endif %}
         <div class="sheet-actions">
-          <form method="post" action="{% url 'toggle-pin' entry.file.id %}">{% csrf_token %}<button class="btn quiet" type="submit"><svg class="i"><use href="#i-pin"/></svg>{% if pinned %}Unpin from home{% else %}Pin to home{% endif %}</button></form>
+          <form method="post" action="{% url 'toggle-pin' entry.file.id %}">{% csrf_token %}<button class="btn quiet{% if pinned %} pinned{% endif %}" type="submit"><svg class="i"><use href="#i-pin"/></svg>{% if pinned %}Unpin from home{% else %}Pin to home{% endif %}</button></form>
         </div>
         {% if is_owner %}
           <p class="sheet-title">Rename or move</p>

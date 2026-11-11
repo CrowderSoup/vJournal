@@ -891,7 +891,7 @@
                 aria-pressed={pinned}
                 title={pinned ? 'Unpin from home' : 'Pin to home'}
                 onclick={() => void setPins(togglePin(homePins, current!.id))}
-                ><Icon name="pin" tone={pinned ? 'teal' : ''} /></button
+                ><Icon name="pin" /></button
               >{/if}
             {#if note.readonly}<span class="chip copper">Read-only</span
               >{:else}<button
