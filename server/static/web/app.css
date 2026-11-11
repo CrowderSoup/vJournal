@@ -65,7 +65,7 @@ html.drawer-open { overflow: hidden; }
   border: 1px solid var(--line); box-shadow: var(--shadow-md);
 }
 .bottombar a, .bottombar button { width: 48px; height: 48px; border-radius: 50%; border: 0; background: transparent; display: grid; place-items: center; color: var(--ink); cursor: pointer; }
-.bottombar .back { color: var(--ink-subtle); }
+.bottombar [aria-current="page"] { color: var(--teal); background: var(--teal-soft); }
 .bottombar .new { background: var(--teal); color: var(--on-teal); box-shadow: var(--shadow-sm); }
 html.kb .bottombar { display: none; }
 

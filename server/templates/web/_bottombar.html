@@ -1,6 +1,7 @@
-<nav class="bottombar" aria-label="App">
-  <a class="back" href="{% url 'home' %}" data-back aria-label="Back"><svg class="i lg"><use href="#i-back"/></svg></a>
-  <a href="{% url 'search' %}" aria-label="Search"><svg class="i lg"><use href="#i-search"/></svg></a>
+{% with here=request.path %}<nav class="bottombar" aria-label="App">
+  <a href="{% url 'notes' %}" aria-label="Notes"{% if here == '/notes/' or here|slice:':3' == '/n/' or here == '/tags/' or here == '/today' %} aria-current="page"{% endif %}><svg class="i lg"><use href="#i-note"/></svg></a>
+  <a href="{% url 'lists' %}" aria-label="Lists"{% if here == '/lists/' or here|slice:':3' == '/l/' %} aria-current="page"{% endif %}><svg class="i lg"><use href="#i-list"/></svg></a>
   <a class="new" href="{% url 'new' %}" aria-label="New"><svg class="i lg"><use href="#i-plus"/></svg></a>
-  <a href="{% url 'lists' %}" data-drawer-open aria-label="Lists and folders" aria-controls="sidebar"><svg class="i lg"><use href="#i-sidebar"/></svg></a>
-</nav>
+  <a href="{% url 'shared' %}" aria-label="Shared"{% if here == '/shared/' or here|slice:':7' == '/share/' %} aria-current="page"{% endif %}><svg class="i lg"><use href="#i-people"/></svg></a>
+  <a href="{% url 'search' %}" aria-label="Search"{% if here == '/search/' %} aria-current="page"{% endif %}><svg class="i lg"><use href="#i-search"/></svg></a>
+</nav>{% endwith %}

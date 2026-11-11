@@ -46,9 +46,10 @@ def test_home_lists_yours_and_shared(me, aaron, avery):
     services.create_list(aaron, "Groceries")
     theirs = services.create_list(avery, "Art supplies")
     sharing.share(avery, theirs.file, "aaron", "read")
-    page = me.get("/lists/").content.decode()
-    assert "Groceries" in page and "Art supplies" in page
-    assert "avery" in page and "read-only" in page
+    page = me.get("/lists/").content.decode().split('id="main"')[1]
+    assert "Groceries" in page and "Art supplies" not in page  # theirs is under Shared
+    shared = me.get("/shared/").content.decode().split('id="main"')[1]
+    assert 'href="/shared/?path=Shared%2Favery"' in shared and "1 list" in shared
     home = me.get("/").content.decode()
     assert "Groceries" in home and "Art supplies" in home  # quick buttons and the drawer
 
@@ -97,7 +98,7 @@ def test_a_folder_made_inside_another_lands_there(me, aaron):
     resp = me.post("/folders/new", {"name": "Pantry", "parent": str(home.id)})
     pantry = Folder.objects.get(name="Pantry")
     assert pantry.parent == home and pantry.owner == aaron
-    assert resp["Location"] == "/notes/?path=Household%2FPantry"
+    assert resp["Location"] == "/shared/?path=Household%2FPantry"
 
 
 def test_a_name_with_dots_keeps_them(me, aaron):
@@ -329,7 +330,7 @@ def test_share_page_explains_unknown_people(me, groceries):
 def test_folder_share_page(me, aaron, avery):
     home = sharing.create_folder(aaron, "Household")
     page = me.get(f"/share/folder/{home.id}/").content.decode()
-    assert 'href="/notes/?path=Household"' in page  # back to the folder, not home
+    assert 'href="/shared/?path=Household"' in page  # back to the folder, not home
     me.post(f"/share/folder/{home.id}/", {"username": "avery", "role": "edit"})
     assert sharing.shares_of(aaron, home)[0].user == avery
 
@@ -339,3 +340,16 @@ def test_only_the_owner_gets_a_share_page(client, aaron, avery, groceries):
     client.force_login(avery)
     assert client.get(f"/share/list/{groceries.file.id}/").status_code == 404
     assert "Share…" not in client.get(f"/l/{groceries.file.id}/").content.decode()
+
+
+def test_the_shared_tab_lists_what_you_share(me, aaron, avery):
+    household = sharing.create_folder(aaron, "Household")
+    sharing.share(aaron, household, "avery", "edit")
+    groceries = services.create_list(aaron, "Groceries")
+    sharing.share(aaron, groceries.file, "avery", "read")
+    main = me.get("/shared/").content.decode().split('id="main"')[1]
+    you_share = main.split("You share")[1]
+    assert 'href="/shared/?path=Household"' in you_share and "With avery<" in you_share
+    assert f'href="/l/{groceries.file.id}/"' in you_share and "With avery (read-only)" in you_share
+    # Your own shared list stays on the Lists tab too.
+    assert "Groceries" in me.get("/lists/").content.decode()

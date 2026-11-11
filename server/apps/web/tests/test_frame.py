@@ -45,14 +45,14 @@ def test_home_without_notes_is_about_lists(me, aaron):
     page = me.get("/").content.decode()
     assert 'class="wordmark"' in page and 'action="/search/"' in page
     assert "Search lists" in page and "Search notes" not in page
-    assert 'aria-label="Shared with you"' in page and 'aria-label="Tags"' not in page
+    assert 'aria-label="Shared"' in page and 'aria-label="Tags"' not in page
     assert 'class="pill" href="/l/' in page  # Groceries as a quick button
 
 
-def test_home_with_notes_offers_folders_today_and_tags(me, aaron):
+def test_home_with_notes_offers_the_tabs_today_and_tags(me, aaron):
     note(aaron, "Projects/Plan.md")
     page = me.get("/").content.decode()
-    for label in ("Folders", "Today&#x27;s note", "Tags", "Recently changed"):
+    for label in ("Notes", "Lists", "Shared", "Today&#x27;s note", "Tags"):
         assert f'aria-label="{label}"' in page, label
 
 
@@ -87,11 +87,11 @@ def test_list_page_says_who_its_shared_with(me, aaron, avery):
 def test_lists_index_and_new(me, aaron):
     sharing.create_folder(aaron, "Household")
     lists = me.get("/lists/").content.decode()
-    assert "Household" in lists and 'href="/notes/?path=Household"' in lists
+    assert "Household" not in lists.split('id="main"')[1]  # no folders on the Lists tab
     new = me.get("/new").content.decode()
     assert 'action="/lists/new"' in new and 'action="/folders/new"' in new and "Household" in new
     resp = me.post("/folders/new", {"name": "Trips"})
-    assert resp["Location"] == "/lists/"
+    assert resp["Location"] == "/shared/?path=Trips"
 
 
 def test_failed_creates_go_back_to_new(me, aaron):
@@ -176,22 +176,29 @@ def test_tags_page_counts_notes(me, aaron, avery):
 def test_daily_notes_read_as_dates_newest_first(me, aaron):
     note(aaron, "Daily/2026/11/05.md")
     note(aaron, "Daily/2026/11/06.md")
-    page = me.get("/notes/?path=Daily/2026/11").content.decode()
+    page = me.get("/shared/?path=Daily/2026/11").content.decode()
     main = page.split('id="main"')[1]
     assert main.index("Friday, Nov 6") < main.index("Thursday, Nov 5")
 
 
-def test_the_drawer_lists_top_level_folders_only(me, aaron):
+def test_the_drawer_and_the_bar_have_the_tabs_and_no_folders(me, aaron):
     plan = note(aaron, "Projects/Gerald/Plan.md")
-    note(aaron, "Personal/Gift ideas.md")
-    sharing.create_folder(aaron, "Household")  # empty, still listed
     page = me.get(f"/n/{plan.id}/").content.decode()
     drawer = page.split('id="sidebar"')[1].split("</nav>")[0]
-    for name in ("Projects", "Personal", "Household"):
-        assert f'href="/notes/?path={name}"' in drawer, name
-    assert "Gerald" not in drawer and "Plan" not in drawer and "Gift ideas" not in drawer
-    folder = me.get("/notes/?path=Projects/Gerald").content.decode()
-    assert 'href="/notes/?path=Projects" aria-current="page"' in folder.split('id="sidebar"')[1].split("</nav>")[0]
+    assert "Projects" not in drawer and "?path=" not in drawer
+    for url in ("/notes/", "/lists/", "/shared/"):
+        assert f'href="{url}"' in drawer, url
+    bar = page.split('class="bottombar"')[1].split("</nav>")[0]
+    assert 'href="/notes/" aria-label="Notes" aria-current="page"' in bar  # a note is on the Notes tab
+
+
+def test_the_notes_tab_is_flat_newest_first(me, aaron):
+    older = note(aaron, "Projects/Gerald/Plan.md")
+    File.objects.filter(pk=older.pk).update(updated_at=timezone.now() - datetime.timedelta(days=2))
+    note(aaron, "Inbox.md")
+    main = me.get("/notes/").content.decode().split('id="main"')[1]
+    assert main.index("Inbox") < main.index("Plan") and "Projects" not in main and "Gerald" not in main
+    assert me.get("/notes/?path=Projects")["Location"] == "/shared/?path=Projects"
 
 
 def test_note_page_has_an_outline(me, aaron):
@@ -249,11 +256,9 @@ def nested(aaron):
     return projects, vtodo
 
 
-def test_lists_index_shows_only_top_level_folders(me, nested):
-    page = me.get("/lists/").content.decode()
-    folders = page.split('id="main"')[1].split(">Folders<")[1]
-    assert 'href="/notes/?path=Projects"' in folders
-    assert "vTodo" not in folders and "vJournal<" not in folders
+def test_the_lists_tab_shows_every_list_of_yours_flat(me, nested):
+    main = me.get("/lists/").content.decode().split('id="main"')[1]
+    assert "Launch checklist" in main and "Projects" not in main
 
 
 def test_the_picker_offers_top_level_folders(me, nested):
@@ -268,19 +273,19 @@ def test_new_list_here_preselects_a_deeper_folder(me, nested):
 
 
 def test_a_folder_shows_its_subfolders_lists_and_notes(me, nested):
-    page = me.get("/notes/?path=Projects").content.decode()
+    page = me.get("/shared/?path=Projects").content.decode()
     main = page.split('id="main"')[1]
     assert "?path=Projects%2FvTodo" in main or "?path=Projects/vTodo" in main
     assert "1 list" in main and "1 note" in main  # what's inside each subfolder
     assert "Ideas" in main and "Launch checklist" not in main  # only this level
     assert "New here" in main and "Share…" in main
-    deeper = me.get("/notes/?path=Projects/vTodo").content.decode().split('id="main"')[1]
+    deeper = me.get("/shared/?path=Projects/vTodo").content.decode().split('id="main"')[1]
     assert "Launch checklist" in deeper
 
 
 def test_an_empty_folder_opens(me, aaron):
     household = sharing.create_folder(aaron, "Household")
-    page = me.get("/notes/?path=Household").content.decode()
+    page = me.get("/shared/?path=Household").content.decode()
     assert "Nothing in Household yet" in page and f"/new?folder={household.id}" in page
 
 
@@ -288,11 +293,11 @@ def test_a_folder_shared_to_view_has_no_add_or_share(client, aaron, avery, neste
     projects, _ = nested
     sharing.share(aaron, projects, "avery", "read")
     client.force_login(avery)
-    page = client.get("/notes/?path=Shared/aaron/Projects").content.decode()
+    page = client.get("/shared/?path=Shared/aaron/Projects").content.decode()
     main = page.split('id="main"')[1].split("</main>")[0]
     assert "Ideas" in main and "New list" not in main and "Share…" not in main
 
 
 def test_someone_elses_folder_is_404(client, avery, nested):
     client.force_login(avery)
-    assert client.get("/notes/?path=Shared/aaron/Projects").status_code == 404
+    assert client.get("/shared/?path=Shared/aaron/Projects").status_code == 404

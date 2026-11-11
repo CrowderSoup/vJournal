@@ -3,7 +3,7 @@
 {% block body_class %}scene{% endblock %}
 {% block topbar %}
   <div class="topbar">
-    <a class="round" href="{% url 'lists' %}" data-drawer-open aria-label="Lists and folders" aria-controls="sidebar"><svg class="i"><use href="#i-sidebar"/></svg></a>
+    <a class="round" href="{% url 'lists' %}" data-drawer-open aria-label="Menu" aria-controls="sidebar"><svg class="i"><use href="#i-sidebar"/></svg></a>
     <span class="title">Home</span>
     <details class="sheet">
       <summary class="round" aria-label="More"><svg class="i"><use href="#i-more"/></svg></summary>
@@ -11,7 +11,6 @@
         <p class="sheet-title">vJournal</p>
         <p class="muted" style="margin:0">Signed in as {{ user.get_full_name|default:user.username }}.</p>
         <div class="sheet-actions">
-          <a class="btn quiet" href="{% url 'lists' %}"><svg class="i"><use href="#i-folder"/></svg>Lists and folders</a>
           <a class="btn quiet" href="{% url 'deleted' %}"><svg class="i"><use href="#i-restore"/></svg>Recently deleted</a>
           <form method="post" action="{% url 'logout' %}">{% csrf_token %}<button class="btn quiet" type="submit"><svg class="i"><use href="#i-logout"/></svg>Sign out</button></form>
         </div>

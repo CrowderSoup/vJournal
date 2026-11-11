@@ -19,7 +19,7 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError
-from django.db.models import Count, Min
+from django.db.models import Count, Min, Q
 from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import redirect, render
 from django.template.loader import render_to_string
@@ -31,7 +31,7 @@ from django.views.decorators.http import require_POST
 
 from apps.files import daily, editing, item_notes, listfmt, notefmt, permissions, reading, services, sharing
 from apps.files import search as note_search
-from apps.files.models import File, Folder, NoteMeta, Tag
+from apps.files.models import File, Folder, NoteMeta, Share, Tag
 from apps.files.notes import content_type_for, note_title
 from apps.files.paths import PathNotFound, display_path, resolve_folder
 from apps.files.storage import get_store, revision_key
@@ -49,17 +49,17 @@ def home(request):
     shell = Shell(request)
     if shell.has_notes:
         shortcuts = [
-            {"label": "Folders", "icon": "folder", "url": reverse("notes")},
+            {"label": "Notes", "icon": "note", "url": reverse("notes")},
             {"label": "Lists", "icon": "list", "url": reverse("lists")},
+            {"label": "Shared", "icon": "people", "url": reverse("shared")},
             {"label": "Today's note", "icon": "calendar", "url": reverse("today")},
             {"label": "Tags", "icon": "hash", "url": reverse("tags")},
-            {"label": "Recently changed", "icon": "clock", "url": reverse("search")},
         ]
     else:
         shortcuts = [
             {"label": "Lists", "icon": "list", "url": reverse("lists")},
             {"label": "New list", "icon": "plus", "url": reverse("new") + "#list"},
-            {"label": "Shared with you", "icon": "people", "url": reverse("lists") + "#shared"},
+            {"label": "Shared", "icon": "people", "url": reverse("shared")},
             {"label": "Recently deleted", "icon": "restore", "url": reverse("deleted")},
         ]
     return render(request, "web/home.html", {"shell": shell, "shortcuts": shortcuts, "quick_lists": shell.lists[: 2 if shell.has_notes else 3]})
@@ -67,19 +67,10 @@ def home(request):
 
 @login_required
 def lists_index(request):
-    entries = sharing.visible_files(request.user)
-    return render(
-        request,
-        "web/lists.html",
-        {
-            "own": [e for e in entries if e.role == permissions.OWNER],
-            "shared": [e for e in entries if e.role != permissions.OWNER],
-            # Top-level folders only; the folder page goes deeper.
-            "own_folders": sorted(
-                Folder.objects.filter(owner=request.user, parent__isnull=True), key=lambda f: f.name.lower()
-            ),
-        },
-    )
+    """The Lists tab: your lists, wherever they're kept. Lists shared with
+    you are under Shared."""
+    own = [e for e in sharing.visible_files(request.user) if e.role == permissions.OWNER]
+    return render(request, "web/lists.html", {"own": sorted(own, key=lambda e: e.file.name.lower())})
 
 
 @login_required
@@ -124,10 +115,7 @@ def create_folder(request):
     except IntegrityError:
         messages.error(request, "There's already a folder with that name there.")
         return redirect(_new_url(parent))
-    if created.parent_id is None:
-        messages.success(request, "Folder created. Share it from Lists and folders.")
-        return redirect("lists")
-    messages.success(request, "Folder created.")
+    messages.success(request, "Folder created. Share it to share everything in it.")
     return redirect(_folder_url(request.user, created))
 
 
@@ -387,24 +375,116 @@ def tags(request):
     return render(request, "web/tags.html", {"tags": list(rows)})
 
 
+NOTES_PAGE = 100
+
+
 @login_required
 def notes_home(request):
-    """A folder: its subfolders, then the lists and notes directly in it.
-    One level at a time; tap a folder to go into it. The top level is every
-    top-level folder you can open. Searching lives at /search/; old links
-    with ?q= or ?tag= go there."""
+    """The Notes tab: your notes and files, flat, most recently changed
+    first. Browse further with search, tags and links. Folders only show
+    under Shared, so an old ?path= link goes there. Searching lives at
+    /search/; old links with ?q= or ?tag= go there."""
     if request.GET.get("q") or request.GET.get("tag"):
         return redirect(reverse("search") + "?" + request.GET.urlencode())
+    if folder := request.GET.get("path", "").strip().strip("/"):
+        return redirect(_shared_url(folder))
+    own = [
+        e
+        for e in sharing.visible_files(request.user, kinds=(File.Kind.NOTE, File.Kind.ATTACHMENT))
+        if e.role == permissions.OWNER
+    ]
+    own.sort(key=lambda e: e.file.updated_at, reverse=True)
+    try:
+        page = max(1, int(request.GET.get("page", "1")))
+    except ValueError:
+        page = 1
+    shown = own[(page - 1) * NOTES_PAGE : page * NOTES_PAGE]
+    titles = dict(
+        NoteMeta.objects.filter(file_id__in=[e.file.id for e in shown]).values_list("file_id", "frontmatter")
+    )
+    rows = [
+        {
+            "url": reverse("note" if e.file.kind == File.Kind.NOTE else "attachment", args=[e.file.id]),
+            "kind": e.file.kind,
+            "title": display_title(e.path, note_title(e.file, titles.get(e.file.id) or {}))
+            if e.file.kind == File.Kind.NOTE
+            else e.file.name,
+            "updated_at": e.file.updated_at,
+        }
+        for e in shown
+    ]
+    return render(
+        request,
+        "web/notes.html",
+        {
+            "rows": rows,
+            "count": len(own),
+            "page": page,
+            "next_page": page + 1 if page * NOTES_PAGE < len(own) else None,
+            "prev_page": page - 1 if page > 1 else None,
+        },
+    )
+
+
+@login_required
+def shared(request):
+    """The Shared tab. Without ?path=: what's shared with you, one row per
+    person, and what you share. With ?path=: a folder, one level at a time,
+    the only place folders show."""
+    user = request.user
     folder = request.GET.get("path", "").strip().strip("/")
+    if folder:
+        return _folder_page(request, folder)
+
+    entries = sharing.visible_files(user, kinds=(File.Kind.LIST, File.Kind.NOTE, File.Kind.ATTACHMENT))
+    people: dict[str, dict[str, int]] = {}
+    for entry in entries:
+        if entry.role != permissions.OWNER:
+            c = people.setdefault(entry.file.owner.username, {"list": 0, "note": 0, "attachment": 0})
+            c[entry.file.kind] += 1
+    for _, path in sharing.addable_folders(user):
+        if path.startswith(sharing.SHARED_ROOT + "/"):
+            people.setdefault(path.split("/")[1], {"list": 0, "note": 0, "attachment": 0})
+    with_you = [
+        {"name": name, "url": _shared_url(f"{sharing.SHARED_ROOT}/{name}"), "summary": _summary(c["list"], c["note"])}
+        for name, c in sorted(people.items(), key=lambda kv: kv[0].lower())
+    ]
+
+    by_target: dict = {}
+    shares = (
+        Share.objects.filter(Q(file__owner=user, file__deleted_at__isnull=True) | Q(folder__owner=user))
+        .select_related("file", "folder", "user")
+        .order_by("user__username")
+    )
+    for share in shares:
+        target = share.target
+        row = by_target.get(target.pk)
+        if row is None:
+            if share.file_id:
+                kind = target.kind
+                name = target.name.removesuffix(".list") if kind == File.Kind.LIST else target.name.removesuffix(".md")
+                url = reverse("list" if kind == File.Kind.LIST else "note", args=[target.id])
+            else:
+                kind, name, url = "folder", target.name, _shared_url(target.path)
+            row = by_target[target.pk] = {"kind": kind, "name": name, "url": url, "people": []}
+        row["people"].append(share.user.username + (" (read-only)" if share.role == Share.Role.READ else ""))
+    you_share = sorted(by_target.values(), key=lambda r: r["name"].lower())
+    for row in you_share:
+        row["people"] = ", ".join(row["people"])
+    return render(request, "web/shared.html", {"with_you": with_you, "you_share": you_share})
+
+
+def _folder_page(request, folder: str):
+    """A folder: its subfolders, then the lists and notes directly in it."""
     user = request.user
     entries = sharing.visible_files(user, kinds=(File.Kind.LIST, File.Kind.NOTE))
     # Folders count even when empty: a new Household folder has nothing in it yet.
     folder_paths = [path for _, path in sharing.addable_folders(user)]
-    prefix = f"{folder}/" if folder else ""
+    prefix = f"{folder}/"
 
     counts: dict[str, dict[str, int]] = {}
     for path in folder_paths:
-        if path.startswith(prefix) and path != folder:
+        if path.startswith(prefix):
             counts.setdefault(path[len(prefix) :].split("/", 1)[0], {"list": 0, "note": 0})
     lists_here, notes_here = [], []
     for entry in entries:
@@ -419,14 +499,12 @@ def notes_home(request):
         else:
             notes_here.append(entry)
 
-    current = None
-    if folder:
-        try:
-            current = resolve_folder(user, folder)
-        except PathNotFound:
-            current = None
-        if current is None and not counts and not lists_here and not notes_here:
-            raise Http404
+    try:
+        current = resolve_folder(user, folder)
+    except PathNotFound:
+        current = None
+    if current is None and not counts and not lists_here and not notes_here:
+        raise Http404
 
     titles = dict(NoteMeta.objects.filter(file_id__in=[e.file.id for e in notes_here]).values_list("file_id", "frontmatter"))
     # Dated notes (a daily folder) newest first, then the rest by title.
@@ -453,25 +531,40 @@ def notes_home(request):
         key=lambda n: n["title"].lower(),
     )
     subfolders = [
-        {"name": name, "path": f"{prefix}{name}", "summary": _summary(c["list"], c["note"])}
-        for name, c in sorted(counts.items(), key=lambda kv: (kv[0] == sharing.SHARED_ROOT, kv[0].lower()))
+        {"name": name, "url": _shared_url(f"{prefix}{name}"), "summary": _summary(c["list"], c["note"])}
+        for name, c in sorted(counts.items(), key=lambda kv: kv[0].lower())
     ]
+    crumbs = _crumbs(folder)
+    parent = crumbs[-2][1] if len(crumbs) > 1 else ""
     return render(
         request,
-        "web/notes.html",
+        "web/folder.html",
         {
             "folder": folder,
-            "name": folder.rsplit("/", 1)[-1] if folder else "Folders",
-            "crumbs": _crumbs(folder),
+            "name": folder.rsplit("/", 1)[-1],
+            "back_url": _shared_url(parent),
+            "crumbs": [(name, _shared_url(path)) for name, path in crumbs],
             "subfolders": subfolders,
             "lists": sorted(lists_here, key=lambda e: e.file.name.lower()),
             "notes": notes,
             "current": current,
-            "can_add": current is None and not folder or (current is not None and permissions.can_add_to_folder(user, current)),
+            "can_add": current is not None and permissions.can_add_to_folder(user, current),
             "can_share": current is not None and current.owner_id == user.pk,
             "empty": not subfolders and not lists_here and not notes,
         },
     )
+
+
+def _in_shared(path: str) -> bool:
+    return path == sharing.SHARED_ROOT or path.startswith(sharing.SHARED_ROOT + "/")
+
+
+def _shared_url(path: str) -> str:
+    """The Shared tab, or a folder in it. Shared and Shared/<owner> are the
+    tab itself and a person's top level."""
+    if not path or path == sharing.SHARED_ROOT:
+        return reverse("shared")
+    return reverse("shared") + "?" + urllib.parse.urlencode({"path": path})
 
 
 def _summary(lists: int, notes: int) -> str:
@@ -531,8 +624,8 @@ def note_detail(request, file_id):
             "tags": list(Tag.objects.filter(file=file).values_list("name", flat=True)),
             "backlinks": backlinks,
             "links_out": links_out,
-            "folder": folder,
-            "crumbs": _crumbs(folder),
+            "back_url": _shared_url(folder) if _in_shared(entry.path) else reverse("notes"),
+            "crumbs": [(name, _shared_url(path)) for name, path in _crumbs(folder)] if _in_shared(entry.path) else [],
             "can_edit": entry.role in (permissions.OWNER, permissions.EDIT),
             "is_owner": entry.role == permissions.OWNER,
             "path_without_md": entry.path.removesuffix(".md"),
@@ -648,7 +741,7 @@ def note_delete(request, file_id):
         messages.error(request, _message(exc))
         return redirect("note", file_id=entry.file.id)
     messages.success(request, "Note deleted. Find it in Recently deleted to bring it back.")
-    return redirect(reverse("notes") + (f"?path={urllib.parse.quote(folder)}" if folder else ""))
+    return redirect(_shared_url(folder) if _in_shared(entry.path) else reverse("notes"))
 
 
 @login_required
@@ -887,7 +980,7 @@ def _new_url(folder) -> str:
 
 
 def _folder_url(user, folder) -> str:
-    return reverse("notes") + "?" + urllib.parse.urlencode({"path": display_path(user, folder)})
+    return _shared_url(display_path(user, folder))
 
 
 def _editor_page(request, entry, text, revision, *, status=200, **extra):

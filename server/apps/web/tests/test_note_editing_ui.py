@@ -151,7 +151,7 @@ def test_move_and_delete_and_restore(me, plan):
     assert plan.path == "Archive/Old plan.md"
 
     resp = me.post(f"/n/{plan.id}/delete")
-    assert resp["Location"] == "/notes/?path=Archive"
+    assert resp["Location"] == "/notes/"
     deleted = me.get("/deleted").content.decode()
     assert "Old plan" in deleted and f"/n/{plan.id}/restore" in deleted
     assert me.post(f"/n/{plan.id}/restore")["Location"] == f"/n/{plan.id}/"

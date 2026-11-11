@@ -863,6 +863,17 @@ dialog.sheet::before {
   color: var(--ink);
   box-shadow: var(--shadow-sm);
 }
+.drawer-tabs {
+  display: flex;
+  margin: 0 0 8px;
+}
+.drawer-tabs button {
+  flex: 1;
+  padding: 0 8px;
+}
+.empty-tab {
+  margin: 4px 8px;
+}
 .notice {
   display: grid;
   gap: 10px;
