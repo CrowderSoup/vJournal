@@ -3,7 +3,7 @@
 import pytest
 from django.core.exceptions import PermissionDenied, ValidationError
 
-from apps.files import editing, item_notes, notes, services, sharing, tags
+from apps.files import editing, notes, services, sharing, tags
 from apps.files.models import File, Folder, Tag
 from apps.files.paths import folder_tag, sync_path
 from apps.files.storage import get_store
@@ -171,11 +171,11 @@ def test_a_folder_someone_still_shares_stays(aaron, avery, rosa, household):
     assert Folder.objects.filter(pk=kids.pk).exists()
 
 
-def test_a_lists_item_notes_stay_with_it(aaron, avery):
+def test_a_lists_old_item_notes_folder_stays_with_it(aaron, avery):
     home = sharing.create_folder(aaron, "Trips", usernames=["avery"])
     trip = services.create_list(aaron, "Camping", folder=home)
-    state = services.edit_list(aaron, trip.file.id, [{"op": "add", "text": "Tent"}])
-    note = item_notes.note_for_item(aaron, trip.file.id, state.doc.items[0].id)
+    old = Folder.objects.create(owner=aaron, parent=home, name="Camping", notes_for=trip.file)
+    note = notes.create_file(aaron, old, "Tent.md", b"", author=aaron, ops=[])
 
     sharing.unshare(aaron, home, "avery")
     note.refresh_from_db()

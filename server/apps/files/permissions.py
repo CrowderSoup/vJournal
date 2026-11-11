@@ -6,10 +6,12 @@ tools. A person's role on a file is the strongest of:
 - owner, if it's theirs;
 - a share on the file itself;
 - a share on its folder or any folder above it;
-- a share on a list, for that list's notes folder and everything in it
-  (the folder vJournal made for the list's item notes; see
-  Folder.notes_for). A note attached to a shared list's item opens for
-  everyone the list is shared with, as they hold the list.
+- for a note on a list item (File.item_list: its frontmatter names one of
+  its owner's lists), the role on that list, however it's held. A note
+  attached to a shared list's item opens for everyone the list is shared
+  with, as they hold the list;
+- the same for everything in a list's old item-notes folder
+  (Folder.notes_for), until flatten_folders converts those notes.
 
 Roles are worked out on every request, so removing a share takes effect
 immediately.
@@ -68,7 +70,18 @@ def grant_role(user, file) -> str | None:
 
     direct = Share.objects.filter(user=user, file=file).values_list("role", flat=True)
     inherited = folder_role(user, file.folder) if file.folder_id else None
-    return strongest(None, inherited, *direct)
+    return strongest(None, inherited, item_list_role(user, file), *direct)
+
+
+def item_list_role(user, file) -> str | None:
+    """For a note on a list item: the role on the list. Only a list of the
+    note's own owner counts, so naming someone else's list shares nothing."""
+    if file.item_list_id is None:
+        return None
+    from .models import File
+
+    lst = File.objects.filter(pk=file.item_list_id, owner_id=file.owner_id, kind=File.Kind.LIST).first()
+    return file_role(user, lst) if lst is not None else None
 
 
 def can_read(user, file) -> bool:

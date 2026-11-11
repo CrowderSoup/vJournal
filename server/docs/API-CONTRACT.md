@@ -128,7 +128,8 @@ real OAuth or production multi-user isolation. It must only listen on loopback.
   is `Shared/<owner>/<folders>/<name>` for everyone, its owner too. The path starts at the
   outermost folder with a share, so an unshared folder never shows. A file shared on its own
   is `Shared/<owner>/<name>` to the people it's shared with, and stays in `Notes/` or `Lists/`
-  for its owner. A PUT to any other path, a list outside `Lists/`, a note or attachment
+  for its owner. So is a note on a list item (frontmatter `list: "[[<list>]]"` naming one
+  of its owner's lists), for whoever holds the list. A PUT to any other path, a list outside `Lists/`, a note or attachment
   outside `Notes/`, or a subfolder of either is 422. New files and folders under `Shared/` go
   inside an existing shared folder (owner, or an editor of it). The client leaves a local file
   that fits none of these where it is, unsynced (`vj_sync::engine::fits_layout`).

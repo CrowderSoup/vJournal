@@ -14,14 +14,20 @@ Links resolve the way Obsidian resolves them, among the owner's live files:
 
 1. `./x` and `../x` are relative to the linking note's folder.
 2. A link without an extension means the .md note first, then a file with
-   exactly that name ([[photo.png]], or an attachment with no extension).
+   exactly that name ([[photo.png]], or an attachment with no extension),
+   then a list ([[Groceries]] for Groceries.list).
 3. A full path from the vault root wins ([[Projects/Plan]]).
 4. Otherwise any file whose path ends with the link ([[Plan]] or
    [[Projects/Plan]] for Work/Projects/Plan.md). If several match, the one in
    the linking note's folder, then the shortest path.
 
 Matching ignores case. A link that matches nothing is kept with no target,
-and resolve_links() picks it up once the file exists.
+and resolve_links() picks it up once the file exists. A link that names a
+folder the file isn't in resolves by name, when only one file has it.
+
+A note whose frontmatter says `list: "[[Groceries]]"` is a note on one of
+that list's items. resolve_links() records the list (File.item_list) when
+it's the note owner's own, and the note is then shared with the list.
 """
 
 from __future__ import annotations
@@ -37,7 +43,7 @@ from dataclasses import dataclass
 
 from django.contrib.postgres.search import SearchVector
 from django.db import connection, transaction
-from django.db.models import TextField, Value
+from django.db.models import Q, TextField, Value
 from django.utils import timezone
 
 from . import names, notefmt, semantic
@@ -46,6 +52,9 @@ from .services import Conflict, sha256
 from .storage import MARKDOWN, get_store, revision_key
 
 NOTE_SUFFIX = ".md"
+LIST_SUFFIX = ".list"
+# The frontmatter key that names an item note's list.
+LIST_KEY = "list"
 KINDS = (File.Kind.NOTE, File.Kind.ATTACHMENT)
 # Postgres text search configuration: English stemming, so "running" finds "run".
 SEARCH_CONFIG = "english"
@@ -224,7 +233,42 @@ def resolve_links(owner) -> int:
             link.target_id = target_id
             changed.append(link)
     Link.objects.bulk_update(changed, ["target"], batch_size=500)
+    _resolve_item_lists(owner, resolver, folders)
     return len(changed)
+
+
+def list_link(frontmatter: dict) -> str | None:
+    """What an item note's `list: "[[Groceries]]"` links to, or None. An
+    unquoted [[Groceries]] reads as a list in a list, and counts too."""
+    value = frontmatter.get(LIST_KEY)
+    if isinstance(value, list) and len(value) == 1 and isinstance(value[0], list) and len(value[0]) == 1:
+        value = f"[[{value[0][0]}]]"
+    if not isinstance(value, str):
+        return None
+    m = _LIST_LINK.fullmatch(value.strip())
+    return m.group(1).strip() if m else None
+
+
+_LIST_LINK = re.compile(r"\[\[([^\]|#]+)(?:[#|][^\]]*)?\]\]")
+
+
+def _resolve_item_lists(owner, resolver: LinkResolver, folders: dict) -> None:
+    """Point each of the owner's notes at the list its frontmatter names, if
+    that's one of the owner's lists. Saved one by one, so the sync journal
+    sees who gains or loses the note."""
+    named = dict(
+        NoteMeta.objects.filter(file__owner=owner, frontmatter__has_key=LIST_KEY).values_list("file_id", "frontmatter")
+    )
+    notes = File.objects.filter(owner=owner, kind=File.Kind.NOTE).filter(
+        Q(pk__in=named.keys()) | Q(item_list__isnull=False)
+    )
+    for note in notes.select_related("folder"):
+        target = list_link(named.get(note.pk) or {})
+        found = resolver.resolve(target, file_path(note, folders)) if target else None
+        list_id = found.pk if found is not None and found.kind == File.Kind.LIST else None
+        if note.item_list_id != list_id:
+            note.item_list_id = list_id
+            note.save(update_fields=["item_list"])
 
 
 class LinkResolver:
@@ -260,7 +304,9 @@ class LinkResolver:
         wanted = wanted.strip("/")
         if not wanted:
             return None
-        candidates = [wanted] if wanted.lower().endswith(NOTE_SUFFIX) else [wanted + NOTE_SUFFIX, wanted]
+        candidates = (
+            [wanted] if wanted.lower().endswith(NOTE_SUFFIX) else [wanted + NOTE_SUFFIX, wanted, wanted + LIST_SUFFIX]
+        )
         for candidate in candidates:
             if exact := self._by_path.get(_fold(candidate)):
                 return _best(exact, candidate, source_dir)

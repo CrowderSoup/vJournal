@@ -168,7 +168,9 @@ def _item_note(request, file_id):
         messages.error(request, _message(exc))
         return redirect("list", file_id=file_id)
     url = reverse("note", args=[note.id])
-    return redirect(f"{url}?edit=1" if note.revision == 1 and not get_store().get(note.storage_key).strip() else url)
+    text = get_store().get(note.storage_key).decode("utf-8", errors="replace")
+    empty = not text[notefmt.split_frontmatter(text)[1] :].strip()  # just its `list:` line
+    return redirect(f"{url}?edit=1" if note.revision == 1 and empty else url)
 
 
 @login_required

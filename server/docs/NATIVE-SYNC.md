@@ -40,7 +40,7 @@ a native request constructs its feed/snapshot.
 
 **Scaling (#42):** tracked writes mark the files they touch
 and the outermost `sync_atomic` reconciles only those (a folder stands for everything
-under it, a list for its item-notes folders), with bulk journal writes. Writes that
+under it, a list for the notes on its items), with bulk journal writes. Writes that
 bypass the tracked models are caught up by `reconcile_native_sync`, which deploys run
 in 200-file chunks. Each person's journal image follows the explicit
 `syncjournal.transition` table (UNSEEN -> VISIBLE <-> DELETED, either -> REVOKED and

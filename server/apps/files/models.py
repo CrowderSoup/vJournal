@@ -43,8 +43,9 @@ class Folder(SyncTrackedModel):
     parent = models.ForeignKey("self", null=True, blank=True, on_delete=models.CASCADE, related_name="children")
     name = models.CharField(max_length=255, validators=[validate_name])
     created_at = models.DateTimeField(auto_now_add=True)
-    # Set when vJournal made this folder to hold a list's item notes. It
-    # then goes where the list goes: whoever the list is shared with gets
+    # Set when vJournal made this folder to hold a list's item notes, before
+    # item notes named their list in their frontmatter (File.item_list). Until
+    # flatten_folders converts them, the folder goes where the list goes: whoever the list is shared with gets
     # the same access here (apps.files.permissions). Only ever set on a
     # folder vJournal created, never on one that already existed, so a
     # list can't pull someone's folder into a share by having its name.
@@ -93,6 +94,14 @@ class File(SyncTrackedModel):
     # The file's lifecycle: null while it's live, the time it was deleted
     # otherwise. Change it only through soft_delete() and restore().
     deleted_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    # For a note on a list item: the list its frontmatter `list: "[[...]]"`
+    # names, when that list has the same owner. The note then goes where the
+    # list goes: whoever the list is shared with gets the same access to it
+    # (apps.files.permissions). Worked out from the text by
+    # notes.resolve_links, never set by hand.
+    item_list = models.ForeignKey(
+        "self", null=True, blank=True, on_delete=models.SET_NULL, related_name="item_notes"
+    )
 
     class Meta:
         constraints = [

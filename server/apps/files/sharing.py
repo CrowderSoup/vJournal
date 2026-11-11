@@ -18,6 +18,7 @@ from .syncjournal import sync_atomic
 from dataclasses import dataclass
 
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.db.models import F
 
 from . import permissions
 from .models import File, Folder, Share, validate_name
@@ -119,6 +120,16 @@ def visible_files(user, kinds=(File.Kind.LIST,)) -> list[Entry]:
     folder_roles = _folder_roles_for(user)
     live = File.objects.filter(deleted_at__isnull=True, kind__in=kinds)
     shared = live.filter(pk__in=direct.keys()) | live.filter(folder_id__in=folder_roles.keys())
+    list_roles = {}
+    if File.Kind.NOTE in kinds:
+        # Notes on the items of lists they hold, wherever those notes are.
+        lists = File.objects.filter(kind=File.Kind.LIST, deleted_at__isnull=True).exclude(owner=user)
+        reachable = lists.filter(pk__in=direct.keys()) | lists.filter(folder_id__in=folder_roles.keys())
+        list_roles = {
+            lst.pk: permissions.strongest(None, direct.get(lst.pk), folder_roles.get(lst.folder_id))
+            for lst in reachable.distinct()
+        }
+        shared = shared | live.filter(item_list_id__in=list_roles.keys(), owner=F("item_list__owner"))
     shared = list(shared.exclude(owner=user).select_related("owner").distinct())
 
     # Every path at once, rather than walking parents file by file: an
@@ -126,7 +137,9 @@ def visible_files(user, kinds=(File.Kind.LIST,)) -> list[Entry]:
     paths = display_paths(user, own + shared)
     entries = [Entry(file=f, path=paths[f.pk], role=permissions.OWNER) for f in own]
     for f in shared:
-        role = permissions.strongest(None, direct.get(f.id), folder_roles.get(f.folder_id))
+        role = permissions.strongest(
+            None, direct.get(f.id), folder_roles.get(f.folder_id), list_roles.get(f.item_list_id)
+        )
         entries.append(Entry(file=f, path=paths[f.pk], role=role))
 
     entries.sort(key=lambda e: (e.path.startswith(SHARED_ROOT + "/"), e.path.lower()))

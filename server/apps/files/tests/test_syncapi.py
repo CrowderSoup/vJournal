@@ -745,3 +745,22 @@ def test_editors_add_inside_a_shared_folder_and_readers_cant(owner, reader):
     # Someone else's unshared folder looks like nothing.
     Folder.objects.create(owner=owner, name="Private")
     assert write(authenticated(editor), uuid.uuid4(), path="Shared/native-owner/Private/N.md").status_code == 403
+
+
+def test_renaming_a_list_keeps_the_notes_on_its_items(owner):
+    from apps.files import item_notes, listfmt
+
+    state = services.create_list(owner, "Camping")
+    state = services.edit_list(owner, state.file.id, [{"op": "add", "text": "Tent"}])
+    note = item_notes.note_for_item(owner, state.file.id, state.doc.items[0].id)
+    c = authenticated(owner)
+    image = c.get(f"/api/files/{state.file.id}").json()["meta"]
+    raw = listfmt.serialize(services.get_list(owner, state.file.id).doc)
+    meta = meta_of(
+        write(c, state.file.id, path="Lists/Beach.list", kind="list", text=raw,
+              revision=image["revision"], version=image["version"])
+    )
+    assert meta["path"] == "Lists/Beach.list"
+    note.refresh_from_db()
+    assert get_store().get(note.storage_key).decode() == '---\nlist: "[[Beach]]"\n---\n'
+    assert note.item_list_id == state.file.id

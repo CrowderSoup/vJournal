@@ -28,7 +28,7 @@ from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from oauth2_provider.models import get_access_token_model, get_refresh_token_model
 
-from . import editing, events, listfmt, names, notes, permissions
+from . import editing, events, item_notes, listfmt, names, notes, permissions
 from .models import (
     ChangeLog,
     File,
@@ -412,16 +412,20 @@ def file(request, user, file_id):
                         current, current.revision, data, user, [{"op": "sync_write"}]
                     )
                     fields.append("revision")
+                renamed_from = None
                 if (
                     current.folder_id != (folder.pk if folder else None)
                     or current.name != name
                 ):
+                    renamed_from = current.name if current.name != name else None
                     current.folder, current.name = folder, name
                     fields += ["folder", "name"]
                 if current.restore():
                     fields.append("deleted_at")
                 if fields:
                     current.save(update_fields=fields + ["updated_at"])
+                if renamed_from and kind == File.Kind.LIST:
+                    item_notes.relabel(current, renamed_from, author=user)
             if kind == File.Kind.NOTE:
                 notes.index_note(current, data)
         notes.resolve_links(current.owner)

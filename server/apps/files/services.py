@@ -160,8 +160,16 @@ def restore_list(user, file_id) -> ListState:
             raise File.DoesNotExist
         if not file.restore():
             raise ValidationError("that list isn't deleted")
+        old_name = file.name
         renamed = names.restore_name(file)
         file.save(update_fields=["deleted_at", "updated_at"] + (["name"] if renamed else []))
+        # Notes on its items name it in their frontmatter: follow a new name,
+        # and pick the list up again (apps.files.item_notes).
+        from . import item_notes, notes
+
+        if renamed:
+            item_notes.relabel(file, old_name, author=user)
+        notes.resolve_links(file.owner)
     return ListState(file=file, doc=_load(file))
 
 

@@ -114,6 +114,12 @@ def test_list_note_inherited_share_disappears_when_list_deleted(users):
     assert (
         SyncFileState.objects.get(user=b, file_id=note.id).metadata["role"] == "revoked"
     )
+    services.restore_list(a, lst.file.id)
+    state = SyncFileState.objects.get(user=b, file_id=note.id).metadata
+    assert (state["role"], state["path"]) == ("edit", "Shared/aaron-test/Tent.md")
+    # Taking the list: line out of the note takes it away from b.
+    editing.update_note(a, note.id, "just mine\n", base_revision=note.revision)
+    assert SyncFileState.objects.get(user=b, file_id=note.id).metadata["role"] == "revoked"
 
 
 def test_rollback_never_advances_watermark_or_publishes_image(users):

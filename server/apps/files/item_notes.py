@@ -4,34 +4,42 @@ An item links to a note with a [[wikilink]] at the end of its line
 (apps.files.listfmt). The note is an ordinary note: search finds it, it syncs
 like any other, and it can be opened on its own.
 
-A note made from an item goes in the list's notes folder, beside the list:
-Trips/Camping trip.list keeps its notes in Trips/Camping trip/. vJournal
-makes that folder and marks it as the list's (Folder.notes_for), and from
-then on it is shared with whoever the list is shared with
-(apps.files.permissions). The mark is only ever set on a new folder, so a
-list never pulls an existing folder into a share.
+A note made from an item names its list in its frontmatter:
+
+    ---
+    list: "[[Camping trip]]"
+    ---
+
+and lives with the owner's other notes. When the list it names is its
+owner's own, the note goes where the list goes: whoever the list is shared
+with can open it too (File.item_list, apps.files.permissions). Renaming the
+list rewrites that line, so the note stays with it.
 
 Linking an item to a note gives nobody access to it. A list's editors can
-link any path, but only notes in the list's notes folder follow the list.
+link any note, but only notes that name the list, and belong to its owner,
+follow it. Notes made before this (in a folder beside the list,
+Folder.notes_for) keep following it until flatten_folders converts them.
 """
 
 from __future__ import annotations
 
 from .syncjournal import sync_atomic
 
+import re
 from dataclasses import dataclass
 
 from django.core.exceptions import PermissionDenied
-from django.db import IntegrityError, transaction
+from django.db.models import Q
 
 from . import listfmt, notefmt, notes, permissions, services
 from .editing import CREATE_OP, _relink, note_name
-from .models import File, Folder
+from .models import File
 from .storage import get_store
 
 LIST_SUFFIX = ".list"
 MAX_NAME = 80
 SNIPPET_LENGTH = 140
+RELABEL_OP = {"op": "relabel"}
 
 
 @dataclass
@@ -55,31 +63,50 @@ def note_for_item(user, list_id, item_id) -> File:
             if existing is not None and existing.kind == File.Kind.NOTE and permissions.can_read(user, existing):
                 return existing
 
-        folder = notes_folder(lst)
-        note = _create(lst.owner, folder, item.text, author=user)
-        services.edit_list(user, lst.id, [{"op": "set_note", "id": item.id, "note": note.path.removesuffix(".md")}])
+        text = f'---\n{notes.LIST_KEY}: "[[{list_link_name(lst)}]]"\n---\n'
+        name = note_name(_safe_name(item.text))
+        note = notes.create_file(lst.owner, None, name, text.encode(), author=user, ops=[CREATE_OP])
+        services.edit_list(user, lst.id, [{"op": "set_note", "id": item.id, "note": note.name.removesuffix(".md")}])
         _relink(lst.owner)
+        note.refresh_from_db()
     return note
 
 
-def notes_folder(lst: File) -> Folder:
-    """The list's notes folder, made the first time it's needed."""
-    existing = Folder.objects.filter(notes_for=lst, owner=lst.owner_id).first()
-    if existing is not None:
-        return existing
-    base = lst.name.removesuffix(LIST_SUFFIX).strip() or "Notes"
-    # Never adopt a folder that's already there: its contents would follow
-    # the list's shares. Pick a name nothing has.
-    for n in range(1, 100):
-        name = base if n == 1 else f"{base} notes" if n == 2 else f"{base} notes {n - 1}"
-        if Folder.objects.filter(owner=lst.owner_id, parent=lst.folder_id, name=name).exists():
+def list_link_name(lst: File) -> str:
+    """How an item note's `list:` names the list: its name without .list,
+    unless that would find a note of the same name first."""
+    short = lst.name.removesuffix(LIST_SUFFIX)
+    found = _resolver(lst).resolve(short, "")
+    return short if found is not None and found.pk == lst.pk else lst.name
+
+
+def relabel(lst: File, old_name: str, *, author) -> int:
+    """After a list is renamed: point the `list:` line of each note on its
+    items at the new name. Returns how many notes changed."""
+    old = {old_name.lower(), old_name.removesuffix(LIST_SUFFIX).lower()}
+    candidates = File.objects.filter(owner=lst.owner, kind=File.Kind.NOTE, deleted_at__isnull=True)
+    candidates = candidates.filter(Q(item_list=lst) | Q(note_meta__frontmatter__has_key=notes.LIST_KEY))
+    line = f'{notes.LIST_KEY}: "[[{list_link_name(lst)}]]"'
+    changed = 0
+    for note in candidates.distinct().select_related("note_meta"):
+        meta = getattr(note, "note_meta", None)
+        target = notes.list_link(meta.frontmatter if meta else {})
+        if note.item_list_id != lst.pk and (target or "").lower() not in old:
             continue
-        try:
-            with sync_atomic():
-                return Folder.objects.create(owner=lst.owner, parent=lst.folder, name=name, notes_for=lst)
-        except IntegrityError:
+        text = get_store().get(note.storage_key).decode("utf-8", errors="replace")
+        block, _ = notefmt.split_frontmatter(text)
+        if block is None:
             continue
-    raise listfmt.ListFormatError("couldn't find a free folder name for this list's notes")
+        start = text.index("\n") + 1
+        new_block, n = _LIST_LINE.subn(line, block, count=1)
+        if n and new_block != block:
+            data = (text[:start] + new_block + text[start + len(block) :]).encode()
+            notes.write_file(note.id, data, author=author, ops=[RELABEL_OP])
+            changed += 1
+    return changed
+
+
+_LIST_LINE = re.compile(rf"(?m)^{notes.LIST_KEY}\s*:.*$")
 
 
 def notes_for_items(user, lst: File, doc: listfmt.ListDoc) -> dict[str, ItemNote]:
@@ -107,14 +134,18 @@ def notes_for_items(user, lst: File, doc: listfmt.ListDoc) -> dict[str, ItemNote
 
 
 def list_for_note(user, note: File) -> tuple[File, listfmt.Item | None] | None:
-    """The list whose notes folder holds this note, and the item that links
-    to it, if this person can open that list."""
-    folder = note.folder
-    while folder is not None and folder.notes_for_id is None:
-        folder = folder.parent
-    if folder is None:
-        return None
-    lst = File.objects.filter(pk=folder.notes_for_id, deleted_at__isnull=True).select_related("folder", "owner").first()
+    """The list this note is on an item of, and the item that links to it,
+    if this person can open that list."""
+    lst = None
+    if note.item_list_id is not None:
+        lst = File.objects.filter(pk=note.item_list_id, owner=note.owner_id, deleted_at__isnull=True).first()
+    if lst is None:
+        # A note from before, in the list's old notes folder.
+        folder = note.folder
+        while folder is not None and folder.notes_for_id is None:
+            folder = folder.parent
+        if folder is not None:
+            lst = File.objects.filter(pk=folder.notes_for_id, deleted_at__isnull=True).first()
     if lst is None or not permissions.can_read(user, lst):
         return None
     state = services.get_list(user, lst.id)
@@ -132,20 +163,6 @@ def snippet(text: str) -> str:
     body = [line for line in lines if line and not line.startswith("# ")]
     words = " ".join(" ".join(body).split())
     return words if len(words) <= SNIPPET_LENGTH else words[: SNIPPET_LENGTH - 1].rstrip() + "…"
-
-
-def _create(owner, folder: Folder, text: str, *, author) -> File:
-    base = _safe_name(text)
-    for n in range(1, 100):
-        name = note_name(base if n == 1 else f"{base} {n}")
-        if File.objects.filter(owner=owner, folder=folder, name=name, deleted_at__isnull=True).exists():
-            continue
-        try:
-            with sync_atomic():
-                return notes.create_file(owner, folder, name, b"", author=author, ops=[CREATE_OP])
-        except IntegrityError:
-            continue
-    raise listfmt.ListFormatError("couldn't find a free name for the note")
 
 
 def _safe_name(text: str) -> str:
