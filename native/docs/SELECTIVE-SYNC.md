@@ -2,8 +2,11 @@
 
 Folder picks live in each device/vault's private SQLite settings. `None` means all;
 an empty list means metadata only. Picks use NFC/lowercase folder-prefix boundaries,
-not string prefixes (`Notes` does not select `Notes-other`). Private `Conflicts/` stays
-selected. These are local settings, not a claimed server device-settings endpoint.
+not string prefixes (`Notes` does not select `Notes-other`). Conflict copies (the
+index's `conflicts` table) stay selected wherever they are. These are local settings,
+not a claimed server device-settings endpoint. Index schema 3 dropped picks made
+before paths became `Notes/`, `Lists/` and `Shared/<owner>/` (vTodo #362), so an
+upgraded device syncs everything until new ones are picked.
 
 Excluded newly seen files get metadata-only rows: UUID/path/revision/version/hash/role
 and optional bounded display title, **no content bytes or merge ancestor**. They remain

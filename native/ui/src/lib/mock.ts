@@ -39,7 +39,7 @@ const seeds: Demo[] = [
   },
   {
     id: '00000000-0000-4000-8000-000000000004',
-    path: 'Archive/Reading.md',
+    path: 'Notes/Reading.md',
     kind: 'note',
     role: 'owner',
     revision: 1,
@@ -60,6 +60,18 @@ const seeds: Demo[] = [
     title: 'Shared plans',
     content:
       '# Shared plans\n\nThis demo note is read-only. Real ACL enforcement lives in the Rust daemon.\n',
+  },
+  {
+    id: '00000000-0000-4000-8000-000000000006',
+    path: 'Shared/you/Household/Chores.md',
+    kind: 'note',
+    role: 'owner',
+    revision: 1,
+    state: 'clean',
+    local: true,
+    title: 'Chores',
+    content:
+      '# Chores\n\nYour own shared folder: it lives under Shared/<you>/, like folders shared with you.\n',
   },
 ];
 export function createMock() {
@@ -89,8 +101,7 @@ export function createMock() {
     folders === null ||
     folders.some((folder) =>
       path.toLowerCase().startsWith(folder.toLowerCase() + '/'),
-    ) ||
-    path.startsWith('Conflicts/');
+    );
   const get = (path: string) => {
     const file = files.get(path);
     if (!file) throw new Error('404: note not found');

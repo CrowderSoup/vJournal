@@ -61,7 +61,8 @@ See [API-CONTRACT](API-CONTRACT.md) for exact envelopes/headers/statuses.
   uninitialized legacy revision0 rows are not documents (404). No-op writes stay no-op.
 - Strongest owner/edit/read role comes from the original ACL system. Owner-only
   move/delete/restore; editors may edit shared content without escalating ownership.
-  Paths remain `Shared/<owner.username>/...`; storage is UUID/revision-based.
+  Paths are `Notes/`, `Lists/` and `Shared/<owner.username>/...` (API-CONTRACT);
+  storage is UUID/revision-based.
 - Historical reads always check current ACL. Deleted/revoked files are not readable;
   the feed/snapshot retains removal metadata, not read permission. Dirty client bytes
   are preserved privately before removal. Conflict copies go in the caller's own space.

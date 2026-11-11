@@ -17,10 +17,11 @@ const entry = (
 });
 
 const entries = [
-  entry('Projects/Deep/Plan.md', 'note'),
-  entry('Archive/Apple.md', 'note'),
-  entry('photo.png', 'attachment'),
-  entry('Household/Groceries.list', 'list'),
+  entry('Notes/Deep plan.md', 'note'),
+  entry('Notes/Apple.md', 'note'),
+  entry('Notes/photo.png', 'attachment'),
+  entry('Lists/Groceries.list', 'list'),
+  entry('Shared/me/Household/Chores.md', 'note'),
   entry('Shared/alex/Trips/Packing.list', 'list', 'edit'),
   entry('Shared/alex/Ideas.md', 'note', 'read'),
   entry('Shared/sam/Recipes.md', 'note', 'edit'),
@@ -36,6 +37,7 @@ describe('tabs', () => {
       'shared',
       'shared',
       'shared',
+      'shared',
     ]);
   });
 
@@ -43,18 +45,21 @@ describe('tabs', () => {
     const notes = tabTree(entries, 'notes');
     expect(notes.children).toEqual([]);
     expect(notes.files.map((e) => e.path)).toEqual([
-      'Archive/Apple.md',
-      'photo.png',
-      'Projects/Deep/Plan.md',
+      'Notes/Apple.md',
+      'Notes/Deep plan.md',
+      'Notes/photo.png',
     ]);
     expect(tabTree(entries, 'lists').files.map((e) => e.path)).toEqual([
-      'Household/Groceries.list',
+      'Lists/Groceries.list',
     ]);
   });
 
-  it('groups what is shared with you by person, keeping their folders', () => {
+  it('groups shared folders by person, yours too, keeping their folders', () => {
     const shared = tabTree(entries, 'shared');
-    expect(shared.children.map((n) => n.label)).toEqual(['alex', 'sam']);
+    expect(shared.children.map((n) => n.label)).toEqual(['alex', 'me', 'sam']);
+    expect(shared.children[1].children.map((n) => n.path)).toEqual([
+      'Shared/me/Household',
+    ]);
     const alex = shared.children[0];
     expect(alex.children.map((n) => n.path)).toEqual(['Shared/alex/Trips']);
     expect(alex.files.map((e) => e.path)).toEqual(['Shared/alex/Ideas.md']);
@@ -62,7 +67,7 @@ describe('tabs', () => {
 
   it('filters by name or path', () => {
     expect(tabTree(entries, 'notes', 'deep').files.map((e) => e.id)).toEqual([
-      'Projects/Deep/Plan.md',
+      'Notes/Deep plan.md',
     ]);
     expect(tabTree(entries, 'shared', 'nothing').children).toEqual([]);
   });

@@ -94,7 +94,7 @@ impl Index {
             "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;",
         )?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if version > 2 {
+        if version > 3 {
             bail!("index schema {version} is newer than this client");
         }
         if version == 0 {
@@ -108,7 +108,7 @@ impl Index {
                 CREATE TABLE links (source TEXT NOT NULL REFERENCES files(id) ON DELETE CASCADE,target TEXT NOT NULL,PRIMARY KEY(source,target));
                 CREATE TABLE tags (source TEXT NOT NULL REFERENCES files(id) ON DELETE CASCADE,tag TEXT NOT NULL,PRIMARY KEY(source,tag));
                 CREATE TABLE conflicts (path TEXT PRIMARY KEY, original_id TEXT NOT NULL);
-                PRAGMA user_version=2;")?;
+                PRAGMA user_version=3;")?;
             tx.commit()?;
         }
         if version == 1 {
@@ -124,6 +124,12 @@ impl Index {
                 PRAGMA user_version=2;")?;
             tx.commit()?;
             conn.execute_batch("PRAGMA foreign_keys=ON;")?;
+        }
+        if version == 1 || version == 2 {
+            // Paths moved to Notes/, Lists/ and Shared/<owner>/ (vTodo #362):
+            // folder picks name folders that no longer exist, so sync
+            // everything until new ones are picked.
+            conn.execute_batch("DELETE FROM settings WHERE key='folders'; PRAGMA user_version=3;")?;
         }
         Ok(Self { conn })
     }
@@ -300,7 +306,12 @@ impl Index {
     }
     pub fn selected(&self, raw: &str) -> Result<bool> {
         let key = path::collision_key(raw)?;
-        if key.starts_with("conflicts/") {
+        if self
+            .conn
+            .query_row("SELECT 1 FROM conflicts WHERE path=?", [raw], |_| Ok(()))
+            .optional()?
+            .is_some()
+        {
             return Ok(true);
         }
         Ok(match self.folder_picks()? {
@@ -385,12 +396,27 @@ mod tests {
         }
     }
     #[test]
+    fn migration_v3_forgets_folder_picks_from_the_old_layout() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("db");
+        {
+            let db = Index::open(&p).unwrap();
+            db.set_cursor(7).unwrap();
+            db.set_folder_picks(Some(vec!["Projects".into()])).unwrap();
+            db.conn.execute_batch("PRAGMA user_version=2").unwrap();
+        }
+        let db = Index::open(&p).unwrap();
+        assert_eq!(db.schema_version().unwrap(), 3);
+        assert_eq!(db.folder_picks().unwrap(), None);
+        assert_eq!(db.cursor().unwrap(), 7);
+    }
+    #[test]
     fn migrations_cursor_and_restart() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("db");
         {
             let db = Index::open(&p).unwrap();
-            assert_eq!(db.schema_version().unwrap(), 2);
+            assert_eq!(db.schema_version().unwrap(), 3);
             db.set_cursor(42).unwrap();
         }
         assert_eq!(Index::open(&p).unwrap().cursor().unwrap(), 42);
@@ -490,7 +516,10 @@ mod tests {
         assert!(!db.selected("Notes-other/N.md").unwrap());
         db.set_folder_picks(Some(vec![])).unwrap();
         assert!(!db.selected("N.md").unwrap());
-        assert!(db.selected("Conflicts/N.md").unwrap());
+        let conflict = "Notes/N (conflict, d, 1-abc).md";
+        assert!(!db.selected(conflict).unwrap());
+        db.record_conflict(conflict, "id").unwrap();
+        assert!(db.selected(conflict).unwrap());
         assert!(db.set_folder_picks(Some(vec!["../unsafe".into()])).is_err());
         db.set_folder_picks(None).unwrap();
         assert!(db.selected("N.md").unwrap());
@@ -520,7 +549,7 @@ mod tests {
             db.conn.execute_batch(&format!("PRAGMA foreign_keys=OFF;{legacy};INSERT INTO legacy_files SELECT * FROM files;DROP TABLE files;ALTER TABLE legacy_files RENAME TO files;PRAGMA user_version=1;")).unwrap();
         }
         let mut db = Index::open(&path).unwrap();
-        assert_eq!(db.schema_version().unwrap(), 2);
+        assert_eq!(db.schema_version().unwrap(), 3);
         assert_eq!(db.cursor().unwrap(), 17);
         assert_eq!(
             db.get(&f.meta.id.to_string())

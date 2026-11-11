@@ -16,7 +16,7 @@ def test_mcp_create_and_edit_publish_native_changes(
     made = mcp.call("create_note", path="MCP.md", text="one")
     first = ChangeLog.objects.filter(user=user).latest("seq")
     assert first.metadata["id"] == made["id"]
-    assert first.metadata["path"] == "MCP.md"
+    assert first.metadata["path"] == "Notes/MCP.md"
     mcp.call("update_note", note="MCP.md", text="two", base_revision=1)
     latest = ChangeLog.objects.filter(user=user).latest("seq")
     assert latest.seq > first.seq and latest.metadata["revision"] == 2

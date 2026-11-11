@@ -72,7 +72,7 @@ describe('memory-only browser backend', () => {
     ).toHaveLength(0);
     await mock.request({
       method: 'read_note',
-      params: { path: 'Archive/Reading.md' },
+      params: { path: 'Notes/Reading.md' },
     });
     expect(
       await mock.request<SearchHit[]>({
@@ -90,11 +90,11 @@ describe('memory-only browser backend', () => {
     const stop = mock.subscribe((event) => events.push(event));
     await mock.request({
       method: 'read_note',
-      params: { path: 'Archive/Reading.md' },
+      params: { path: 'Notes/Reading.md' },
     });
     expect(events).toContainEqual({
       type: 'file_changed',
-      path: 'Archive/Reading.md',
+      path: 'Notes/Reading.md',
     });
     await mock.request({ method: 'sync_now' });
     expect(events).toContainEqual({ type: 'sync_status', state: 'idle' });

@@ -254,7 +254,7 @@ def _image(base, path, role, version):
 
 def metadata(user, file, revision=None, role=None, version=None):
     from . import permissions
-    from .paths import display_path
+    from .paths import sync_path
 
     number = file.revision if revision is None else revision
     base = _file_image(file, number)
@@ -266,7 +266,7 @@ def metadata(user, file, revision=None, role=None, version=None):
         state = SyncFileState.objects.filter(user=user, file_id=file.id).first()
         version = state.metadata.get("version", 0) if state else 0
     return _image(
-        base, display_path(user, file), role or permissions.grant_role(user, file), version
+        base, sync_path(user, file), role or permissions.grant_role(user, file), version
     )
 
 
@@ -348,8 +348,8 @@ def _roles(file, chain):
 def _reconcile_files(clock, file_ids):
     from apps.users.models import User
 
-    from .models import File, SyncFileIdentity, SyncFileState
-    from .sharing import SHARED_ROOT
+    from .models import File, Share, SyncFileIdentity, SyncFileState
+    from .paths import layout_path, shared_part
 
     files = {
         f.id: f
@@ -383,6 +383,9 @@ def _reconcile_files(clock, file_ids):
     }
     folders = _Folders(files.values())
     chains = {pk: folders.chain(f.folder_id) for pk, f in files.items()}
+    shared_ids = set(
+        Share.objects.filter(folder_id__in=folders.rows).values_list("folder_id", flat=True)
+    )
     roles = {pk: _roles(f, chains[pk]) for pk, f in files.items()}
     wanted = {pk: set(states.get(pk, {})) | set(roles.get(pk, {})) for pk in file_ids}
     people = {
@@ -398,11 +401,11 @@ def _reconcile_files(clock, file_ids):
     writes = _Writes()
     for pk in [f.id for f in order] + gone:
         file = files.get(pk)
-        base = path = None
+        base = shared = None
         if file is not None:
             key = (pk, file.revision)
             base = _file_image(file, file.revision, revs.get(key), fms.get(key))
-            path = "/".join([f.name for f in reversed(chains[pk])] + [file.name])
+            shared = shared_part(chains[pk], shared_ids)
         for user_id in sorted(wanted[pk]):
             user = people.get(user_id)
             if user is None:
@@ -411,8 +414,8 @@ def _reconcile_files(clock, file_ids):
             role = roles[pk].get(user_id) if file is not None else None
             image = None
             if role is not None and base is not None:
-                seen_as = path if user_id == file.owner_id else (
-                    f"{SHARED_ROOT}/{file.owner.username}/{path}"
+                seen_as = layout_path(
+                    file, file.owner.username, own=user_id == file.owner_id, shared=shared
                 )
                 version = old.metadata.get("version", 0) if old else 0
                 image = _image(base, seen_as, role, version)

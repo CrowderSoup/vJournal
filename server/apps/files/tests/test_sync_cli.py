@@ -61,25 +61,25 @@ def test_actual_cli_device_login_refresh_byte_exact_pull_and_merge(
     finally:
         post_save.disconnect(approve, sender=get_device_grant_model())
     cli("sync")
-    assert (vault / "Plan.md").read_bytes() == b"A\nB\n"
+    assert (vault / "Notes" / "Plan.md").read_bytes() == b"A\nB\n"
     list_file = File.objects.get(pk=lst.file.id)
-    assert (vault / "Groceries.list").read_bytes() == get_store().get(
+    assert (vault / "Lists" / "Groceries.list").read_bytes() == get_store().get(
         list_file.storage_key
     )
     # Expiry is local synthetic test data; the next command must rotate and replay.
     get_access_token_model().objects.filter(user=user).update(
         expires=timezone.now() - timedelta(seconds=1)
     )
-    (vault / "Plan.md").write_bytes(b"local A\nB\n")
+    (vault / "Notes" / "Plan.md").write_bytes(b"local A\nB\n")
     editing.update_note(user, note.file.id, "A\nweb B\n", base_revision=1)
     cli("sync")
     expected = b"local A\nweb B\n"
-    assert (vault / "Plan.md").read_bytes() == expected
+    assert (vault / "Notes" / "Plan.md").read_bytes() == expected
     server = File.objects.get(pk=note.file.id)
     assert get_store().get(server.storage_key) == expected
     assert server.revision == 3
-    text = (vault / "Groceries.list").read_text().replace("[ ] Milk", "[x] Milk")
-    (vault / "Groceries.list").write_text(text)
+    text = (vault / "Lists" / "Groceries.list").read_text().replace("[ ] Milk", "[x] Milk")
+    (vault / "Lists" / "Groceries.list").write_text(text)
     cli("sync")
     assert services.get_list(user, lst.file.id).doc.items[0].checked
     assert "Plan.md" in cli("search", "web")

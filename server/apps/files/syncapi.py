@@ -39,8 +39,8 @@ from .models import (
     SyncFileState,
     validate_name,
 )
-from .paths import display_path
-from .sharing import UnknownUser, find_user
+from .paths import LISTS_ROOT, NOTES_ROOT, names_key, shared_root, sync_path
+from .sharing import SHARED_ROOT, UnknownUser, find_user
 from .storage import get_store, revision_key
 from .syncjournal import metadata, reconcile, sync_atomic
 
@@ -256,32 +256,45 @@ def _portable_path(path):
     return path
 
 
-def _target(user, path):
+def _target(user, path, kind):
+    """(owner, folder, name) for a path in the native layout
+    (apps.files.paths): Notes/<name>, Lists/<name>, or a shared folder
+    under Shared/<owner>/. Folders are only for sharing, so Notes/ and
+    Lists/ have none, and a new folder is only made inside a shared one."""
     parts = path.split("/")
-    owner = user
-    if parts[0] == "Shared":
-        if len(parts) < 3:
-            raise ApiProblem(422, "invalid Shared path")
+    if parts[0] in (NOTES_ROOT, LISTS_ROOT):
+        if len(parts) != 2:
+            raise ApiProblem(422, f"{parts[0]}/ has no folders; folders are for sharing, under {SHARED_ROOT}/")
+        if (parts[0] == LISTS_ROOT) != (kind == File.Kind.LIST):
+            raise ApiProblem(422, f"lists go in {LISTS_ROOT}/, notes and files in {NOTES_ROOT}/")
+        return user, None, parts[1]
+    if parts[0] != SHARED_ROOT:
+        raise ApiProblem(422, f"paths start with {NOTES_ROOT}/, {LISTS_ROOT}/ or {SHARED_ROOT}/")
+    if len(parts) < 4:
+        # Shared/<owner>/<name> is a file shared on its own: there's no
+        # folder to put a new one in.
+        raise ApiProblem(422, f"new files under {SHARED_ROOT}/ go inside a shared folder")
+    try:
         owner = find_user(parts[1])
-        if owner.pk == user.pk:
-            raise ApiProblem(422, "own paths do not use Shared")
-        parts = parts[2:]
-    folder = None
-    for name in parts[:-1]:
+    except UnknownUser:
+        raise PermissionDenied from None
+    own = owner.pk == user.pk
+    folder = shared_root(owner, parts[2])
+    if folder is None:
+        if own:
+            raise ApiProblem(422, f"you have no shared folder named {parts[2]!r}")
+        raise PermissionDenied
+    for name in parts[3:-1]:
         existing = next(
-            (
-                f
-                for f in Folder.objects.filter(owner=owner, parent=folder)
-                if unicodedata.normalize("NFC", f.name).lower() == name.lower()
-            ),
+            (f for f in Folder.objects.filter(owner=owner, parent=folder) if names_key(f.name) == names_key(name)),
             None,
         )
         if existing is None:
-            if owner.pk != user.pk and not permissions.can_add_to_folder(user, folder):
+            if not own and not permissions.can_add_to_folder(user, folder):
                 raise PermissionDenied
             existing = Folder.objects.create(owner=owner, parent=folder, name=name)
         folder = existing
-    if owner.pk != user.pk and not permissions.can_add_to_folder(user, folder):
+    if not own and not permissions.can_add_to_folder(user, folder):
         raise PermissionDenied
     return owner, folder, parts[-1]
 
@@ -372,7 +385,7 @@ def file(request, user, file_id):
             if current is not None and current.kind != kind:
                 raise ApiProblem(422, "file kind is immutable")
             current_path = (
-                unicodedata.normalize("NFC", display_path(user, current))
+                unicodedata.normalize("NFC", sync_path(user, current))
                 if current
                 else None
             )
@@ -387,7 +400,7 @@ def file(request, user, file_id):
             else:
                 if current is not None and current.owner_id != user.pk:
                     raise PermissionDenied
-                owner, folder, name = _target(user, path)
+                owner, folder, name = _target(user, path, kind)
                 if current is not None and owner.pk != current.owner_id:
                     raise PermissionDenied
             # Names are unique per owner (apps.files.names): a new, moved or

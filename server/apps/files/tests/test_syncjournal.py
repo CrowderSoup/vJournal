@@ -34,7 +34,8 @@ def test_content_create_edit_and_metadata_mutations(users):
     assert images(a)[-1]["role"] == "owner"
     editing.update_note(a, note.file.id, "two\n", base_revision=1)
     editing.move_note(a, note.file.id, "Projects/Moved.md")
-    assert images(a)[-1]["path"] == "Projects/Moved.md"
+    # An unshared folder never shows: the path is the same.
+    assert images(a)[-1]["path"] == "Notes/Moved.md"
     assert images(a)[-1]["revision"] == 2
     editing.delete_note(a, note.file.id)
     assert images(a)[-1]["deleted"]
@@ -48,15 +49,17 @@ def test_content_create_edit_and_metadata_mutations(users):
 
 
 def test_direct_bulk_folder_rename_tracks_descendants(users):
-    a, _ = users
+    a, b = users
     note = editing.create_note(a, "Old/Sub/Note.md", "hello")
+    Share.objects.create(folder=Folder.objects.get(owner=a, name="Old"), user=b, role="read")
     Folder.objects.filter(owner=a, name="Old").update(name="New")
-    assert images(a)[-1]["path"] == "New/Sub/Note.md"
+    assert images(a)[-1]["path"] == "Shared/aaron-test/New/Sub/Note.md"
     assert images(a)[-1]["revision"] == 1
     file = File.objects.get(pk=note.file.id)
     file.name = "Renamed.md"
     File.objects.bulk_update([file], ["name"])
-    assert images(a)[-1]["path"] == "New/Sub/Renamed.md"
+    assert images(a)[-1]["path"] == "Shared/aaron-test/New/Sub/Renamed.md"
+    assert images(b)[-1]["path"] == "Shared/aaron-test/New/Sub/Renamed.md"
 
 
 def test_inherited_share_and_revoke_keep_recipient_marker(users):
@@ -107,7 +110,7 @@ def test_folder_import_uses_same_hooks(users, tmp_path):
     a, _ = users
     (tmp_path / "Imported.md").write_text("one")
     import_folder(tmp_path, a)
-    assert images(a)[-1]["path"] == "Imported.md"
+    assert images(a)[-1]["path"] == "Notes/Imported.md"
 
 
 @pytest.mark.django_db(transaction=True)
