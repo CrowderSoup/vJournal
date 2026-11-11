@@ -94,6 +94,16 @@ def tag_key(name: str) -> str:
     return name.casefold()
 
 
+def clean_tag(name: str) -> str | None:
+    """A tag name as a #tag in a note's body would be read, without the #,
+    or None if it isn't one ("#Health/Cardio" -> "Health/Cardio")."""
+    name = (name or "").strip().removeprefix("#").rstrip("/")
+    m = _TAG.fullmatch("#" + name)
+    if m is None or name.isdigit():
+        return None
+    return name
+
+
 def parse(text: str) -> ParsedNote:
     block, body_start = split_frontmatter(text)
     note = ParsedNote(body_start=body_start)

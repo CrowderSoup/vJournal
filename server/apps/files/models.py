@@ -257,7 +257,15 @@ class Link(models.Model):
 
 
 class Tag(models.Model):
-    """A #tag on a note, once per note however often it appears."""
+    """A tag on a file, once per file however often it appears.
+
+    The flags say where it comes from, and a tag can come from more than
+    one place. A note's tags are in its text (frontmatter `tags:` or a #tag
+    in the body) and are rebuilt from it on every write, so the database
+    never holds a tag the note doesn't. An attachment has no text to hold
+    them, so its tags are stored here (apps.files.tags). Rebuilding a
+    note's tags never touches stored ones.
+    """
 
     file = models.ForeignKey(File, on_delete=models.CASCADE, related_name="tags")
     # As first written, without the #.
@@ -266,6 +274,7 @@ class Tag(models.Model):
     key = models.TextField(db_index=True)
     in_frontmatter = models.BooleanField(default=False)
     in_body = models.BooleanField(default=False)
+    stored = models.BooleanField(default=False)
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["file", "key"], name="tag_unique_key")]
