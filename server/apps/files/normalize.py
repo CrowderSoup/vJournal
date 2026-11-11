@@ -3,10 +3,16 @@ fix the links that pointed at what moved.
 
 - Daily notes made under the old Obsidian layout (Daily/2026/11/10.md) are
   named by their full date in the daily folder (Daily/2026-11-10.md).
-- Names with a character names can't have (models.BANNED_IN_NAMES) get a
-  "-" in its place.
-- Names are unique per owner, ignoring case (apps.files.names). Where two
-  or more files share one, the oldest keeps it and the others get a number.
+- Names with a character names can't have (models.BANNED_IN_NAMES) lose
+  it: ":" and "|" become " -", the rest are dropped ("Who dis?" is "Who
+  dis").
+- Names are unique per owner, ignoring case (apps.files.names). A daily
+  note always keeps its date: another file named like one takes its
+  folder's name as a prefix (Dreams/2026-10-01 becomes "Dreams 2026-10-01").
+  Otherwise, where two or more files share a name, the oldest keeps it and
+  the others get a number.
+- `renames` ({old path: new name}) names particular files first, for when
+  a number isn't the best name ("PADD (blog post)").
 
 Every [[link]] or ![[embed]] that pointed at a renamed file is rewritten to
 its new name, in a new revision of the linking note. Since names are
@@ -26,12 +32,13 @@ from dataclasses import dataclass, field
 from django.conf import settings
 
 from . import names, notes
-from .models import BANNED_IN_NAMES, File, Folder, Link
+from .models import BANNED_IN_NAMES, File, Folder, Link, validate_name
 from .storage import get_store
 from .syncjournal import sync_atomic
 
 RELINK_OP = {"op": "relink"}
 _OLD_DAILY = re.compile(r"^(\d{4})/(\d{2})/(\d{2})\.md$")
+_DATE_NAME = re.compile(r"^\d{4}-\d{2}-\d{2}\.md$")
 _BANNED = re.compile("[" + re.escape(BANNED_IN_NAMES) + "]")
 _LINK = re.compile(r"(!?)\[\[([^\[\]\n]+?)\]\]")
 
@@ -66,8 +73,9 @@ class Report:
         )
 
 
-def plan(owner) -> Report:
+def plan(owner, renames: dict[str, str] | None = None) -> Report:
     """What normalize() would change, without changing anything."""
+    renames = dict(renames or {})
     report = Report()
     folders = list(Folder.objects.filter(owner=owner))
     paths = notes.folder_paths(folders)
@@ -84,21 +92,49 @@ def plan(owner) -> Report:
         key=lambda f: (f.created_at, str(f.pk)),
     )
     daily_root = settings.DAILY_NOTES_FOLDER.strip("/")
-    used: set[str] = set()
-    for file in files:
-        path = notes.file_path(file, paths)
+    daily_folder = by_path.get(daily_root)
+
+    def target(file, path):
+        """(folder, name, why) before clashes are sorted out."""
         folder, name, why = file.folder, file.name, []
+        if path in renames:
+            name = renames.pop(path)
+            validate_name(name)
+            why.append("asked for")
         rest = path[len(daily_root) + 1 :] if daily_root and path.startswith(daily_root + "/") else None
         if file.kind == File.Kind.NOTE and rest is not None and (m := _OLD_DAILY.match(rest)):
-            folder, name = by_path.get(daily_root), f"{m[1]}-{m[2]}-{m[3]}.md"
+            folder, name = daily_folder, f"{m[1]}-{m[2]}-{m[3]}.md"
             why.append("daily note named by its date")
         if _BANNED.search(name):
             name = _clean(name)
             why.append("characters names can't have")
-        if names.key(name) in used:
+        return folder, name, why
+
+    planned = []
+    for file in files:
+        path = notes.file_path(file, paths)
+        folder, name, why = target(file, path)
+        daily = file.kind == File.Kind.NOTE and folder is not None and folder == daily_folder and _DATE_NAME.match(name)
+        planned.append((file, path, folder, name, why, bool(daily)))
+    if renames:
+        raise ValueError(f"not found: {', '.join(sorted(renames))}")
+
+    # Daily notes claim their dates first, oldest first if two share one.
+    used: set[str] = set()
+    dates: set[str] = set()
+    decided = []
+    for file, path, folder, name, why, daily in sorted(planned, key=lambda p: not p[5]):
+        if daily and names.key(name) not in used:
+            dates.add(names.key(name))
+        elif names.key(name) in dates and folder is not None and names.key(f"{folder.name} {name}") not in used:
+            name = f"{folder.name} {name}"
+            why = [*why, "its date belongs to the daily note"]
+        elif names.key(name) in used:
             name = _numbered(name, used)
-            why.append("name already used")
+            why = [*why, "name already used"]
         used.add(names.key(name))
+        decided.append((file, path, folder, name, why))
+    for file, path, folder, name, why in sorted(decided, key=lambda d: d[1].lower()):
         if (folder, name) != (file.folder, file.name):
             new_path = f"{paths[folder.pk]}/{name}" if folder else name
             report.renames.append(
@@ -115,8 +151,8 @@ def plan(owner) -> Report:
     return report
 
 
-def normalize(owner, *, dry_run: bool = False) -> Report:
-    report = plan(owner)
+def normalize(owner, *, dry_run: bool = False, renames: dict[str, str] | None = None) -> Report:
+    report = plan(owner, renames)
     if dry_run or not (report.renames or report.folders):
         return report
     with sync_atomic():
@@ -163,8 +199,10 @@ def _relink(owner, renamed: dict) -> None:
 
 
 def _clean(name: str) -> str:
-    cleaned = re.sub(r"\s+", " ", _BANNED.sub("-", name)).strip()
-    return cleaned if cleaned.strip(".-") else "Untitled" + names.split(name)[1]
+    stem, suffix = names.split(name)
+    stem = re.sub(r"\s*[:|]\s*", " - ", stem)
+    stem = re.sub(r"\s+", " ", _BANNED.sub("", stem)).strip(" -")
+    return (stem or "Untitled") + suffix
 
 
 def _numbered(name: str, used: set[str]) -> str:
