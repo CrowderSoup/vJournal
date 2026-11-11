@@ -8,6 +8,14 @@
   import { TABS, tabOf, tabTree, type Tab } from '#lib/tabs.ts';
   import { ftsQuery } from '#lib/list.ts';
   import {
+    TODAY,
+    move as movePin,
+    tiles as pinTiles,
+    todayPath,
+    toggle as togglePin,
+    type Tile,
+  } from '#lib/pins.ts';
+  import {
     badge,
     reported,
     requested,
@@ -59,6 +67,8 @@
     metadata_only: 0,
   });
   let conflicts = $state<Conflict[]>([]);
+  // The home screen's pins (#lib/pins.ts), kept by the server.
+  let homePins = $state<string[]>([]);
   // Conflict copies sit beside your other notes and lists; the daemon's
   // list says which they are.
   const conflictPaths = $derived(new Set(conflicts.map((c) => c.path)));
@@ -119,18 +129,8 @@
     drawer = true;
   }
   const folderOf = (path: string) => path.split('/').slice(0, -1);
-  const lists = $derived(
-    entries
-      .filter((entry) => entry.kind === 'list')
-      .sort((a, b) => (a.title ?? a.path).localeCompare(b.title ?? b.path)),
-  );
-  // Today's daily note, where the server keeps it: Daily/2026-11-09.md.
-  const today = $derived.by(() => {
-    const now = new Date();
-    const pad = (n: number) => String(n).padStart(2, '0');
-    const path = `Daily/${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}.md`;
-    return entries.find((entry) => entry.path === path);
-  });
+  const homeTiles = $derived(pinTiles(homePins, entries, new Date()));
+  const pinned = $derived(current ? homePins.includes(current.id) : false);
   const syncInfo = $derived(badge(syncState, status.queued, demo));
   /** Back to the home screen. Unsaved text stays in its draft. */
   function home() {
@@ -159,15 +159,19 @@
   }
   async function refresh() {
     const own = session;
-    const [nextStatus, nextEntries, nextConflicts] = await Promise.all([
-      rpc<Status>({ method: 'status' }),
-      rpc<Entry[]>({ method: 'files' }),
-      rpc<Conflict[]>({ method: 'conflicts' }),
-    ]);
+    const [nextStatus, nextEntries, nextConflicts, nextPins] =
+      await Promise.all([
+        rpc<Status>({ method: 'status' }),
+        rpc<Entry[]>({ method: 'files' }),
+        rpc<Conflict[]>({ method: 'conflicts' }),
+        // A daemon from before pins: show today's note, as a new account does.
+        rpc<string[]>({ method: 'get_home_pins' }).catch(() => [TODAY]),
+      ]);
     if (own !== session) return;
     status = nextStatus;
     entries = nextEntries;
     conflicts = nextConflicts;
+    homePins = nextPins;
   }
   async function getBacklinks(path: string) {
     const own = session;
@@ -227,6 +231,35 @@
       if (own === session && operation === opening) error = describe(cause);
     } finally {
       if (operation === opening) loading = false;
+    }
+  }
+  /** A home tile: today's note is made, empty, the first time it's opened. */
+  async function openTile(tile: Tile) {
+    if (tile.entry) return await open(tile.entry);
+    const path = todayPath(new Date());
+    error = '';
+    try {
+      await rpc<Note>({
+        method: 'write_note',
+        params: { path, content: '', if_hash: null },
+      });
+      await refresh();
+      const made = entries.find((entry) => entry.path === path);
+      if (made) await open(made, true);
+    } catch (cause) {
+      error = describe(cause);
+    }
+  }
+  async function setPins(next: string[]) {
+    error = '';
+    try {
+      homePins = await rpc<string[]>({
+        method: 'set_home_pins',
+        params: { pins: next },
+      });
+      syncState = requested(syncState);
+    } catch (cause) {
+      error = describe(cause);
     }
   }
   async function reload() {
@@ -852,6 +885,14 @@
             <span class="title muted"
               >{folderOf(note.path).at(-1) ?? 'Vault'}</span
             >
+            {#if current && (current.kind === 'note' || current.kind === 'list') && !conflictPaths.has(current.path)}<button
+                class="round"
+                aria-label={pinned ? 'Unpin from home' : 'Pin to home'}
+                aria-pressed={pinned}
+                title={pinned ? 'Unpin from home' : 'Pin to home'}
+                onclick={() => void setPins(togglePin(homePins, current!.id))}
+                ><Icon name="pin" tone={pinned ? 'teal' : ''} /></button
+              >{/if}
             {#if note.readonly}<span class="chip copper">Read-only</span
               >{:else}<button
                 class="btn"
@@ -975,23 +1016,15 @@
                   · {dirtyCount} unsaved{/if}
               </p>
             </div>
-            <div class="quick">
-              {#if today}<button class="pill" onclick={() => void open(today!)}
-                  ><Icon name="calendar" /><span class="name">Today's note</span
-                  ></button
-                >{/if}
-              {#each lists.slice(0, today ? 3 : 4) as list (list.id)}<button
-                  class="pill"
-                  onclick={() => void open(list)}
-                  ><Icon name="list" /><span class="name"
-                    >{list.title ||
-                      list.path
-                        .split('/')
-                        .at(-1)
-                        ?.replace(/\.list$/, '')}</span
-                  ></button
-                >{/each}
-            </div>
+            {#if homeTiles.length}<div class="quick">
+                {#each homeTiles as tile (tile.key)}<button
+                    class="pill"
+                    onclick={() => void openTile(tile)}
+                    ><Icon
+                      name={tile.kind === 'today' ? 'calendar' : tile.kind}
+                    /><span class="name">{tile.title}</span></button
+                  >{/each}
+              </div>{/if}
           </main>
         </div>
         <nav class="bottombar narrow-only" aria-label="App">
@@ -1050,6 +1083,46 @@
       <dt>Vault</dt>
       <dd>{demo ? 'In this page only' : connectedVault}</dd>
     </dl>
+    <p class="label">Home</p>
+    <label class="check"
+      ><input
+        type="checkbox"
+        checked={homePins.includes(TODAY)}
+        onchange={() =>
+          void setPins(
+            homePins.includes(TODAY)
+              ? togglePin(homePins, TODAY)
+              : [TODAY, ...homePins],
+          )}
+      /> Pin today's note</label
+    >
+    {#if homeTiles.length}<ul class="plain pins">
+        {#each homeTiles as tile, i (tile.key)}<li>
+            <Icon
+              name={tile.kind === 'today' ? 'calendar' : tile.kind}
+              size="sm"
+            /><span class="name">{tile.title}</span><button
+              class="round ghost"
+              aria-label="Move {tile.title} up"
+              disabled={i === 0}
+              onclick={() => void setPins(movePin(homePins, tile.key, -1))}
+              ><Icon name="chevron-down" size="sm" /></button
+            ><button
+              class="round ghost"
+              aria-label="Move {tile.title} down"
+              disabled={i === homeTiles.length - 1}
+              onclick={() => void setPins(movePin(homePins, tile.key, 1))}
+              ><Icon name="chevron-down" size="sm" /></button
+            ><button
+              class="round ghost"
+              aria-label="Unpin {tile.title}"
+              onclick={() => void setPins(togglePin(homePins, tile.key))}
+              ><Icon name="close" size="sm" /></button
+            >
+          </li>{/each}
+      </ul>{:else}<p class="muted">
+        Nothing pinned. Pin a note or a list with the pin button at its top.
+      </p>{/if}
     <p class="label">Download</p>
     <label class="check"
       ><input type="checkbox" bind:checked={allFolders} /> Every folder</label
@@ -1101,6 +1174,30 @@
   }
   .solo-card .messages {
     width: 100%;
+  }
+  .pins {
+    display: grid;
+    gap: 2px;
+    margin: 0;
+  }
+  .pins li {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .pins .name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .pins button:disabled {
+    opacity: 0.3;
+  }
+  /* The first chevron points up. */
+  .pins li button:first-of-type :global(svg) {
+    transform: rotate(180deg);
   }
   .starting {
     display: flex;

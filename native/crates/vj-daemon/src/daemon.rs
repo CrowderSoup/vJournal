@@ -255,6 +255,13 @@ async fn handle(engine: &mut Engine, call: &Call) -> Result<(Value, bool)> {
                 .map_err(|_| RpcError::new(422, "invalid folder picks"))?;
             serde_json::to_value(engine.index.folder_picks()?)?
         }
+        Call::GetHomePins => serde_json::to_value(engine.index.home_pins()?.0)?,
+        Call::SetHomePins { pins } => serde_json::to_value(
+            engine
+                .index
+                .set_home_pins(pins, true)
+                .map_err(|_| RpcError::new(422, "invalid home pins"))?,
+        )?,
         Call::Download { path } => serde_json::to_value(engine.download(path).await?)?,
         Call::Evict { path } => {
             engine.evict(path)?;
@@ -333,6 +340,7 @@ fn wakes_sync(call: &Call) -> bool {
         Call::SyncNow
             | Call::WriteNote { .. }
             | Call::SetFolders { .. }
+            | Call::SetHomePins { .. }
             | Call::Download { .. }
             | Call::Evict { .. }
     )
@@ -488,6 +496,8 @@ mod tests {
         assert!(wakes_sync(&Call::SetFolders {
             folders: Some(vec![])
         }));
+        assert!(wakes_sync(&Call::SetHomePins { pins: vec![] }));
+        assert!(!wakes_sync(&Call::GetHomePins));
         assert!(!wakes_sync(&Call::Status));
         assert_eq!(
             changed_paths(
@@ -496,6 +506,33 @@ mod tests {
             ),
             vec!["New.md", "Old.md"]
         );
+    }
+    #[tokio::test]
+    async fn home_pins_are_kept_for_the_next_sync() {
+        let (_dir, mut e) = engine();
+        let (value, _) = handle(&mut e, &Call::GetHomePins).await.unwrap();
+        assert_eq!(value, serde_json::json!(["today"]));
+        let id = uuid::Uuid::new_v4().to_string();
+        let (value, wake) = handle(
+            &mut e,
+            &Call::SetHomePins {
+                pins: vec![id.clone(), "today".into(), id.clone()],
+            },
+        )
+        .await
+        .unwrap();
+        assert!(wake);
+        assert_eq!(value, serde_json::json!([id, "today"]));
+        assert!(e.index.home_pins().unwrap().1, "still to send");
+        let error = handle(
+            &mut e,
+            &Call::SetHomePins {
+                pins: vec!["tomorrow".into()],
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.downcast_ref::<RpcError>().unwrap().code, 422);
     }
     #[test]
     fn pace_backs_off_until_a_sync_succeeds_or_it_is_woken() {

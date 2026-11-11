@@ -19,6 +19,7 @@
           </form>
         {% endif %}
         <div class="sheet-actions">
+          <form method="post" action="{% url 'toggle-pin' state.file.id %}">{% csrf_token %}<button class="btn quiet" type="submit"><svg class="i"><use href="#i-pin"/></svg>{% if pinned %}Unpin from home{% else %}Pin to home{% endif %}</button></form>
           {% if is_owner %}<a class="btn quiet" href="{% url 'share' 'list' state.file.id %}"><svg class="i"><use href="#i-share"/></svg>Share…</a>{% endif %}
           {% if is_owner %}
             <form method="post" action="{% url 'delete-list' state.file.id %}">

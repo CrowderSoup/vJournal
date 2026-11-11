@@ -28,7 +28,7 @@ from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from oauth2_provider.models import get_access_token_model, get_refresh_token_model
 
-from . import editing, events, item_notes, listfmt, names, notes, permissions
+from . import editing, events, item_notes, listfmt, names, notes, permissions, pins
 from .models import (
     ChangeLog,
     File,
@@ -455,6 +455,22 @@ def devices(request, user):
     family = None if found is None else token_family(found)
     d = SyncDevice.objects.create(user=user, name=name.strip(), token_family=family)
     return JsonResponse({"id": str(d.id), "name": d.name})
+
+
+@api
+def pin_list(request, user):
+    """The home screen's pins (pins.py): "today" and file ids, in order.
+    PUT replaces them and returns what was kept."""
+    if request.method == "PUT":
+        raw = _json(request).get("pins")
+        try:
+            kept = pins.set_pins(user, raw)
+        except ValidationError as exc:
+            raise ApiProblem(422, exc.messages[0]) from None
+        return JsonResponse({"pins": kept})
+    if request.method != "GET":
+        return HttpResponseNotAllowed(["GET", "PUT"])
+    return JsonResponse({"pins": pins.keys(user)})
 
 
 def _device_image(device):

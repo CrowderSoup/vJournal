@@ -46,7 +46,7 @@ def test_home_without_notes_is_about_lists(me, aaron):
     assert 'class="wordmark"' in page and 'action="/search/"' in page
     assert "Search lists" in page and "Search notes" not in page
     assert 'aria-label="Shared"' in page and 'aria-label="Tags"' not in page
-    assert 'class="pill" href="/l/' in page  # Groceries as a quick button
+    assert 'class="pill"' not in page  # nothing pinned; today's note needs notes
 
 
 def test_home_with_notes_offers_the_tabs_today_and_tags(me, aaron):

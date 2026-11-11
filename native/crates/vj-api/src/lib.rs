@@ -7,8 +7,8 @@ use std::{sync::Arc, time::Duration};
 use thiserror::Error;
 use url::Url;
 use vj_model::{
-    ChangeBatch, Device, DeviceAck, DeviceCode, DeviceState, Document, Snapshot, Token,
-    WriteRequest,
+    pins::HomePins, ChangeBatch, Device, DeviceAck, DeviceCode, DeviceState, Document, Snapshot,
+    Token, WriteRequest,
 };
 #[derive(Debug, Error)]
 pub enum ApiError {
@@ -286,6 +286,18 @@ impl Client {
                     .header("X-VJ-Version", version),
             )
             .await?,
+        )
+        .await
+    }
+    /// The home screen's pins (vj_model::pins), in order.
+    pub async fn home_pins(&self) -> Result<HomePins, ApiError> {
+        Self::decode(self.send(self.request(Method::GET, "api/pins")?).await?).await
+    }
+    /// Replace the home screen's pins; returns what the server kept.
+    pub async fn set_home_pins(&self, pins: &HomePins) -> Result<HomePins, ApiError> {
+        Self::decode(
+            self.send(self.request(Method::PUT, "api/pins")?.json(pins))
+                .await?,
         )
         .await
     }

@@ -233,8 +233,35 @@ impl Engine {
             }
         }
         report.cursor = self.index.cursor()?;
+        self.sync_home_pins().await?;
         self.acknowledge().await?;
         Ok(report)
+    }
+    /// Send home pins set here, or else take the server's. The server's
+    /// answer is kept either way, since it drops pins on files this person
+    /// can no longer open. A server without pins (404) is left alone.
+    pub async fn sync_home_pins(&self) -> Result<()> {
+        let (pins, dirty) = self.index.home_pins()?;
+        let result = if dirty {
+            self.api
+                .set_home_pins(&vj_model::pins::HomePins { pins })
+                .await
+        } else {
+            self.api.home_pins().await
+        };
+        match result {
+            Ok(kept) => {
+                self.index.set_home_pins(&kept.pins, false)?;
+            }
+            Err(ApiError::Status(status)) if status.as_u16() == 404 => {}
+            Err(ApiError::Status(status)) if dirty && status.as_u16() == 422 => {
+                // Refused: take the server's instead of retrying forever.
+                let kept = self.api.home_pins().await?;
+                self.index.set_home_pins(&kept.pins, false)?;
+            }
+            Err(error) => return Err(error.into()),
+        }
+        Ok(())
     }
     pub fn set_device(&mut self, id: Uuid) {
         self.device_id = Some(id);
