@@ -18,9 +18,9 @@ what a person (or an agent acting for one) is allowed to do:
 
 A move goes into or out of a shared folder, or renames.
 
-Moves don't rewrite links in other notes. Links re-resolve the way Obsidian
-resolves them, so [[Plan]] still finds Plan.md wherever it went; a link
-that spelled out the old folder stops resolving.
+Moves don't rewrite links in other notes. Links re-resolve by name
+(apps.files.notes.LinkResolver), so [[Plan]] still finds Plan.md wherever
+it went.
 """
 
 from __future__ import annotations

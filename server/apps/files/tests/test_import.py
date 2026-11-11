@@ -199,8 +199,8 @@ def test_old_daily_notes_come_in_named_by_date(aaron, tmp_path):
     dream = by_path(aaron, "Dreams/Dreams 2026-11-10.md")
     assert get_store().get(dream.storage_key) == b"---\ntags:\n  - dreams\n---\nDate: [[2026-11-10|2026-11-10]]\n"
     daily = dream.links_out.get().target
-    assert daily.path == "2026-11-10.md"  # no #daily: daily notes go by their date
-    assert get_store().get(daily.storage_key) == b"# Tuesday\n"
+    assert daily.path == "2026-11-10.md"
+    assert get_store().get(daily.storage_key) == b"---\ntags:\n  - daily\n---\n# Tuesday\n"
 
 
 def test_a_missing_folder_is_refused(aaron, tmp_path):

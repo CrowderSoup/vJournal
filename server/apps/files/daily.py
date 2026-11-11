@@ -11,11 +11,8 @@ Templates plugin fills them (the #template tag itself is left out):
   ("dddd [the] Do" is "Saturday the 7th").
 
 Anything else in the template (Templater's <% %>, Dataview) is copied as
-written. Dates are in TIME_ZONE.
-
-Until flatten_folders runs, notes still in the old _Templates folder count
-as templates too, and a daily note is found by its name wherever it is
-(the old Daily/ folder included).
+written. Dates are in TIME_ZONE. A daily note is found by its name,
+wherever it is.
 """
 
 from __future__ import annotations
@@ -31,14 +28,12 @@ from django.core.exceptions import ValidationError
 from django.utils import timezone
 
 from . import editing, names
-from .models import File, Folder, Tag
+from .models import File, Tag
 from .notes import NOTE_SUFFIX
 from .storage import get_store
 from .tags import retag
 
 TEMPLATE_TAG = "template"
-# Where templates were kept before folders went away.
-OLD_TEMPLATES_FOLDER = "_Templates"
 
 _PLACEHOLDER = re.compile(r"\{\{\s*(title|date|time)\s*(?::([^}]*))?\}\}", re.IGNORECASE)
 _MOMENT = re.compile(r"\[([^\]]*)\]|YYYY|YY|MMMM|MMM|MM|Mo|M|DDDD|Do|DD|D|dddd|ddd|dd|d|HH|H|hh|h|mm|m|ss|s|A|a|ZZ|Z")
@@ -139,14 +134,11 @@ def templates(user) -> list[str]:
 
 def _templates(user) -> list[File]:
     own = File.objects.filter(owner=user, kind=File.Kind.NOTE, deleted_at__isnull=True)
-    tagged = own.filter(pk__in=Tag.objects.filter(key=TEMPLATE_TAG).values("file_id"))
-    old = Folder.objects.filter(owner=user, parent=None, name=OLD_TEMPLATES_FOLDER).first()
-    found = tagged | own.filter(folder=old) if old is not None else tagged
-    return list(found.distinct())
+    return list(own.filter(pk__in=Tag.objects.filter(key=TEMPLATE_TAG).values("file_id")))
 
 
 def _template_text(user, ref: str) -> str | None:
-    wanted = ref.strip().strip("/").removeprefix(OLD_TEMPLATES_FOLDER + "/")
+    wanted = ref.strip().strip("/")
     wanted = names.key(wanted if wanted.lower().endswith(NOTE_SUFFIX) else wanted + NOTE_SUFFIX)
     file = next((f for f in _templates(user) if names.key(f.name) == wanted), None)
     if file is None:

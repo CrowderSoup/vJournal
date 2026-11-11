@@ -7,8 +7,8 @@ recipient images commit together: a visible watermark has no uncommitted lower s
 Reconciliation is incremental. Tracked writes (File, Folder, Share, Revision) mark
 what they touched; at the end of the outermost sync_atomic block only those files are
 reconciled, for the people who held them or might hold them now. A folder stands for
-every file under it, and a list for the notes on its items (and anything under its
-old item-notes folders), since both decide paths and inherited roles. Changes that
+every file under it, and a list for the notes on its items, since both decide paths
+and inherited roles. Changes that
 bypass the tracked models (a username change, raw SQL, writes made while native sync
 was off) are caught up by `manage.py reconcile_native_sync`, which deploys run. Do not
 replace the clock with a DB sequence.
@@ -69,14 +69,10 @@ def _expand(file_ids, folder_ids) -> set:
     files, folders, seen_lists = set(file_ids), set(), set()
     frontier = set(folder_ids)
     while True:
-        # A list's item-notes folders inherit the list's shares and deletion.
+        # Notes on a list's items follow its shares and deletion.
         lists = files - seen_lists
         seen_lists |= lists
         if lists:
-            frontier |= set(
-                Folder.objects.filter(notes_for__in=lists).values_list("pk", flat=True)
-            ) - folders
-            # Notes on a list's items follow its shares and deletion too.
             files |= set(File.objects.filter(item_list__in=lists).values_list("pk", flat=True))
         if not frontier:
             return files
@@ -339,9 +335,7 @@ def _roles(file, chain):
         roles[chain[0].owner_id] = permissions.OWNER  # folder_role's owner check
     found = Q(file=file)
     if chain:
-        found |= Q(folder__in=chain) | Q(
-            file__notes_folders__in=chain, file__deleted_at__isnull=True
-        )
+        found |= Q(folder__in=chain)
     for user_id, role in Share.objects.filter(found).values_list("user_id", "role"):
         roles[user_id] = permissions.strongest(roles.get(user_id), role)
     # A note on a list item: whoever holds the list (permissions.item_list_role).

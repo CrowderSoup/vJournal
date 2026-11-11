@@ -17,8 +17,7 @@ list rewrites that line, so the note stays with it.
 
 Linking an item to a note gives nobody access to it. A list's editors can
 link any note, but only notes that name the list, and belong to its owner,
-follow it. Notes made before this (in a folder beside the list,
-Folder.notes_for) keep following it until flatten_folders converts them.
+follow it.
 """
 
 from __future__ import annotations
@@ -136,16 +135,9 @@ def notes_for_items(user, lst: File, doc: listfmt.ListDoc) -> dict[str, ItemNote
 def list_for_note(user, note: File) -> tuple[File, listfmt.Item | None] | None:
     """The list this note is on an item of, and the item that links to it,
     if this person can open that list."""
-    lst = None
-    if note.item_list_id is not None:
-        lst = File.objects.filter(pk=note.item_list_id, owner=note.owner_id, deleted_at__isnull=True).first()
-    if lst is None:
-        # A note from before, in the list's old notes folder.
-        folder = note.folder
-        while folder is not None and folder.notes_for_id is None:
-            folder = folder.parent
-        if folder is not None:
-            lst = File.objects.filter(pk=folder.notes_for_id, deleted_at__isnull=True).first()
+    if note.item_list_id is None:
+        return None
+    lst = File.objects.filter(pk=note.item_list_id, owner=note.owner_id, deleted_at__isnull=True).first()
     if lst is None or not permissions.can_read(user, lst):
         return None
     state = services.get_list(user, lst.id)

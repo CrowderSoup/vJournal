@@ -9,10 +9,7 @@ Folders are only for sharing. A person sees:
   folders there too, under Shared/<their name>/.
 - `Shared/aaron/Groceries`: a file aaron shares on its own.
 
-An unshared folder a file still sits in (from before folders went away)
-never shows. Its old path, `Household/Groceries`, still resolves until
-`flatten_folders` empties it.
-
+`Notes/Plan` and `Lists/Groceries`, the native app's names, work too.
 The `.list` and `.md` suffixes are optional. A deleted list is not found,
 including for its owner; restoring one uses resolve_deleted_file. Anything
 the person can't read is reported as not found, so a path never reveals
@@ -109,11 +106,9 @@ def display_path(user, target: File | Folder) -> str:
     if isinstance(target, Folder):
         chain = permissions.ancestors(target)
         shared = shared_part(chain, _shared_ids(chain))
-        if shared:
-            return "/".join([SHARED_ROOT, target.owner.username, *shared])
-        # An old unshared folder, until flatten_folders empties it.
-        own = target.owner_id == user.pk
-        return target.path if own else f"{SHARED_ROOT}/{target.owner.username}/{target.path}"
+        # A folder nobody shares only exists while it's being emptied
+        # (apps.files.flatten): name it from the top.
+        return "/".join([SHARED_ROOT, target.owner.username, *(shared or target.path.split("/"))])
     chain = permissions.ancestors(target.folder)
     return view_path(
         target, target.owner.username, own=target.owner_id == user.pk, shared=shared_part(chain, _shared_ids(chain))
@@ -166,9 +161,7 @@ def in_share(folder: Folder | None) -> bool:
 # files go by their names.
 #
 # Folders only exist for sharing. A folder is "shared" when it has a Share
-# row; the path starts at the outermost shared folder above the file, so an
-# unshared folder a file still sits in (from before folders went away)
-# never shows.
+# row; the path starts at the outermost shared folder above the file.
 
 
 def shared_part(chain: list[Folder], shared_ids) -> list[str] | None:
@@ -349,24 +342,11 @@ def _resolve_path(user, ref: str, *, deleted_only: bool = False) -> File | Folde
             return found
         return None if deleted_only else _child(owner, folder, parts[-1])
 
-    if len(parts) == 1:
-        found = _by_name(user, parts[0], deleted_only=deleted_only)
-        if found is not None or deleted_only:
-            return found
-        return _child(user, None, parts[0])  # an old unshared folder
-    if parts[0] in (NOTES_ROOT, LISTS_ROOT) and len(parts) == 2:
-        if (found := _by_name(user, parts[1], deleted_only=deleted_only)) is not None:
-            return found
-    # The path of an old unshared folder, or a file in one.
-    folder = None
-    for name in parts[:-1]:
-        folder = _child(user, folder, name)
-        if folder is None:
-            return None
-    found = _by_name(user, parts[-1], deleted_only=deleted_only)
-    if found is not None and found.folder_id == folder.pk:
-        return found
-    return None if deleted_only else _child(user, folder, parts[-1])
+    if len(parts) == 2 and parts[0] in (NOTES_ROOT, LISTS_ROOT):
+        parts = parts[1:]
+    if len(parts) != 1:
+        return None
+    return _by_name(user, parts[0], deleted_only=deleted_only)
 
 
 def _can_see(user, target) -> bool:

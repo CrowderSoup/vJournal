@@ -201,7 +201,7 @@ def test_sharing_through_the_tools(aaron, avery, connect):
     theirs.call("create_list", title="Costco", folder="Shared/aaron/Household")
     assert "Shared/aaron/Household/Costco.list" in [f["path"] for f in mine.call("list_files")["files"]]
 
-    assert mine.call("list_shared", path="Household")["shares"] == [{"username": "avery", "role": "edit"}]
+    assert mine.call("list_shared", path="Shared/aaron/Household")["shares"] == [{"username": "avery", "role": "edit"}]
     assert [f["path"] for f in theirs.call("list_shared")["files"]] == [
         "Shared/aaron/Household/Costco.list",
         "Shared/aaron/Household/Groceries.list",
@@ -458,7 +458,7 @@ def test_note_permissions_through_the_tools(aaron, avery, connect):
         theirs.call("append_to_note", note="Shared/aaron/Trips/Japan", text="hi")
     with pytest.raises(McpError, match="add notes there"):
         theirs.call("create_note", path="Shared/aaron/Trips/Packing")
-    mine.call("share", path="Trips", username="avery", role="edit")
+    mine.call("share", path="Shared/aaron/Trips", username="avery", role="edit")
     theirs.call("append_to_note", note="Shared/aaron/Trips/Japan", text="- passport")
     with pytest.raises(McpError, match="only the owner"):
         theirs.call("delete_note", note="Shared/aaron/Trips/Japan")
