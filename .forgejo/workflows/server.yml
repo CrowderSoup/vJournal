@@ -19,7 +19,7 @@ defaults:
 
 jobs:
   test:
-    # The NUC runner's default image, node:22-bookworm. checkout needs Node;
+    # The runners' default image, node:22-bookworm. checkout needs Node;
     # uv brings its own Python 3.13.
     runs-on: docker
     services:
@@ -48,8 +48,9 @@ jobs:
       - run: uv run pytest -q -rs
 
   deploy:
-    # After a merge to main, once the tests pass. Runs on the NUC runner, the
-    # one that holds the deploy secrets (the Forge spec's "trusted" work).
+    # After a merge to main, once the tests pass. On either runner: the
+    # deploy secrets are the repository's, so both runners are trusted with
+    # them (the Forge spec's "trusted" work).
     needs: test
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: docker

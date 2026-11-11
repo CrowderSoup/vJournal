@@ -23,7 +23,7 @@ on:
 
 jobs:
   e2e:
-    # The NUC runner's default image, node:22-bookworm, as in server.yml and
+    # The runners' default image, node:22-bookworm, as in server.yml and
     # native.yml.
     runs-on: docker
     timeout-minutes: 30
