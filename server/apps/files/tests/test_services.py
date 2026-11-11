@@ -188,14 +188,13 @@ def test_a_folder_editor_cannot_restore(aaron, avery):
     assert File.objects.get(pk=state.file.id).deleted_at is not None
 
 
-def test_restore_wont_overwrite_a_list_that_took_the_name(aaron, groceries):
+def test_restore_numbers_a_list_whose_name_was_taken(aaron, groceries):
     file_id = groceries.file.id
     services.delete_list(aaron, file_id)
     new = services.create_list(aaron, "Groceries")
-    with pytest.raises(ValidationError, match="already a list"):
-        services.restore_list(aaron, file_id)
-    assert File.objects.get(pk=file_id).deleted_at is not None
-    assert services.get_list(aaron, new.file.id).revision == 1
+    restored = services.restore_list(aaron, file_id)
+    assert restored.file.name == "Groceries 2.list" and restored.file.deleted_at is None
+    assert File.objects.get(pk=new.file.id).name == "Groceries.list"
 
 
 def test_other_people_cant_see_or_edit(avery, groceries):

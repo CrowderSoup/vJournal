@@ -149,7 +149,7 @@ TIME_ZONE = env("TIME_ZONE", default="America/Denver")
 # (.obsidian/daily-notes.json, templates.json). The date format is moment.js
 # style, the way Obsidian writes it.
 DAILY_NOTES_FOLDER = env("DAILY_NOTES_FOLDER", default="Daily")
-DAILY_NOTES_FORMAT = env("DAILY_NOTES_FORMAT", default="YYYY/MM/DD")
+DAILY_NOTES_FORMAT = env("DAILY_NOTES_FORMAT", default="YYYY-MM-DD")
 DAILY_NOTES_TEMPLATE = env("DAILY_NOTES_TEMPLATE", default="_Templates/daily")
 TEMPLATES_FOLDER = env("TEMPLATES_FOLDER", default="_Templates")
 

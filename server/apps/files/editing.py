@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError
 
-from . import notes, permissions
+from . import names, notes, permissions
 from .models import File, Folder, validate_name
 from .paths import display_path
 from .services import Conflict
@@ -72,12 +72,7 @@ def create_note(user, path: str, text: str = "") -> NoteState:
                 raise File.DoesNotExist
             if role == permissions.READ:
                 raise PermissionDenied("you can't add notes there")
-        _require_free(owner, folder, name)
-        try:
-            with sync_atomic():
-                file = notes.create_file(owner, folder, name, data, author=user, ops=[CREATE_OP])
-        except IntegrityError:
-            raise ValidationError("There's already a file with that name there.") from None
+        file = notes.create_file(owner, folder, name, data, author=user, ops=[CREATE_OP])
         _relink(owner)
     file = _get(file.id)
     return NoteState(file=file, path=display_path(user, file), text=data.decode())
@@ -117,7 +112,8 @@ def append_to_note(user, file_id, text: str, *, heading: str | None = None) -> N
 
 
 def move_note(user, file_id, new_path: str) -> NoteState:
-    """Rename a note or move it to another of the owner's folders."""
+    """Rename a note or move it to another of the owner's folders. A name
+    the owner already uses gets a number."""
     owner, folder_names, name = _split(user, new_path)
     with sync_atomic():
         file = _get(file_id, lock=True)
@@ -126,13 +122,8 @@ def move_note(user, file_id, new_path: str) -> NoteState:
             raise ValidationError(f"Move it within your own notes, not into {SHARED_ROOT}/.")
         folder = _make_folders(user, owner, folder_names)
         if (file.folder_id, file.name) != (folder.pk if folder else None, name):
-            _require_free(owner, folder, name, exclude=file)
-            file.folder, file.name = folder, name
-            try:
-                with sync_atomic():
-                    file.save(update_fields=["folder", "name", "updated_at"])
-            except IntegrityError:
-                raise ValidationError("There's already a file with that name there.") from None
+            file.folder, file.name = folder, names.free_name(owner, name, exclude=file)
+            file.save(update_fields=["folder", "name", "updated_at"])
             _relink(owner)
     file = _get(file_id)
     return NoteState(file=file, path=display_path(user, file), text=_read(file))
@@ -159,11 +150,8 @@ def restore_note(user, file_id) -> NoteState:
                 raise PermissionDenied("only the owner can restore a note")
             raise File.DoesNotExist
         file.restore()
-        try:
-            with sync_atomic():
-                file.save(update_fields=["deleted_at", "updated_at"])
-        except IntegrityError:
-            raise ValidationError("There's already a file with that name there.") from None
+        renamed = names.restore_name(file)
+        file.save(update_fields=["deleted_at", "updated_at"] + (["name"] if renamed else []))
         _relink(file.owner)
     file = _get(file_id)
     return NoteState(file=file, path=display_path(user, file), text=_read(file))
@@ -278,14 +266,6 @@ def _make_folders(user, owner, names: list[str]) -> Folder | None:
                 existing = Folder.objects.get(owner=owner, parent=folder, name=name)
         folder = existing
     return folder
-
-
-def _require_free(owner, folder, name: str, *, exclude: File | None = None) -> None:
-    taken = File.objects.filter(owner=owner, folder=folder, name=name, deleted_at__isnull=True)
-    if exclude is not None:
-        taken = taken.exclude(pk=exclude.pk)
-    if taken.exists():
-        raise ValidationError("There's already a file with that name there.")
 
 
 def _get(file_id, *, lock: bool = False, deleted: bool = False) -> File:

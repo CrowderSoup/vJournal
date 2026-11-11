@@ -25,9 +25,9 @@ import hashlib
 from dataclasses import dataclass
 
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import IntegrityError, transaction
+from django.db import transaction
 
-from . import events, listfmt
+from . import events, listfmt, names
 from .models import File, Folder, Revision, validate_name
 from .permissions import can_add_to_folder, can_edit, can_read, grant_role
 from .storage import get_store, revision_key
@@ -89,6 +89,7 @@ def create_list(user, title: str, *, folder: Folder | None = None, name: str | N
     data = listfmt.serialize(doc).encode()
 
     with sync_atomic():
+        name = names.free_name(owner, name)
         file = File.objects.create(owner=owner, folder=folder, name=name, kind=File.Kind.LIST, revision=1)
         get_store().put(revision_key(file.id, 1), data)
         Revision.objects.create(
@@ -154,16 +155,10 @@ def restore_list(user, file_id) -> ListState:
             if grant_role(user, file) is not None:
                 raise PermissionDenied("only the owner can restore a list")
             raise File.DoesNotExist
-        previous = file.deleted_at
         if not file.restore():
             raise ValidationError("that list isn't deleted")
-        try:
-            # Savepoint: a name clash must not abort the caller's transaction.
-            with sync_atomic():
-                file.save(update_fields=["deleted_at", "updated_at"])
-        except IntegrityError:
-            file.deleted_at = previous
-            raise ValidationError("There's already a list with that name there.") from None
+        renamed = names.restore_name(file)
+        file.save(update_fields=["deleted_at", "updated_at"] + (["name"] if renamed else []))
     return ListState(file=file, doc=_load(file))
 
 

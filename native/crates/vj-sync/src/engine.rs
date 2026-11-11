@@ -873,7 +873,7 @@ fn step(
         });
     }
     // A path unsafe everywhere (`..`, `.vj`) still stops the sync, at fetch.
-    if path::normalize(&meta.path).is_err() && path::normalize_for(&meta.path, false).is_ok() {
+    if path::normalize(&meta.path).is_err() && path::safe(&meta.path).is_ok() {
         return Ok(Step::Skip);
     }
     if old.is_some_and(|f| {
@@ -1121,10 +1121,19 @@ mod step_tests {
             (None, image(|_| {}), false, Some(false), Track),
             (None, image(|m| m.deleted = true), false, None, Forget),
             (None, image(|m| m.role = Role::Revoked), false, None, Forget),
-            // "Who dis?" is only unholdable on Windows.
+            // A name vJournal doesn't allow (the server never sends one now):
+            // skipped, not a stopped sync.
             (
                 None,
                 image(|m| m.path = "Who dis?.md".into()),
+                false,
+                Some(true),
+                Skip,
+            ),
+            // A name only Windows can't hold.
+            (
+                None,
+                image(|m| m.path = "Notes/CON.md".into()),
                 false,
                 Some(true),
                 if cfg!(windows) { Skip } else { Fetch },

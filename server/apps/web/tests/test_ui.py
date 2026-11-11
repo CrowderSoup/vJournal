@@ -70,11 +70,13 @@ def test_create_a_list_in_a_folder_shared_with_you(client, aaron, avery):
     assert File.objects.get(name="Costco.list").owner == aaron
 
 
-def test_duplicate_names_get_a_message_not_a_500(me, aaron):
+def test_a_taken_list_name_gets_a_number(me, aaron):
     me.post("/lists/new", {"title": "Groceries"})
-    resp = me.post("/lists/new", {"title": "Groceries"}, follow=True)
-    assert "already a list with that name" in resp.content.decode()
-    assert File.objects.filter(owner=aaron).count() == 1
+    me.post("/lists/new", {"title": "Groceries"})
+    assert sorted(File.objects.filter(owner=aaron).values_list("name", flat=True)) == [
+        "Groceries 2.list",
+        "Groceries.list",
+    ]
 
 
 def test_create_folder(me, aaron):
@@ -86,8 +88,7 @@ def test_create_folder(me, aaron):
 
 def test_a_failed_create_keeps_the_folder_you_picked(me, aaron):
     home = sharing.create_folder(aaron, "Household")
-    services.create_list(aaron, "Groceries", folder=home)
-    resp = me.post("/lists/new", {"title": "Groceries", "folder": str(home.id)})
+    resp = me.post("/lists/new", {"title": "", "folder": str(home.id)})
     assert resp["Location"] == f"/new?folder={home.id}"
 
 

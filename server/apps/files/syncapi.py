@@ -28,7 +28,7 @@ from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from oauth2_provider.models import get_access_token_model, get_refresh_token_model
 
-from . import editing, events, listfmt, notes, permissions
+from . import editing, events, listfmt, names, notes, permissions
 from .models import (
     ChangeLog,
     File,
@@ -390,16 +390,12 @@ def file(request, user, file_id):
                 owner, folder, name = _target(user, path)
                 if current is not None and owner.pk != current.owner_id:
                     raise PermissionDenied
-            owner_path = f"{folder.path}/{name}" if folder else name
-            collision = unicodedata.normalize("NFC", owner_path).lower()
-            if any(
-                f.id != file_id
-                and unicodedata.normalize("NFC", f.path).lower() == collision
-                for f in File.objects.filter(
-                    owner=owner, deleted_at__isnull=True
-                ).select_related("folder")
-            ):
-                raise ApiProblem(422, "case/NFC path collision")
+            # Names are unique per owner (apps.files.names): a new, moved or
+            # restored file whose name the owner already uses gets a number,
+            # and the response carries the path it ended up at. A file that
+            # stays put keeps its name.
+            if current is None or path != current_path or current.is_deleted:
+                name = names.free_name(owner, name, exclude=current)
             if current is None:
                 current = File.objects.create(
                     id=file_id,

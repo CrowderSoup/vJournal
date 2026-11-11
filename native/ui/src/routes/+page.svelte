@@ -121,11 +121,11 @@
       .filter((entry) => entry.kind === 'list')
       .sort((a, b) => (a.title ?? a.path).localeCompare(b.title ?? b.path)),
   );
-  // Today's daily note, where the web app keeps it: Daily/2026/11/09.md.
+  // Today's daily note, where the server keeps it: Daily/2026-11-09.md.
   const today = $derived.by(() => {
     const now = new Date();
     const pad = (n: number) => String(n).padStart(2, '0');
-    const path = `Daily/${now.getFullYear()}/${pad(now.getMonth() + 1)}/${pad(now.getDate())}.md`;
+    const path = `Daily/${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}.md`;
     return entries.find((entry) => entry.path === path);
   });
   const syncInfo = $derived(badge(syncState, status.queued, demo));

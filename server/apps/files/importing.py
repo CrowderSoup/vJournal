@@ -11,7 +11,10 @@ For every file in the folder:
 - something else already there (different bytes, or a list): skipped and
   reported.
 
-Files are copied byte for byte. Nothing is normalized or rewritten.
+Files are copied byte for byte. Afterwards the owner's names are brought in
+line with the name rules (apps.files.normalize): an imported file whose name
+the owner already uses gets a number, and old-style daily notes are named by
+date, with links to them rewritten.
 
 Left alone: .obsidian/, .trash/, and anything else starting with a dot;
 symlinks; .list files (lists live in vJournal); and names vJournal can't
@@ -30,6 +33,7 @@ from django.db import IntegrityError
 
 from . import notes
 from .models import File, Folder, validate_name
+from .normalize import normalize
 from .services import LIST_SUFFIX, sha256
 from .syncjournal import sync_atomic
 
@@ -45,9 +49,13 @@ class Report:
     created: list[str] = field(default_factory=list)
     skipped: list[tuple[str, str]] = field(default_factory=list)  # (path, why)
     unchanged: int = 0
+    renamed: list[str] = field(default_factory=list)  # "old -> new", to follow the name rules
 
     def summary(self) -> str:
-        return f"created {len(self.created)}, unchanged {self.unchanged}, skipped {len(self.skipped)}"
+        return (
+            f"created {len(self.created)}, unchanged {self.unchanged}, skipped {len(self.skipped)}, "
+            f"renamed {len(self.renamed)}"
+        )
 
 
 @sync_atomic()
@@ -78,7 +86,9 @@ def import_folder(root, owner, *, dry_run: bool = False) -> Report:
         if not dry_run:
             folder_path, _, name = path.rpartition("/")
             try:
-                created = notes.create_file(owner, folder_for(folder_path), name, data, author=owner, ops=[IMPORT_OP])
+                created = notes.create_file(
+                    owner, folder_for(folder_path), name, data, author=owner, ops=[IMPORT_OP], number=False
+                )
             except IntegrityError:
                 report.skipped.append((path, "something else took the path"))
                 continue
@@ -88,6 +98,9 @@ def import_folder(root, owner, *, dry_run: bool = False) -> Report:
 
     if not dry_run and report.created:
         notes.resolve_links(owner)
+        # Names that clash, old daily notes and the like get renamed, and
+        # the imported notes' links follow them.
+        report.renamed = [f"{r.old_path} -> {r.new_path}" for r in normalize(owner).renames]
     return report
 
 

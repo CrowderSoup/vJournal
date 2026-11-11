@@ -20,6 +20,11 @@ from pgvector.django import VectorField
 from .storage import revision_key
 
 
+# Not in names, so every name is a valid file name on every device that
+# syncs, Windows included.
+BANNED_IN_NAMES = ':*?"<>|'
+
+
 def validate_name(name: str) -> None:
     if not name or name.strip() != name:
         raise ValidationError("A name can't be empty or start or end with a space.")
@@ -27,6 +32,8 @@ def validate_name(name: str) -> None:
         raise ValidationError("A name can't contain / or \\.")
     if any(ord(c) < 32 for c in name):
         raise ValidationError("A name can't contain control characters.")
+    if any(c in BANNED_IN_NAMES for c in name):
+        raise ValidationError(f"A name can't contain any of {' '.join(BANNED_IN_NAMES)}.")
 
 
 class Folder(SyncTrackedModel):

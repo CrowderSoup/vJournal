@@ -129,10 +129,15 @@ def test_new_note_from_a_template(me, aaron):
     assert text(File.objects.get(name="Shed.md")) == "# Shed\n"
 
 
-def test_new_note_with_a_taken_name_says_so(me, aaron):
+def test_new_note_with_a_taken_name_gets_a_number(me, aaron):
     editing.create_note(aaron, "Garden", "")
-    resp = me.post("/notes/new", {"name": "Garden"}, follow=True)
-    assert "already a file with that name" in resp.content.decode()
+    me.post("/notes/new", {"name": "Garden"})
+    assert File.objects.filter(owner=aaron, name="Garden 2.md").exists()
+
+
+def test_a_name_with_a_colon_says_why(me, aaron):
+    resp = me.post("/notes/new", {"name": "Soup: the recipe"}, follow=True)
+    assert "can&#x27;t contain" in resp.content.decode()
 
 
 def test_new_note_in_a_folder_shared_with_me(client, aaron, avery):

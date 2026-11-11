@@ -23,7 +23,9 @@ def note(owner, path, data):
     for part in parents:
         folder, _ = Folder.objects.get_or_create(owner=owner, parent=folder, name=part)
     data = data.encode() if isinstance(data, str) else data
-    return notes.create_file(owner, folder, name, data, author=owner, ops=[{"op": "import"}])
+    # number=False: two of these share a name (Plan), the way notes did
+    # before names were unique. Links still have to resolve among them.
+    return notes.create_file(owner, folder, name, data, author=owner, ops=[{"op": "import"}], number=False)
 
 
 PLAN = (
