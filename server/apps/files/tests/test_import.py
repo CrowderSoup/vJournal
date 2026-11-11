@@ -8,6 +8,7 @@ from django.core.management import call_command
 from django.core.management.base import CommandError
 
 from apps.files import editing, services, sharing
+from apps.files import tags
 from apps.files.importing import CantImport, import_folder
 from apps.files.models import File, Folder, Link, NoteMeta, Revision, Tag
 from apps.files.storage import get_store
@@ -63,7 +64,9 @@ def write(root, path, data):
 
 
 def by_path(owner, path, **filters):
-    return next(f for f in File.objects.filter(owner=owner, **filters) if f.path == path)
+    """The file imported from `path`: by its name, since folders are
+    flattened on the way in and names are unique."""
+    return next(f for f in File.objects.filter(owner=owner, **filters) if f.name == path.rsplit("/", 1)[-1])
 
 
 def objects_on_disk(owner):
@@ -75,7 +78,7 @@ def objects_on_disk(owner):
     )
 
 
-def test_import_creates_notes_attachments_and_folders(aaron, vault):
+def test_import_creates_notes_and_attachments_without_folders(aaron, vault):
     report = import_folder(vault, aaron)
 
     assert report.created == [
@@ -90,11 +93,20 @@ def test_import_creates_notes_attachments_and_folders(aaron, vault):
     assert kinds == {
         "Home.md": "note",
         "Old encoding.md": "note",
-        "Projects/Plan.md": "note",
-        "Projects/assets/diagram.png": "attachment",
-        "Projects/spec.pdf": "attachment",
+        "Plan.md": "note",
+        "diagram.png": "attachment",
+        "spec.pdf": "attachment",
     }
-    assert sorted(f.path for f in Folder.objects.filter(owner=aaron)) == ["Projects", "Projects/assets"]
+    # Folders are only for sharing: what was in one is tagged with its path.
+    assert not Folder.objects.exists()
+    plan = by_path(aaron, "Plan.md")
+    assert get_store().get(plan.storage_key) == b"---\ntags:\n  - projects\n---\n# Plan\n## Goals\n#project\n"
+    assert [r.ops for r in plan.revisions.order_by("number")] == [
+        [{"op": "import"}],
+        [{"op": "flatten", "tags": ["projects"]}],
+    ]
+    assert tags.stored(by_path(aaron, "diagram.png")) == ["projects/assets"]
+    assert tags.stored(by_path(aaron, "spec.pdf")) == ["projects"]
 
 
 def test_contents_are_stored_byte_for_byte(aaron, vault):
@@ -164,7 +176,9 @@ def test_it_never_changes_or_deletes_what_vjournal_has(aaron, vault):
     # The folder's different version comes in beside it, numbered.
     assert report.renamed == ["Projects/Plan.md -> Projects/Plan 2.md"]
     assert get_store().get(by_path(aaron, "Projects/Plan.md").storage_key) == b"edited in vJournal\n"
-    assert get_store().get(by_path(aaron, "Projects/Plan 2.md").storage_key) == b"edited in the folder\n"
+    assert get_store().get(by_path(aaron, "Projects/Plan 2.md").storage_key) == (
+        b"---\ntags:\n  - projects\n---\nedited in the folder\n"
+    )
     assert by_path(aaron, "Home.md").deleted_at is None
     # And running it again doesn't bring it in a third time.
     assert import_folder(vault, aaron).created == []
@@ -183,8 +197,10 @@ def test_old_daily_notes_come_in_named_by_date(aaron, tmp_path):
         "Dreams/2026-11-10.md -> Dreams/Dreams 2026-11-10.md",
     ]
     dream = by_path(aaron, "Dreams/Dreams 2026-11-10.md")
-    assert get_store().get(dream.storage_key) == b"Date: [[2026-11-10|2026-11-10]]\n"
-    assert dream.links_out.get().target.path == "Daily/2026-11-10.md"
+    assert get_store().get(dream.storage_key) == b"---\ntags:\n  - dreams\n---\nDate: [[2026-11-10|2026-11-10]]\n"
+    daily = dream.links_out.get().target
+    assert daily.path == "2026-11-10.md"  # no #daily: daily notes go by their date
+    assert get_store().get(daily.storage_key) == b"# Tuesday\n"
 
 
 def test_a_missing_folder_is_refused(aaron, tmp_path):
@@ -269,12 +285,14 @@ def test_links_resolve_the_way_obsidian_does(aaron, tmp_path):
     # Links resolved the way Obsidian does before the rename: [[Plan]] meant
     # the shortest path, Projects/Plan.
     assert targets("Home.md") == [
-        ("Plan 2", "Projects/Plan 2.md"),  # was [[Plan]], the shortest path
-        ("2024/Plan", "Archive/2024/Plan.md"),  # path suffix, kept its name
-        ("Archive/2024/Plan", "Archive/2024/Plan.md"),  # full path
-        ("Plan 2", "Projects/Plan 2.md"),  # was [[plan|lower case]]: case doesn't matter
-        ("spec.pdf", "Projects/spec.pdf"),
-        ("Plan 2.md", "Projects/Plan 2.md"),  # was [[Projects/Plan.md]]
+        # Folders are flattened on the way in; links that name one still
+        # find the note by name.
+        ("Plan 2", "Plan 2.md"),  # was [[Plan]], the shortest path
+        ("2024/Plan", "Plan.md"),  # path suffix, kept its name
+        ("Archive/2024/Plan", "Plan.md"),  # full path
+        ("Plan 2", "Plan 2.md"),  # was [[plan|lower case]]: case doesn't matter
+        ("spec.pdf", "spec.pdf"),
+        ("Plan 2.md", "Plan 2.md"),  # was [[Projects/Plan.md]]
         ("", "Home.md"),
         ("./Sibling", "Sibling.md"),
         ("Later", None),
@@ -282,7 +300,7 @@ def test_links_resolve_the_way_obsidian_does(aaron, tmp_path):
     home = get_store().get(by_path(aaron, "Home.md").storage_key).decode()
     assert "[[Plan 2|lower case]]" in home and "[[Archive/2024/Plan]]" in home
     assert targets("Archive/2024/Notes.md") == [
-        ("Plan", "Archive/2024/Plan.md"),  # same folder first
+        ("Plan", "Plan.md"),  # same folder first
         ("../../Sibling", "Sibling.md"),
         ("../../../Outside", None),
     ]
@@ -292,7 +310,7 @@ def test_links_resolve_the_way_obsidian_does(aaron, tmp_path):
     revision = by_path(aaron, "Home.md").revision
     write(root, "Inbox/Later.md", b"")
     import_folder(root, aaron)
-    assert targets("Home.md")[-1] == ("Later", "Inbox/Later.md")
+    assert targets("Home.md")[-1] == ("Later", "Later.md")
     assert by_path(aaron, "Home.md").revision == revision
 
 
@@ -301,7 +319,7 @@ def test_export_includes_notes_and_attachments(aaron, vault, tmp_path):
     out = tmp_path / "export.tar.gz"
     call_command("export_files", output=str(out), stderr=io.StringIO())
     with tarfile.open(out) as tar:
-        assert tar.extractfile("aaron/Projects/assets/diagram.png").read() == PNG
+        assert tar.extractfile("aaron/diagram.png").read() == PNG
         assert tar.extractfile("aaron/Home.md").read() == HOME
 
 
