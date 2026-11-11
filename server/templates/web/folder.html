@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{% load names %}
+{% block title %}{{ name }} · vJournal{% endblock %}
+{% block topbar %}
+  <div class="topbar">
+    <a class="round" href="{{ back_url }}" data-back aria-label="Back"><svg class="i"><use href="#i-back"/></svg></a>
+    <span class="title">{{ name }}</span>
+    <a class="round" href="{% url 'search' %}?path={{ folder|urlencode }}" aria-label="Search {{ name }}"><svg class="i"><use href="#i-search"/></svg></a>
+  </div>
+{% endblock %}
+{% block content %}
+  {% if crumbs %}
+    <p class="crumbs">{% for crumb, url in crumbs %}{% if not forloop.first %} / {% endif %}{% if forloop.last %}{{ crumb }}{% else %}<a href="{{ url }}">{{ crumb }}</a>{% endif %}{% endfor %}</p>
+  {% endif %}
+
+  {% if can_add or can_share %}
+    <div class="row" style="flex-wrap:wrap;margin:4px 0 6px">
+      {% if can_add %}<a class="btn quiet" href="{% url 'new' %}?folder={{ current.id }}"><svg class="i"><use href="#i-plus"/></svg>New here</a>{% endif %}
+      {% if can_share %}<a class="btn quiet" href="{% url 'share' 'folder' current.id %}"><svg class="i"><use href="#i-share"/></svg>Share…</a>{% endif %}
+    </div>
+  {% endif %}
+
+  {% if subfolders %}
+    <div class="section" style="margin-top:6px">
+      <span class="label">Folders</span>
+      <div class="card">{% for sub in subfolders %}
+        <a class="row-link" href="{{ sub.url }}">
+          <span class="badge folder"><svg class="i sm"><use href="#i-folder"/></svg></span>
+          <span class="text"><span class="title">{{ sub.name }}</span><span class="meta">{{ sub.summary }}</span></span>
+          <svg class="i sm end"><use href="#i-chevron"/></svg>
+        </a>
+      {% endfor %}</div>
+    </div>
+  {% endif %}
+
+  {% if lists %}
+    <div class="section">
+      <span class="label">Lists</span>
+      <div class="card">{% for entry in lists %}
+        <a class="row-link" href="{% url 'list' entry.file.id %}">
+          <span class="badge list"><svg class="i sm"><use href="#i-list"/></svg></span>
+          <span class="text"><span class="title">{{ entry.file.name|stripsuffix:".list" }}</span>{% if entry.role != "owner" %}<span class="meta">{{ entry.file.owner.username }}'s{% if entry.role == "read" %} · read-only{% endif %}</span>{% endif %}</span>
+          <svg class="i sm end"><use href="#i-chevron"/></svg>
+        </a>
+      {% endfor %}</div>
+    </div>
+  {% endif %}
+
+  {% if notes %}
+    <div class="section">
+      <span class="label">Notes</span>
+      <div class="card">{% for note in notes %}
+        <a class="row-link" href="{% url 'note' note.id %}">
+          <span class="badge"><svg class="i sm"><use href="#i-note"/></svg></span>
+          <span class="text"><span class="title">{{ note.title }}</span><span class="meta">Edited {{ note.updated_at|date:"M j, Y" }}{% if note.read_only %} · read-only{% endif %}</span></span>
+        </a>
+      {% endfor %}</div>
+    </div>
+  {% endif %}
+
+  {% if empty %}
+    <p class="empty">Nothing in {{ name }} yet.{% if can_add %} <a href="{% url 'new' %}?folder={{ current.id }}">Start something here</a>.{% endif %}</p>
+  {% endif %}
+{% endblock %}

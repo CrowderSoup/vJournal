@@ -52,22 +52,22 @@ def test_notes_need_sign_in(client, vault):
     assert client.get(f"/a/{file('pic.png').id}").status_code == 302
 
 
-def test_home_offers_notes_only_to_people_with_notes(me, aaron):
+def test_home_offers_today_only_to_people_with_notes(me, aaron):
     page = me.get("/").content.decode()
-    assert 'href="/notes/"' not in page and "Today's note" not in page
+    assert 'href="/today"' not in page
     note(aaron, "Home.md", "hi")
     page = me.get("/").content.decode()
-    assert 'href="/notes/"' in page and 'href="/today"' in page
+    assert 'href="/today"' in page
 
 
 def test_browse_folders(me, vault):
     page = me.get("/notes/").content.decode()
-    assert "Home base" in page and "?path=Projects" in page
+    assert "Home base" in page and "pic.png" in page and "?path=" not in page
     assert "Recently changed" in me.get("/search/").content.decode()
-    page = me.get("/notes/?path=Projects").content.decode()
-    assert "Plan" in page and "?path=Projects/Deep" in page
+    page = me.get("/shared/?path=Projects").content.decode()
+    assert "Plan" in page and "?path=Projects%2FDeep" in page
     assert "pic.png" not in page  # attachments aren't listed
-    assert me.get("/notes/?path=Nowhere").status_code == 404
+    assert me.get("/shared/?path=Nowhere").status_code == 404
 
 
 def test_search_and_tags(me, vault):
@@ -117,7 +117,7 @@ def test_a_shared_folder_shows_its_notes(client, avery, vault):
     sharing.share(vault, Folder.objects.get(owner=vault, name="Projects", parent=None), "avery", "read")
     client.force_login(avery)
     page = client.get(f"/n/{file('Plan.md').id}/").content.decode()
-    assert "?path=Shared/aaron/Projects" in page and "Read-only" in page
+    assert "?path=Shared%2Faaron%2FProjects" in page and "Read-only" in page
     # Home isn't shared: its link is plain text, and it isn't a backlink.
     assert f"/n/{file('Home.md').id}/" not in page
     assert "No other notes link here" in page

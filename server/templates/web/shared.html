@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}Shared · vJournal{% endblock %}
+{% block topbar %}
+  <div class="topbar">
+    <a class="round" href="{% url 'home' %}" data-back aria-label="Back"><svg class="i"><use href="#i-back"/></svg></a>
+    <span class="title">Shared</span>
+    <a class="round" href="{% url 'new' %}#folder" aria-label="New folder"><svg class="i"><use href="#i-plus"/></svg></a>
+  </div>
+{% endblock %}
+{% block content %}
+  <div class="section" style="margin-top:4px">
+    <span class="label">Shared with you</span>
+    {% if with_you %}
+      <div class="card">{% for person in with_you %}
+        <a class="row-link" href="{{ person.url }}">
+          <span class="badge folder"><svg class="i sm"><use href="#i-people"/></svg></span>
+          <span class="text"><span class="title">{{ person.name }}</span><span class="meta">{{ person.summary }}</span></span>
+          <svg class="i sm end"><use href="#i-chevron"/></svg>
+        </a>
+      {% endfor %}</div>
+    {% else %}
+      <p class="empty">Nothing's shared with you yet.</p>
+    {% endif %}
+  </div>
+
+  <div class="section">
+    <span class="label">You share</span>
+    {% if you_share %}
+      <div class="card">{% for row in you_share %}
+        <a class="row-link" href="{{ row.url }}">
+          <span class="badge{% if row.kind == 'list' %} list{% elif row.kind == 'folder' %} folder{% endif %}"><svg class="i sm"><use href="#i-{% if row.kind == 'list' %}list{% elif row.kind == 'folder' %}folder{% else %}note{% endif %}"/></svg></span>
+          <span class="text"><span class="title">{{ row.name }}</span><span class="meta">With {{ row.people }}</span></span>
+          <svg class="i sm end"><use href="#i-chevron"/></svg>
+        </a>
+      {% endfor %}</div>
+    {% else %}
+      <p class="empty">You aren't sharing anything. Share a list or note from its menu, or <a href="{% url 'new' %}#folder">make a folder</a> and share it to share everything in it.</p>
+    {% endif %}
+  </div>
+{% endblock %}

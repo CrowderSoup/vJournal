@@ -2,8 +2,8 @@
 {% block title %}{{ title }} · vJournal{% endblock %}
 {% block topbar %}
   <div class="topbar">
-    <a class="round" href="{% url 'notes' %}{% if folder %}?path={{ folder|urlencode }}{% endif %}" data-back aria-label="Back"><svg class="i"><use href="#i-back"/></svg></a>
-    <span class="title muted" style="font-weight:600">{% if crumbs %}{{ crumbs|last|first }}{% else %}Folders{% endif %}</span>
+    <a class="round" href="{{ back_url }}" data-back aria-label="Back"><svg class="i"><use href="#i-back"/></svg></a>
+    <span class="title muted" style="font-weight:600">{% if crumbs %}{{ crumbs|last|first }}{% else %}Notes{% endif %}</span>
     {% if can_edit %}<a class="round" href="{% url 'note-edit' entry.file.id %}" data-edit aria-label="Edit" accesskey="e"><svg class="i"><use href="#i-edit"/></svg></a>{% endif %}
     {% if outline or properties or is_owner %}
       <details class="sheet">
@@ -48,7 +48,7 @@
     <article class="paper">
       <header class="note-head">
         {% if from_list %}<a class="from-list" href="{% url 'list' from_list.id %}"><svg class="i"><use href="#i-list"/></svg><span>{{ from_list.title }}{% if from_list.item %} · {{ from_list.item }}{% endif %}</span></a>{% endif %}
-        {% if crumbs %}<p class="crumbs" style="padding:0"><a href="{% url 'notes' %}">Folders</a>{% for crumb, path in crumbs %} / <a href="{% url 'notes' %}?path={{ path|urlencode }}">{{ crumb }}</a>{% endfor %}</p>{% endif %}
+        {% if crumbs %}<p class="crumbs" style="padding:0">{% for crumb, url in crumbs %}{% if not forloop.first %} / {% endif %}<a href="{{ url }}">{{ crumb }}</a>{% endfor %}</p>{% endif %}
         <h1>{{ title }}</h1>
         <div class="tags">
           {% for name in tags %}<a class="tag" href="{% url 'search' %}?tag={{ name|urlencode }}">#{{ name }}</a>{% endfor %}

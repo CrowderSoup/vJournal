@@ -5,7 +5,7 @@
   import Icon from '#lib/Icon.svelte';
   import ListView from '#lib/ListView.svelte';
   import Tree from '#lib/Tree.svelte';
-  import { buildTree } from '#lib/tree.ts';
+  import { TABS, tabOf, tabTree, type Tab } from '#lib/tabs.ts';
   import { ftsQuery } from '#lib/list.ts';
   import {
     badge,
@@ -68,6 +68,8 @@
   let syncState = $state<SyncState>('idle');
   let remoteChanged = $state(false);
   let filter = $state('');
+  // The drawer's tab: Notes, Lists or Shared, as in the web app.
+  let tab = $state<Tab>('notes');
   let conflictOnly = $state(false);
   let mode = $state<'source' | 'list'>('source');
   let backlinks = $state<Entry[]>([]);
@@ -98,17 +100,21 @@
       'Your next thought',
   );
   const tree = $derived(
-    buildTree(
-      entries.filter(
-        (entry) =>
-          (!conflictOnly || entry.path.startsWith('Conflicts/')) &&
-          (!filter ||
-            (entry.title + ' ' + entry.path)
-              .toLowerCase()
-              .includes(filter.toLowerCase())),
-      ),
-    ),
+    conflictOnly
+      ? {
+          label: '',
+          path: '',
+          children: [],
+          files: entries.filter((entry) => entry.path.startsWith('Conflicts/')),
+        }
+      : tabTree(entries, tab, filter),
   );
+  /** Open the drawer on a tab (the bar's buttons, on a phone). */
+  function showTab(next: Tab) {
+    conflictOnly = false;
+    tab = next;
+    drawer = true;
+  }
   const folderOf = (path: string) => path.split('/').slice(0, -1);
   const lists = $derived(
     entries
@@ -192,6 +198,7 @@
     if (entry.kind === 'attachment') return;
     focusEditor = focus;
     drawer = false;
+    if (!entry.path.startsWith('Conflicts/')) tab = tabOf(entry);
     const own = session;
     const operation = ++opening;
     loading = true;
@@ -742,8 +749,12 @@
         ><Icon name="search" size="sm" /><input
           type="search"
           bind:value={filter}
-          aria-label="Filter notes"
-          placeholder="Filter notes"
+          aria-label="Filter {TABS.find(
+            (t) => t.id === tab,
+          )?.label.toLowerCase()}"
+          placeholder="Filter {TABS.find(
+            (t) => t.id === tab,
+          )?.label.toLowerCase()}"
           autocomplete="off"
         /></label
       >
@@ -771,10 +782,31 @@
           >{/if}
       </div>
       <div class="nav-group">
-        <span class="label"
-          >{conflictOnly ? 'Conflict copies' : 'Notes'}
-          <span class="count">{entries.length}</span></span
-        >
+        {#if conflictOnly}<span class="label"
+            >Conflict copies <span class="count">{tree.files.length}</span
+            ></span
+          >{:else}<div
+            class="tabs drawer-tabs"
+            role="tablist"
+            aria-label="Show"
+          >
+            {#each TABS as t (t.id)}<button
+                role="tab"
+                aria-selected={tab === t.id}
+                onclick={() => (tab = t.id)}>{t.label}</button
+              >{/each}
+          </div>{/if}
+        {#if !tree.children.length && !tree.files.length}<p
+            class="muted empty-tab"
+          >
+            {filter
+              ? 'Nothing matches.'
+              : tab === 'shared'
+                ? "Nothing's shared with you yet."
+                : tab === 'lists'
+                  ? 'No lists yet.'
+                  : 'No notes yet.'}
+          </p>{/if}
         <Tree
           {tree}
           selected={note?.path ?? ''}
@@ -960,15 +992,12 @@
           </main>
         </div>
         <nav class="bottombar narrow-only" aria-label="App">
-          <button aria-label="Search" onclick={find}
+          {#each TABS as t (t.id)}<button
+              aria-label={t.label}
+              onclick={() => showTab(t.id)}
+              ><Icon name={t.icon} size="lg" /></button
+            >{/each}<button aria-label="Search" onclick={find}
             ><Icon name="search" size="lg" /></button
-          ><button
-            class="accent"
-            aria-label="Notes"
-            onclick={() => (drawer = true)}
-            ><Icon name="sidebar" size="lg" /></button
-          ><button aria-label="Sync now" onclick={() => void sync()}
-            ><Icon name="refresh" size="lg" /></button
           >
         </nav>
       {/if}

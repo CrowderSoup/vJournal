@@ -1,4 +1,4 @@
-{% load static %}<nav class="sidebar" id="sidebar" aria-label="Lists and folders">
+{% load static %}<nav class="sidebar" id="sidebar" aria-label="Lists">
   <div class="brand-row">
     <a class="brand" href="{% url 'home' %}"><img src="{% static 'web/icons/logo.svg' %}" alt="">vJournal</a>
     <button class="round ghost" type="button" data-drawer-close aria-label="Close"><svg class="i"><use href="#i-close"/></svg></button>
@@ -21,22 +21,11 @@
     <a class="nav-link" href="{% url 'new' %}#list"><svg class="i sm"><use href="#i-plus"/></svg><span class="name">New list</span></a>
   </div>
 
-  {% if shell.folders %}
-    <div class="nav-group">
-      <span class="label">Folders</span>
-      {% for folder in shell.folders %}
-        <a class="nav-link" href="{{ folder.url }}"{% if folder.current %} aria-current="page"{% endif %}>
-          <svg class="i sm"><use href="#i-folder"/></svg>
-          <span class="name">{{ folder.name }}</span>
-          {% if folder.count %}<span class="count">{{ folder.count }}</span>{% endif %}
-        </a>
-      {% endfor %}
-    </div>
-  {% endif %}
-
   <div class="nav-foot">
     <a class="nav-link" href="{% url 'home' %}"{% if request.path == "/" %} aria-current="page"{% endif %}><svg class="i sm"><use href="#i-home"/></svg><span class="name">Home</span></a>
-    <a class="nav-link" href="{% url 'lists' %}"{% if request.path == "/lists/" %} aria-current="page"{% endif %}><svg class="i sm"><use href="#i-folder"/></svg><span class="name">Lists and folders</span></a>
+    <a class="nav-link" href="{% url 'notes' %}"{% if request.path == "/notes/" %} aria-current="page"{% endif %}><svg class="i sm"><use href="#i-note"/></svg><span class="name">Notes</span></a>
+    <a class="nav-link" href="{% url 'lists' %}"{% if request.path == "/lists/" %} aria-current="page"{% endif %}><svg class="i sm"><use href="#i-list"/></svg><span class="name">Lists</span></a>
+    <a class="nav-link" href="{% url 'shared' %}"{% if request.path == "/shared/" %} aria-current="page"{% endif %}><svg class="i sm"><use href="#i-people"/></svg><span class="name">Shared</span></a>
     <a class="nav-link" href="{% url 'deleted' %}"{% if request.path == "/deleted" %} aria-current="page"{% endif %}><svg class="i sm"><use href="#i-restore"/></svg><span class="name">Recently deleted</span></a>
     <form method="post" action="{% url 'logout' %}">{% csrf_token %}
       <button class="nav-link" type="submit"><svg class="i sm"><use href="#i-logout"/></svg><span class="name">Sign out</span></button>
