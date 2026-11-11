@@ -3,6 +3,7 @@ import io
 
 import pytest
 from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.utils import timezone
 
 from apps.files import editing, normalize, notes, services
@@ -79,16 +80,49 @@ def test_duplicates_keep_the_oldest_name_and_links_follow_the_rest(aaron):
     assert text(home) == "[[plan 2]] and [[Archive/Plan|old]] and [[plan 2.md]]\n"
 
 
-def test_characters_names_cant_have_become_dashes(aaron):
+def test_characters_names_cant_have_are_dropped_or_become_dashes(aaron):
     soup = legacy(aaron, "Recipes/Soup: the recipe.md")
+    who = legacy(aaron, "Blog/New job, who dis?.md")
     Folder.objects.create(owner=aaron, name="What? Why")
 
     report = normalize.normalize(aaron)
 
-    soup.refresh_from_db()
-    assert soup.name == "Soup- the recipe.md"
-    assert [f.name for f in report.folders] == ["What- Why"]
-    assert Folder.objects.filter(owner=aaron, name="What- Why").exists()
+    soup.refresh_from_db(), who.refresh_from_db()
+    assert (soup.name, who.name) == ("Soup - the recipe.md", "New job, who dis.md")
+    assert [f.name for f in report.folders] == ["What Why"]
+
+
+def test_a_daily_note_keeps_its_date_and_a_namesake_takes_its_folder(aaron):
+    dream = legacy(aaron, "Dreams/2026-10-01.md", "Date: [[Daily/2026/10/01|2026-10-01]]\n")  # older
+    day = legacy(aaron, "Daily/2026/10/01.md", "Ideas: [[Dreams/2026-10-01#1. Plan|details]]\n")
+    notes.resolve_links(aaron)
+
+    normalize.normalize(aaron)
+
+    dream.refresh_from_db(), day.refresh_from_db()
+    assert (day.path, dream.path) == ("Daily/2026-10-01.md", "Dreams/Dreams 2026-10-01.md")
+    assert text(day) == "Ideas: [[Dreams 2026-10-01#1. Plan|details]]\n"
+    assert text(dream) == "Date: [[2026-10-01|2026-10-01]]\n"
+
+
+def test_renames_name_particular_files_first(aaron):
+    project = legacy(aaron, "Projects/PADD.md")
+    post = legacy(aaron, "Blog Posts/Posts/PADD.md")
+    original = legacy(aaron, "Images/_originals/Shot.png")
+    legacy(aaron, "Images/Shot.png")
+    home = legacy(aaron, "Home.md", "![[_originals/Shot.png]] [[Blog Posts/Posts/PADD]]\n")
+    notes.resolve_links(aaron)
+
+    normalize.normalize(
+        aaron,
+        renames={"Blog Posts/Posts/PADD.md": "PADD (blog post).md", "Images/_originals/Shot.png": "Shot-original.png"},
+    )
+
+    project.refresh_from_db(), post.refresh_from_db(), original.refresh_from_db()
+    assert (project.name, post.name, original.name) == ("PADD.md", "PADD (blog post).md", "Shot-original.png")
+    assert text(home) == "![[Shot-original.png]] [[PADD (blog post)]]\n"
+    with pytest.raises(ValueError, match="not found: Nope.md"):
+        normalize.plan(aaron, {"Nope.md": "x.md"})
 
 
 def test_dry_run_and_running_twice_change_nothing(aaron):
@@ -111,6 +145,8 @@ def test_the_command(aaron):
     out = io.StringIO()
     call_command("normalize_names", stdout=out)
     assert out.getvalue() == ""
+    with pytest.raises(CommandError, match="needs --owner"):
+        call_command("normalize_names", rename=["a.md=b.md"])
 
 
 def test_new_notes_follow_the_rules_without_it(aaron):
