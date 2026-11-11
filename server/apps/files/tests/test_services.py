@@ -42,10 +42,16 @@ def test_create_writes_revision_one(aaron):
     assert list(file.revisions.values_list("number", "ops")) == [(1, [{"op": "create"}])]
 
 
-def test_create_in_a_folder(aaron):
-    home = Folder.objects.create(owner=aaron, name="Household")
+def test_create_in_a_folder(aaron, avery):
+    home = sharing.create_folder(aaron, "Household", usernames=["avery"])
     state = services.create_list(aaron, "Costco / Sams", folder=home)
     assert state.file.path == "Household/Costco - Sams.list"
+
+
+def test_cannot_create_in_a_folder_nobody_shares(aaron):
+    old = Folder.objects.create(owner=aaron, name="Household")  # from before folders went away
+    with pytest.raises(ValidationError, match="only for sharing"):
+        services.create_list(aaron, "Groceries", folder=old)
 
 
 def test_cannot_create_in_someone_elses_folder(aaron, avery):
@@ -132,8 +138,7 @@ def test_only_the_owner_can_delete(aaron, avery, groceries):
 
 
 def test_adding_a_list_to_a_shared_folder_does_not_make_you_its_owner(aaron, avery):
-    home = sharing.create_folder(aaron, "Household")
-    sharing.share(aaron, home, "avery", "edit")
+    home = sharing.create_folder(aaron, "Household", usernames=["avery"])
     state = services.create_list(avery, "Costco", folder=home)
     with pytest.raises(PermissionDenied, match="only the owner"):
         services.delete_list(avery, state.file.id)
@@ -179,8 +184,7 @@ def test_restore_is_owner_only_and_history_survives(aaron, avery, groceries):
 
 
 def test_a_folder_editor_cannot_restore(aaron, avery):
-    home = sharing.create_folder(aaron, "Household")
-    sharing.share(aaron, home, "avery", "edit")
+    home = sharing.create_folder(aaron, "Household", usernames=["avery"])
     state = services.create_list(aaron, "Groceries", folder=home)
     services.delete_list(aaron, state.file.id)
     with pytest.raises(PermissionDenied, match="only the owner can restore"):

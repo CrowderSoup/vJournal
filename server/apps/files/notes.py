@@ -229,7 +229,8 @@ def resolve_links(owner) -> int:
 
 class LinkResolver:
     """Finds the file a link names, the way Obsidian does (see the module
-    docstring). Built from a snapshot of one owner's live files."""
+    docstring), and by its name alone when the folder it names is gone.
+    Built from a snapshot of one owner's live files."""
 
     def __init__(self, files: list[tuple[File, str]]):
         self._by_path: dict[str, list[tuple[File, str]]] = defaultdict(list)
@@ -250,8 +251,12 @@ class LinkResolver:
         source_dir = posixpath.dirname(source_path)
         if wanted.startswith(("./", "../")):
             wanted = posixpath.normpath(posixpath.join(source_dir, wanted))
-            if wanted == ".." or wanted.startswith("../"):
+            if wanted == "..":
                 return None
+            # Above the top: written from a folder the note has since left.
+            # The fallback below finds it by name.
+            while wanted.startswith("../"):
+                wanted = wanted[3:]
         wanted = wanted.strip("/")
         if not wanted:
             return None
@@ -266,6 +271,14 @@ class LinkResolver:
             ]
             if matches:
                 return _best(matches, candidate, source_dir)
+        # A link that names a folder the note isn't in, such as one it left
+        # when folders went away: names are unique per person, so the name
+        # alone finds it, as long as only one note has it.
+        for candidate in candidates:
+            if "/" in candidate:
+                matches = self._by_name.get(_fold(posixpath.basename(candidate)), [])
+                if len(matches) == 1:
+                    return matches[0][0]
         return None
 
 

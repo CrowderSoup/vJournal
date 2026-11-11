@@ -312,7 +312,7 @@ def test_reindex_builds_chunks_for_notes_from_before(vault):
 @postgres_only
 def test_meaning_finds_notes_without_the_words(vault):
     (hit,) = search(vault, "burned out")
-    assert hit.entry.path == "Work/Reflections.md"
+    assert hit.entry.path == "Reflections.md"
     assert hit.snippet == "Exhausted every evening, dread the laptop."  # the passage, nothing to mark
 
 
@@ -322,8 +322,8 @@ def test_words_and_meaning_merge(vault):
     semantic.embed_pending()
     hits = search(vault, "running")
     # Both have "running" (stemmed); only the log means it by "jogging".
-    assert set(paths(hits)) == {"Running shoes.md", "Fitness/Log.md"}
-    log = next(h for h in hits if h.entry.path == "Fitness/Log.md")
+    assert set(paths(hits)) == {"Running shoes.md", "Log.md"}
+    log = next(h for h in hits if h.entry.path == "Log.md")
     assert log.snippet == "Went jogging by the river. Knees fine."
 
 
@@ -346,7 +346,7 @@ def test_a_match_must_stand_out_from_the_median(vault, settings):
     settings.EMBEDDING_MIN_MARGIN = 0.5
     assert search(vault, "tired") == []  # one word in a longer passage isn't 0.5 closer
     settings.EMBEDDING_MIN_MARGIN = 0.05
-    assert paths(search(vault, "tired")) == ["Work/Reflections.md"]
+    assert paths(search(vault, "tired")) == ["Reflections.md"]
     # Equally far from everything: nothing stands out, so nothing counts.
     assert search(vault, "kayak") == []
 
@@ -374,7 +374,7 @@ def test_an_unavailable_model_means_words_only(vault, monkeypatch):
 
     monkeypatch.setattr(embedding, "embed_query", broken)
     assert search(vault, "burned out") == []
-    assert paths(search(vault, "river")) == ["Fitness/Log.md"]
+    assert paths(search(vault, "river")) == ["Log.md"]
 
 
 @postgres_only

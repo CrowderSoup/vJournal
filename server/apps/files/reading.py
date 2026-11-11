@@ -6,7 +6,7 @@ they can't open is reported as not found, the same as one that doesn't
 exist, and links never reveal a file the reader can't open.
 
 A note is named by its id, its path as the reader sees it (the .md is
-optional), or the way a [[wikilink]] names it: "Plan" finds Projects/Plan.md
+optional), or the way a [[wikilink]] names it: "Plan" finds Plan.md
 the way Obsidian would, preferring the shortest path. [[brackets]], an
 |alias, and a #heading are ignored, so a link copied out of a note works.
 """

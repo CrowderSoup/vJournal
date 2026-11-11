@@ -24,7 +24,9 @@ def rosa(db):
 
 @pytest.fixture
 def household(aaron):
-    return sharing.create_folder(aaron, "Household")
+    # Folders are only for sharing: this one starts out shared with kim.
+    User.objects.create_user("kim")
+    return sharing.create_folder(aaron, "Household", usernames=["kim"], role="read")
 
 
 def add(user, state, text):
@@ -143,9 +145,9 @@ def test_unsharing_a_folder_removes_access_to_everything_in_it(aaron, avery, hou
         services.get_list(avery, groceries.file.id)
 
 
-def test_a_share_doesnt_leak_to_sibling_folders(aaron, avery, household):
+def test_a_share_doesnt_leak_to_sibling_folders(aaron, avery, rosa, household):
     sharing.share(aaron, household, "avery", "edit")
-    private = sharing.create_folder(aaron, "Private")
+    private = sharing.create_folder(aaron, "Private", usernames=["rosa"])
     secret = services.create_list(aaron, "Gifts", folder=private)
     with pytest.raises(File.DoesNotExist):
         services.get_list(avery, secret.file.id)
@@ -183,10 +185,11 @@ def test_deleted_lists_drop_out_of_indexes_and_path_lookup(aaron, avery, househo
     services.delete_list(aaron, groceries.file.id)
     services.delete_list(aaron, gifts.file.id)
 
-    assert [e.path for e in sharing.visible_files(aaron)] == ["Household/Staples.list"]
+    assert [e.path for e in sharing.visible_files(aaron)] == ["Shared/aaron/Household/Staples.list"]
     assert [e.path for e in sharing.visible_files(avery)] == ["Shared/aaron/Household/Staples.list"]
     for user, ref in (
-        (aaron, "Household/Groceries"),
+        (aaron, "Shared/aaron/Household/Groceries"),
+        (aaron, "Groceries"),
         (aaron, "Gifts"),
         (aaron, str(groceries.file.id)),
         (avery, "Shared/aaron/Household/Groceries"),
@@ -195,8 +198,10 @@ def test_deleted_lists_drop_out_of_indexes_and_path_lookup(aaron, avery, househo
     ):
         with pytest.raises(PathNotFound):
             resolve_file(user, ref)
-    assert resolve_file(aaron, "Household/Staples").id == staples.file.id
-    assert resolve_deleted_file(aaron, "Household/Groceries").id == groceries.file.id
+    assert resolve_file(aaron, "Shared/aaron/Household/Staples").id == staples.file.id
+    assert resolve_file(aaron, "Staples").id == staples.file.id  # names are unique per person
+    assert resolve_deleted_file(aaron, "Shared/aaron/Household/Groceries").id == groceries.file.id
+    assert resolve_deleted_file(aaron, "Groceries").id == groceries.file.id
     assert resolve_deleted_file(avery, "Shared/aaron/Gifts").id == gifts.file.id
 
 

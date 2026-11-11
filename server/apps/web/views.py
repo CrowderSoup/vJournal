@@ -33,7 +33,7 @@ from apps.files import daily, editing, item_notes, listfmt, notefmt, permissions
 from apps.files import search as note_search
 from apps.files.models import File, Folder, NoteMeta, Share, Tag
 from apps.files.notes import content_type_for, note_title
-from apps.files.paths import PathNotFound, display_path, resolve_folder
+from apps.files.paths import PathNotFound, display_path, folder_tag, in_share, resolve_folder
 from apps.files.storage import get_store, revision_key
 
 from . import markdown
@@ -80,7 +80,7 @@ def new(request):
     ?folder= to preselect a deeper one."""
     addable = sharing.addable_folders(request.user)
     chosen = request.GET.get("folder", "")
-    top = [(f, path) for f, path in addable if path.count("/") == (0 if f.owner_id == request.user.pk else 2)]
+    top = [(f, path) for f, path in addable if path.count("/") == 2]
     picked = next(((f, path) for f, path in addable if str(f.pk) == chosen), None)
     if picked and picked not in top:
         top.insert(0, picked)
@@ -108,14 +108,22 @@ def create_list(request):
 def create_folder(request):
     parent = _folder_or_none(request.POST.get("parent"))
     try:
-        created = sharing.create_folder(request.user, request.POST.get("name", "").strip(), parent=parent)
+        created = sharing.create_folder(
+            request.user,
+            request.POST.get("name", "").strip(),
+            parent=parent,
+            usernames=re.split(r"[\s,]+", request.POST.get("share_with", "")),
+        )
+    except sharing.UnknownUser as exc:
+        messages.error(request, f"There's nobody called {exc.username!r} on vJournal.")
+        return redirect(_new_url(parent))
     except (ValidationError, PermissionDenied) as exc:
         messages.error(request, _message(exc))
         return redirect(_new_url(parent))
     except IntegrityError:
         messages.error(request, "There's already a folder with that name there.")
         return redirect(_new_url(parent))
-    messages.success(request, "Folder created. Share it to share everything in it.")
+    messages.success(request, "Folder created. Everything in it is shared.")
     return redirect(_folder_url(request.user, created))
 
 
@@ -225,7 +233,16 @@ def share_page(request, kind, target_id):
         username = request.POST.get("username", "")
         try:
             if request.POST.get("action") == "remove":
+                tag = folder_tag(target.path.split("/")) if kind == "folder" else None
                 sharing.unshare(request.user, target, username)
+                if kind == "folder" and not Folder.objects.filter(pk=target.pk).exists():
+                    # That was the last share: the folder was emptied (apps.files.flatten).
+                    messages.success(
+                        request,
+                        f"Nobody shares {target.name} now, so it's gone. "
+                        f"Its notes and lists are back with yours{f', tagged #{tag}' if tag else ''}.",
+                    )
+                    return redirect("shared")
                 messages.success(request, f"{username} no longer has access.")
             else:
                 share = sharing.share(request.user, target, username, request.POST.get("role", "edit"))
@@ -443,8 +460,9 @@ def shared(request):
             c = people.setdefault(entry.file.owner.username, {"list": 0, "note": 0, "attachment": 0})
             c[entry.file.kind] += 1
     for _, path in sharing.addable_folders(user):
-        if path.startswith(sharing.SHARED_ROOT + "/"):
-            people.setdefault(path.split("/")[1], {"list": 0, "note": 0, "attachment": 0})
+        owner = path.split("/")[1]
+        if owner.lower() != user.username.lower():
+            people.setdefault(owner, {"list": 0, "note": 0, "attachment": 0})
     with_you = [
         {"name": name, "url": _shared_url(f"{sharing.SHARED_ROOT}/{name}"), "summary": _summary(c["list"], c["note"])}
         for name, c in sorted(people.items(), key=lambda kv: kv[0].lower())
@@ -465,7 +483,7 @@ def shared(request):
                 name = target.name.removesuffix(".list") if kind == File.Kind.LIST else target.name.removesuffix(".md")
                 url = reverse("list" if kind == File.Kind.LIST else "note", args=[target.id])
             else:
-                kind, name, url = "folder", target.name, _shared_url(target.path)
+                kind, name, url = "folder", target.name, _folder_url(user, target)
             row = by_target[target.pk] = {"kind": kind, "name": name, "url": url, "people": []}
         row["people"].append(share.user.username + (" (read-only)" if share.role == Share.Role.READ else ""))
     you_share = sorted(by_target.values(), key=lambda r: r["name"].lower())
@@ -503,6 +521,8 @@ def _folder_page(request, folder: str):
         current = resolve_folder(user, folder)
     except PathNotFound:
         current = None
+    if current is not None and not in_share(current):
+        current = None  # an old unshared folder: its files go by name now
     if current is None and not counts and not lists_here and not notes_here:
         raise Http404
 

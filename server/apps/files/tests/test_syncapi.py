@@ -15,10 +15,11 @@ from oauth2_provider.models import (
     get_device_grant_model,
 )
 
-from apps.files import editing, services, sharing
+from apps.files import editing, notes, services
 from apps.files.models import (
     ChangeLog,
     File,
+    Folder,
     Share,
     SyncClock,
     SyncDevice,
@@ -687,7 +688,8 @@ def test_attachments_go_in_notes(owner):
 
 
 def test_files_in_an_unshared_folder_show_flat(owner):
-    note = editing.create_note(owner, "Projects/Old/Plan.md", "one")
+    old = Folder.objects.create(owner=owner, parent=Folder.objects.create(owner=owner, name="Projects"), name="Old")
+    note = editing.NoteState(file=notes.create_file(owner, old, "Plan.md", b"one", ops=[]), path="", text="one")
     c = authenticated(owner)
     image = c.get(f"/api/files/{note.file.id}").json()["meta"]
     assert image["path"] == "Notes/Plan.md"
@@ -698,10 +700,10 @@ def test_files_in_an_unshared_folder_show_flat(owner):
 
 
 def test_shared_folders_are_under_shared_for_everyone(owner, reader):
-    folder = sharing.create_folder(owner, "Home")
-    household = sharing.create_folder(owner, "Household", parent=folder)
+    folder = Folder.objects.create(owner=owner, name="Home")  # an old unshared folder
+    household = Folder.objects.create(owner=owner, name="Household", parent=folder)
     Share.objects.create(folder=household, user=reader, role="edit")
-    note = editing.create_note(owner, "Home/Household/Sub/Chores.md", "one")
+    note = editing.create_note(owner, "Shared/native-owner/Household/Sub/Chores.md", "one")
     lst = services.create_list(owner, "Groceries").file
     Share.objects.create(file=lst, user=reader, role="read")
 
@@ -717,7 +719,7 @@ def test_shared_folders_are_under_shared_for_everyone(owner, reader):
 
 
 def test_moving_into_and_out_of_a_shared_folder(owner, reader):
-    household = sharing.create_folder(owner, "Household")
+    household = Folder.objects.create(owner=owner, name="Household")
     Share.objects.create(folder=household, user=reader, role="read")
     c = authenticated(owner)
     id = uuid.uuid4()
@@ -733,7 +735,7 @@ def test_moving_into_and_out_of_a_shared_folder(owner, reader):
 
 def test_editors_add_inside_a_shared_folder_and_readers_cant(owner, reader):
     editor = User.objects.create_user("native-editor")
-    household = sharing.create_folder(owner, "Household")
+    household = Folder.objects.create(owner=owner, name="Household")
     Share.objects.create(folder=household, user=editor, role="edit")
     Share.objects.create(folder=household, user=reader, role="read")
     meta = meta_of(write(authenticated(editor), uuid.uuid4(), path="Shared/native-owner/Household/New/N.md"))
@@ -741,5 +743,5 @@ def test_editors_add_inside_a_shared_folder_and_readers_cant(owner, reader):
     assert File.objects.get().owner == owner
     assert write(authenticated(reader), uuid.uuid4(), path="Shared/native-owner/Household/R.md").status_code == 403
     # Someone else's unshared folder looks like nothing.
-    sharing.create_folder(owner, "Private")
+    Folder.objects.create(owner=owner, name="Private")
     assert write(authenticated(editor), uuid.uuid4(), path="Shared/native-owner/Private/N.md").status_code == 403

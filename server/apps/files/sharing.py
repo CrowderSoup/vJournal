@@ -4,8 +4,11 @@
 - Shared folders: share a folder, and everything inside it (files and
   subfolders, including ones added later) follows.
 
-Only the owner shares. What's shared with you shows up as
-Shared/<owner>/<path>, the owner's own path for it.
+Only the owner shares. Folders are only for sharing: a new folder is
+shared with someone as it's made, or made inside a shared folder. When the
+last share on a folder goes, its files move out to the owner's top level,
+tagged with the folder's path (apps.files.flatten). What's in a shared
+folder shows up as Shared/<owner>/<folder>/..., for the owner too.
 """
 
 from __future__ import annotations
@@ -14,42 +17,39 @@ from .syncjournal import sync_atomic
 
 from dataclasses import dataclass
 
-from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import transaction
 
 from . import permissions
 from .models import File, Folder, Share, validate_name
-from .notes import file_path, folder_paths
+from .paths import SHARED_ROOT, UnknownUser, display_path, display_paths, find_user, in_share
 
-SHARED_ROOT = "Shared"
-
-
-class UnknownUser(LookupError):
-    def __init__(self, username: str):
-        super().__init__(f"no vJournal user named {username!r} (they need to sign in once first)")
-        self.username = username
+__all__ = ["SHARED_ROOT", "UnknownUser", "find_user"]
 
 
-def find_user(username: str):
-    User = get_user_model()
-    try:
-        return User.objects.get(username__iexact=(username or "").strip())
-    except User.DoesNotExist:
-        raise UnknownUser(username) from None
-
-
-def create_folder(user, name: str, *, parent: Folder | None = None) -> Folder:
-    """A folder of yours, or a subfolder in a folder shared with you for editing
-    (which, like everything in that folder, belongs to its owner)."""
+def create_folder(
+    user, name: str, *, parent: Folder | None = None, usernames=(), role: str = Share.Role.EDIT
+) -> Folder:
+    """A shared folder of yours, shared with `usernames` as it's made, or a
+    subfolder inside a shared folder: yours, or one shared with you for
+    editing (which, like everything in that folder, belongs to its owner).
+    A folder nobody shares is refused: tags group your own notes."""
     if parent is not None and not permissions.can_add_to_folder(user, parent):
         raise PermissionDenied("you can't add folders there")
+    usernames = [u.strip() for u in usernames if u and u.strip()]
+    if parent is not None and not in_share(parent):
+        raise ValidationError("Folders are only for sharing, and that folder isn't shared.")
+    if parent is None and not usernames:
+        raise ValidationError("Folders are only for sharing: say who to share it with. Use tags to group your own notes.")
     validate_name(name)
     owner = parent.owner if parent is not None else user
-    # Its own savepoint, so a name clash (IntegrityError) doesn't poison the
-    # caller's transaction.
+    # Its own savepoint, so a name clash (IntegrityError) or an unknown
+    # username doesn't leave a folder behind or poison the caller's
+    # transaction.
     with sync_atomic():
-        return Folder.objects.create(owner=owner, parent=parent, name=name)
+        folder = Folder.objects.create(owner=owner, parent=parent, name=name)
+        for username in usernames:
+            share(user, folder, username, role)
+    return folder
 
 
 def share(user, target: File | Folder, username: str, role: str) -> Share:
@@ -71,7 +71,12 @@ def unshare(user, target: File | Folder, username: str) -> bool:
     _require_owner(user, target)
     other = find_user(username)
     field = "file" if isinstance(target, File) else "folder"
-    deleted, _ = Share.objects.filter(**{field: target, "user": other}).delete()
+    with sync_atomic():
+        deleted, _ = Share.objects.filter(**{field: target, "user": other}).delete()
+        if deleted and isinstance(target, Folder) and not in_share(target):
+            from .flatten import flatten
+
+            flatten(target, author=user)
     return bool(deleted)
 
 
@@ -116,14 +121,13 @@ def visible_files(user, kinds=(File.Kind.LIST,)) -> list[Entry]:
     shared = live.filter(pk__in=direct.keys()) | live.filter(folder_id__in=folder_roles.keys())
     shared = list(shared.exclude(owner=user).select_related("owner").distinct())
 
-    # Every folder path at once, rather than walking parents file by file:
-    # an imported vault has hundreds of notes.
-    owners = {f.owner_id for f in own} | {f.owner_id for f in shared}
-    folders = folder_paths(Folder.objects.filter(owner_id__in=owners))
-    entries = [Entry(file=f, path=file_path(f, folders), role=permissions.OWNER) for f in own]
+    # Every path at once, rather than walking parents file by file: an
+    # imported vault has hundreds of notes.
+    paths = display_paths(user, own + shared)
+    entries = [Entry(file=f, path=paths[f.pk], role=permissions.OWNER) for f in own]
     for f in shared:
         role = permissions.strongest(None, direct.get(f.id), folder_roles.get(f.folder_id))
-        entries.append(Entry(file=f, path=f"{SHARED_ROOT}/{f.owner.username}/{file_path(f, folders)}", role=role))
+        entries.append(Entry(file=f, path=paths[f.pk], role=role))
 
     entries.sort(key=lambda e: (e.path.startswith(SHARED_ROOT + "/"), e.path.lower()))
     return entries
@@ -164,12 +168,17 @@ def _require_owner(user, target):
 
 
 def addable_folders(user) -> list[tuple[Folder, str]]:
-    """Folders this person can create lists in, with the path they see:
-    their own, then folders shared with them for editing."""
-    own = [(f, f.path) for f in Folder.objects.filter(owner=user).select_related("parent")]
+    """Folders this person can create files in, with the path they see:
+    their own shared folders, then folders shared with them for editing."""
+    own = [
+        (f, display_path(user, f))
+        for f in Folder.objects.filter(owner=user).select_related("parent", "owner")
+        if in_share(f)
+    ]
     edit_ids = [fid for fid, role in _folder_roles_for(user).items() if role == permissions.EDIT]
     shared = [
-        (f, f"{SHARED_ROOT}/{f.owner.username}/{f.path}")
+        (f, display_path(user, f))
         for f in Folder.objects.filter(pk__in=edit_ids).select_related("owner", "parent")
+        if in_share(f)  # not a shared list's item-notes folder
     ]
     return sorted(own, key=lambda p: p[1].lower()) + sorted(shared, key=lambda p: p[1].lower())

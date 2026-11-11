@@ -29,6 +29,7 @@ from django.db import transaction
 
 from . import events, listfmt, names
 from .models import File, Folder, Revision, validate_name
+from .paths import in_share
 from .permissions import can_add_to_folder, can_edit, can_read, grant_role
 from .storage import get_store, revision_key
 
@@ -80,6 +81,8 @@ def create_list(user, title: str, *, folder: Folder | None = None, name: str | N
     the author of its first revision."""
     if folder is not None and not can_add_to_folder(user, folder):
         raise PermissionDenied("you can't add files to that folder")
+    if folder is not None and not in_share(folder):
+        raise ValidationError("Folders are only for sharing, and that folder isn't shared.")
     owner = folder.owner if folder is not None else user
     doc = listfmt.new_list(title)
     name = name or default_list_name(doc.title)

@@ -77,27 +77,27 @@ def test_sign_in_has_no_frame(client, db):
 
 
 def test_list_page_says_who_its_shared_with(me, aaron, avery):
-    household = sharing.create_folder(aaron, "Household")
-    sharing.share(aaron, household, "avery", "edit")
+    household = sharing.create_folder(aaron, "Household", usernames=["avery"])
     state = services.create_list(aaron, "Groceries", folder=household)
     page = me.get(f"/l/{state.file.id}/").content.decode()
     assert "Household · shared with avery" in page
 
 
-def test_lists_index_and_new(me, aaron):
-    sharing.create_folder(aaron, "Household")
+def test_lists_index_and_new(me, aaron, avery):
+    sharing.create_folder(aaron, "Household", usernames=["avery"])
     lists = me.get("/lists/").content.decode()
     assert "Household" not in lists.split('id="main"')[1]  # no folders on the Lists tab
     new = me.get("/new").content.decode()
-    assert 'action="/lists/new"' in new and 'action="/folders/new"' in new and "Household" in new
-    resp = me.post("/folders/new", {"name": "Trips"})
-    assert resp["Location"] == "/shared/?path=Trips"
+    assert 'action="/lists/new"' in new and 'action="/folders/new"' in new and "Shared/aaron/Household" in new
+    resp = me.post("/folders/new", {"name": "Trips", "share_with": "avery"})
+    assert resp["Location"] == "/shared/?path=Shared%2Faaron%2FTrips"
 
 
-def test_failed_creates_go_back_to_new(me, aaron):
+def test_failed_creates_go_back_to_new(me, aaron, avery):
     assert me.post("/lists/new", {"title": ""})["Location"] == "/new"
-    sharing.create_folder(aaron, "Household")
-    assert me.post("/folders/new", {"name": "Household"})["Location"] == "/new"
+    assert me.post("/folders/new", {"name": "Household"})["Location"] == "/new"  # shared with nobody
+    sharing.create_folder(aaron, "Household", usernames=["avery"])
+    assert me.post("/folders/new", {"name": "Household", "share_with": "avery"})["Location"] == "/new"
 
 
 # --- search ---------------------------------------------------------------------------
@@ -122,7 +122,7 @@ def test_search_answers_a_fetch_with_just_the_results(me, aaron):
 
 
 def test_search_with_nothing_typed_shows_recent_notes(me, aaron):
-    note(aaron, "Daily/2026/11/06.md", "today")
+    note(aaron, "2026-11-06.md", "today")
     page = me.get("/search/").content.decode()
     assert "Recently changed" in page and "Friday, Nov 6" in page
 
@@ -143,18 +143,18 @@ def test_today_opens_todays_daily_note(me, aaron):
 
 
 def test_today_follows_the_daily_notes_settings(me, aaron, settings):
-    settings.DAILY_NOTES_FOLDER, settings.DAILY_NOTES_FORMAT = "Journal", "YYYY-MM-DD"
+    settings.DAILY_NOTES_FORMAT = "DD-MM-YYYY"
     now = timezone.localdate()
-    daily = note(aaron, f"Journal/{now:%Y-%m-%d}.md")
+    daily = note(aaron, f"{now:%d-%m-%Y}.md")
     assert me.get("/today")["Location"] == f"/n/{daily.id}/"
 
 
 def test_no_note_today_makes_one_from_the_template(me, aaron):
-    note(aaron, "_Templates/daily.md", "# {{date:dddd}}\n")
+    note(aaron, "daily.md", "# {{date:dddd}}\n#template\n")
     now = timezone.localdate()
     location = me.get("/today")["Location"]
     made = File.objects.get(owner=aaron, name=f"{now:%Y-%m-%d}.md", deleted_at__isnull=True)
-    assert location == f"/n/{made.id}/" and made.path == f"Daily/{now:%Y-%m-%d}.md"
+    assert location == f"/n/{made.id}/" and made.path == f"{now:%Y-%m-%d}.md"
     assert get_store().get(made.storage_key).decode() == f"# {now:%A}\n"
     assert me.get("/today")["Location"] == location  # once
 
@@ -172,10 +172,11 @@ def test_tags_page_counts_notes(me, aaron, avery):
 # --- folders, notes, and the sidebar tree ------------------------------------------------
 
 
-def test_daily_notes_read_as_dates_newest_first(me, aaron):
-    note(aaron, "Daily/2026/11/05.md")
-    note(aaron, "Daily/2026/11/06.md")
-    page = me.get("/shared/?path=Daily/2026/11").content.decode()
+def test_daily_notes_read_as_dates_newest_first(me, aaron, avery):
+    sharing.create_folder(aaron, "Journal", usernames=["avery"])
+    note(aaron, "Journal/2026-11-05.md")
+    note(aaron, "Journal/2026-11-06.md")
+    page = me.get("/shared/?path=Shared/aaron/Journal").content.decode()
     main = page.split('id="main"')[1]
     assert main.index("Friday, Nov 6") < main.index("Thursday, Nov 5")
 
@@ -246,7 +247,8 @@ def test_service_worker_is_served_at_the_root(client, db):
 
 @pytest.fixture
 def nested(aaron):
-    projects = sharing.create_folder(aaron, "Projects")
+    User.objects.create_user("rosa")
+    projects = sharing.create_folder(aaron, "Projects", usernames=["rosa"], role="read")
     vtodo = sharing.create_folder(aaron, "vTodo", parent=projects)
     sharing.create_folder(aaron, "vJournal", parent=projects)
     services.create_list(aaron, "Launch checklist", folder=vtodo)
@@ -262,29 +264,29 @@ def test_the_lists_tab_shows_every_list_of_yours_flat(me, nested):
 
 def test_the_picker_offers_top_level_folders(me, nested):
     page = me.get("/new").content.decode()
-    assert ">Projects</option>" in page and "Projects/vTodo" not in page
+    assert ">Shared/aaron/Projects</option>" in page and "Projects/vTodo" not in page
 
 
 def test_new_list_here_preselects_a_deeper_folder(me, nested):
     _, vtodo = nested
     page = me.get(f"/new?folder={vtodo.id}").content.decode()
-    assert f'<option value="{vtodo.id}" selected>Projects/vTodo</option>' in page
+    assert f'<option value="{vtodo.id}" selected>Shared/aaron/Projects/vTodo</option>' in page
 
 
 def test_a_folder_shows_its_subfolders_lists_and_notes(me, nested):
-    page = me.get("/shared/?path=Projects").content.decode()
+    page = me.get("/shared/?path=Shared/aaron/Projects").content.decode()
     main = page.split('id="main"')[1]
-    assert "?path=Projects%2FvTodo" in main or "?path=Projects/vTodo" in main
+    assert "?path=Shared%2Faaron%2FProjects%2FvTodo" in main
     assert "1 list" in main and "1 note" in main  # what's inside each subfolder
     assert "Ideas" in main and "Launch checklist" not in main  # only this level
     assert "New here" in main and "Share…" in main
-    deeper = me.get("/shared/?path=Projects/vTodo").content.decode().split('id="main"')[1]
+    deeper = me.get("/shared/?path=Shared/aaron/Projects/vTodo").content.decode().split('id="main"')[1]
     assert "Launch checklist" in deeper
 
 
-def test_an_empty_folder_opens(me, aaron):
-    household = sharing.create_folder(aaron, "Household")
-    page = me.get("/shared/?path=Household").content.decode()
+def test_an_empty_folder_opens(me, aaron, avery):
+    household = sharing.create_folder(aaron, "Household", usernames=["avery"])
+    page = me.get("/shared/?path=Shared/aaron/Household").content.decode()
     assert "Nothing in Household yet" in page and f"/new?folder={household.id}" in page
 
 

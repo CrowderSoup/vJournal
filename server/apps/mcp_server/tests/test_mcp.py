@@ -2,7 +2,7 @@ import pytest
 from oauth2_provider.models import AccessToken
 
 from apps.files import notes, services, sharing
-from apps.files.models import File
+from apps.files.models import File, Folder
 from apps.users.models import User
 
 from .conftest import McpClient, McpError, get, oauth_token
@@ -125,13 +125,13 @@ def test_a_note_on_an_item(aaron, avery, connect):
     mcp = connect(avery)
     sweater = made["items"][0]["id"]
     note = mcp.call("note_for_item", list="Shared/aaron/Gifts", item_id=sweater)
-    assert note == {"id": note["id"], "path": "Shared/aaron/Gifts/Sweater for Sam.md", "created": True}
+    assert note == {"id": note["id"], "path": "Shared/aaron/Sweater for Sam.md", "created": True}
     mcp.call("append_to_note", note=note["path"], text="Size M, not wool.")
     assert mcp.call("note_for_item", list="Shared/aaron/Gifts", item_id=sweater)["created"] is False
     item = mcp.call("get_list", list="Shared/aaron/Gifts")["items"][0]
     assert item["note"] == note["path"]
     assert "Size M" in mcp.call("read_note", note=item["note"])["text"]
-    assert connect(aaron).call("get_list", list="Gifts")["items"][0]["note"] == "Gifts/Sweater for Sam.md"
+    assert connect(aaron).call("get_list", list="Gifts")["items"][0]["note"] == "Sweater for Sam.md"
 
 
 def test_sections_moves_renames_and_removal(aaron, connect):
@@ -185,8 +185,8 @@ def test_a_failed_batch_changes_nothing(aaron, connect):
 def test_sharing_through_the_tools(aaron, avery, connect):
     mine, theirs = connect(aaron), connect(avery)
     made = mine.call("create_shared_folder", name="Household", usernames=["avery"])
-    assert made == {"path": "Household", "shares": [{"username": "avery", "role": "edit"}]}
-    mine.call("create_list", title="Groceries", folder="Household", items=["Milk"])
+    assert made == {"path": "Shared/aaron/Household", "shares": [{"username": "avery", "role": "edit"}]}
+    mine.call("create_list", title="Groceries", folder="Shared/aaron/Household", items=["Milk"])
 
     seen = theirs.call("list_files")["files"]
     assert [(f["path"], f["role"], f["owner"]) for f in seen] == [
@@ -195,11 +195,11 @@ def test_sharing_through_the_tools(aaron, avery, connect):
     milk = theirs.call("get_list", list="Shared/aaron/Household/Groceries")["items"][0]["id"]
     done = theirs.call("check_item", list="Shared/aaron/Household/Groceries", item_id=milk)
     assert done["path"] == "Shared/aaron/Household/Groceries.list"
-    assert mine.call("get_list", list="Household/Groceries")["items"][0]["checked"] is True
+    assert mine.call("get_list", list="Groceries")["items"][0]["checked"] is True
 
     # avery can add a list to the shared folder; aaron owns it
     theirs.call("create_list", title="Costco", folder="Shared/aaron/Household")
-    assert "Household/Costco.list" in [f["path"] for f in mine.call("list_files")["files"]]
+    assert "Shared/aaron/Household/Costco.list" in [f["path"] for f in mine.call("list_files")["files"]]
 
     assert mine.call("list_shared", path="Household")["shares"] == [{"username": "avery", "role": "edit"}]
     assert [f["path"] for f in theirs.call("list_shared")["files"]] == [
@@ -207,10 +207,12 @@ def test_sharing_through_the_tools(aaron, avery, connect):
         "Shared/aaron/Household/Groceries.list",
     ]
 
-    mine.call("unshare", path="Household", username="avery")
+    mine.call("unshare", path="Shared/aaron/Household", username="avery")
     assert theirs.call("list_files")["files"] == []
     with pytest.raises(McpError):
         theirs.call("get_list", list="Shared/aaron/Household/Groceries")
+    # Nobody shares the folder now, so it's gone and its lists are aaron's own.
+    assert [f["path"] for f in mine.call("list_files")["files"]] == ["Costco.list", "Groceries.list"]
 
 
 def test_read_only_shares_hold_through_the_tools(aaron, avery, connect):
@@ -225,11 +227,17 @@ def test_read_only_shares_hold_through_the_tools(aaron, avery, connect):
         theirs.call("share", path="Shared/aaron/Groceries", username="aaron", role="read")
 
 
-def test_a_create_shared_folder_that_fails_creates_nothing(aaron, connect):
+def test_a_create_shared_folder_that_fails_creates_nothing(aaron, avery, connect):
     mine = connect(aaron)
     with pytest.raises(McpError, match="sign in once"):
         mine.call("create_shared_folder", name="Household", usernames=["nobody"])
-    assert mine.call("create_shared_folder", name="Household")["path"] == "Household"
+    with pytest.raises(McpError, match="only for sharing"):
+        mine.call("create_shared_folder", name="Household")
+    assert not Folder.objects.exists()
+    made = mine.call("create_shared_folder", name="Household", usernames=["avery"])
+    assert made["path"] == "Shared/aaron/Household"
+    sub = mine.call("create_shared_folder", name="Kitchen", parent="Shared/aaron/Household")
+    assert sub == {"path": "Shared/aaron/Household/Kitchen", "shares": []}
 
 
 def test_delete_list_hides_it_from_everyone_it_was_shared_with(aaron, avery, connect):
@@ -384,14 +392,16 @@ def test_healthz_answers_whatever_the_host(transactional_db):
 
 def test_create_read_update_a_note(aaron, connect):
     mcp = connect(aaron)
-    made = mcp.call("create_note", path="Projects/Garden", text="# Garden\n")
-    assert (made["path"], made["revision"]) == ("Projects/Garden.md", 1)
+    made = mcp.call("create_note", path="Garden", text="# Garden\n")
+    assert (made["path"], made["revision"]) == ("Garden.md", 1)
+    with pytest.raises(McpError, match="tag it #projects"):
+        mcp.call("create_note", path="Projects/Garden 2", text="")
 
     read = mcp.call("read_note", note="Garden")
     assert read["revision"] == 1
     updated = mcp.call("update_note", note="Garden", text="# Garden\nTomatoes. #plants\n", base_revision=1)
     assert updated["revision"] == 2
-    assert mcp.call("read_note", note="Projects/Garden")["tags"] == ["plants"]
+    assert mcp.call("read_note", note="Garden.md")["tags"] == ["plants"]
 
     with pytest.raises(McpError, match="now at revision 2.*read_note"):
         mcp.call("update_note", note="Garden", text="stale", base_revision=1)
@@ -407,9 +417,9 @@ def test_append_to_a_note_under_a_heading(aaron, connect):
 def test_append_to_daily_makes_it_from_the_template(aaron, connect, settings):
     settings.TIME_ZONE = "America/Denver"
     mcp = connect(aaron)
-    mcp.call("create_note", path="_Templates/daily", text="---\ntype: daily\n---\n# {{date:dddd [the] Do}}\n")
+    mcp.call("create_note", path="daily", text="---\ntype: daily\ntags: [template]\n---\n# {{date:dddd [the] Do}}\n")
     first = mcp.call("append_to_daily", text="- coffee", date="2026-11-07")
-    assert first["created"] is True and first["path"] == "Daily/2026-11-07.md"
+    assert first["created"] is True and first["path"] == "2026-11-07.md"
     second = mcp.call("append_to_daily", text="Ran 3 miles.", heading="Run", date="2026-11-07")
     assert second["created"] is False
     text = mcp.call("read_note", note="2026-11-07")["text"]
@@ -420,9 +430,9 @@ def test_append_to_daily_makes_it_from_the_template(aaron, connect, settings):
 
 def test_create_from_a_template(aaron, connect):
     mcp = connect(aaron)
-    mcp.call("create_note", path="_Templates/project", text="---\ntype: project\n---\n# {{title}}\n")
+    mcp.call("create_note", path="project", text="---\ntype: project\n---\n# {{title}}\n#template\n")
     assert mcp.call("list_templates") == {"templates": ["project"]}
-    made = mcp.call("create_note", path="Projects/Shed", template="project", text="Build it.")
+    made = mcp.call("create_note", path="Shed", template="project", text="Build it.")
     assert mcp.call("read_note", note=made["id"])["text"] == "---\ntype: project\n---\n# Shed\nBuild it.\n"
     with pytest.raises(McpError, match="No template named 'nope'"):
         mcp.call("create_note", path="X", template="nope")
@@ -430,19 +440,19 @@ def test_create_from_a_template(aaron, connect):
 
 def test_move_delete_restore_a_note(aaron, connect):
     mcp = connect(aaron)
-    mcp.call("create_note", path="Inbox/Plan", text="x\n")
-    assert mcp.call("move_note", note="Plan", new_path="Projects/Plan")["path"] == "Projects/Plan.md"
-    assert mcp.call("delete_note", note="Projects/Plan")["path"] == "Projects/Plan.md"
+    mcp.call("create_note", path="Draft", text="x\n")
+    assert mcp.call("move_note", note="Draft", new_path="Plan")["path"] == "Plan.md"
+    assert mcp.call("delete_note", note="Plan")["path"] == "Plan.md"
     with pytest.raises(McpError, match="Nothing there"):
         mcp.call("read_note", note="Plan")
-    assert mcp.call("restore_note", note="Projects/Plan")["path"] == "Projects/Plan.md"
+    assert mcp.call("restore_note", note="Plan")["path"] == "Plan.md"
     assert mcp.call("read_note", note="Plan")["text"] == "x\n"
 
 
 def test_note_permissions_through_the_tools(aaron, avery, connect):
     mine = connect(aaron)
     mine.call("create_shared_folder", name="Trips", usernames=["avery"], role="read")
-    mine.call("create_note", path="Trips/Japan", text="# Japan\n")
+    mine.call("create_note", path="Shared/aaron/Trips/Japan", text="# Japan\n")
     theirs = connect(avery)
     with pytest.raises(McpError, match="read this note but not edit"):
         theirs.call("append_to_note", note="Shared/aaron/Trips/Japan", text="hi")
@@ -452,4 +462,4 @@ def test_note_permissions_through_the_tools(aaron, avery, connect):
     theirs.call("append_to_note", note="Shared/aaron/Trips/Japan", text="- passport")
     with pytest.raises(McpError, match="only the owner"):
         theirs.call("delete_note", note="Shared/aaron/Trips/Japan")
-    assert mine.call("read_note", note="Trips/Japan")["text"] == "# Japan\n- passport\n"
+    assert mine.call("read_note", note="Japan")["text"] == "# Japan\n- passport\n"

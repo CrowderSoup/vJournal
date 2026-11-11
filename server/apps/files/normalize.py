@@ -29,14 +29,13 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from django.conf import settings
-
 from . import names, notes
 from .models import BANNED_IN_NAMES, File, Folder, Link, validate_name
 from .storage import get_store
 from .syncjournal import sync_atomic
 
 RELINK_OP = {"op": "relink"}
+OLD_DAILY_FOLDER = "Daily"
 _OLD_DAILY = re.compile(r"^(\d{4})/(\d{2})/(\d{2})\.md$")
 _DATE_NAME = re.compile(r"^\d{4}-\d{2}-\d{2}\.md$")
 _BANNED = re.compile("[" + re.escape(BANNED_IN_NAMES) + "]")
@@ -91,7 +90,7 @@ def plan(owner, renames: dict[str, str] | None = None) -> Report:
         File.objects.filter(owner=owner, deleted_at__isnull=True).select_related("folder"),
         key=lambda f: (f.created_at, str(f.pk)),
     )
-    daily_root = settings.DAILY_NOTES_FOLDER.strip("/")
+    daily_root = OLD_DAILY_FOLDER
     daily_folder = by_path.get(daily_root)
 
     def target(file, path):

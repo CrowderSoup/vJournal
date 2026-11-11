@@ -13,7 +13,7 @@ MCP first, UI second. The spec lives in the vault (`Projects/vJournal spec`).
 - `apps/files/storage.py`: where file contents live (a local directory, or
   the private Spaces bucket in production).
 - `apps/files/permissions.py` and `apps/files/sharing.py`: who can read and
-  edit what. Share a file, or a folder and everything in it, by username.
+  edit what. Share a file, or a folder and everything in it, by username. Folders exist only for sharing.
   Things shared with you show up as `Shared/<owner>/<path>`.
 - `apps/files/models.py`: the index over the files (paths, owners,
   revisions, and for notes their links, tags, and frontmatter). Postgres
@@ -79,11 +79,18 @@ python manage.py normalize_names --dry-run   # report only
 python manage.py normalize_names
 ```
 
-Daily notes and templates follow Obsidian's core plugins:
-`DAILY_NOTES_FOLDER` (`Daily`), `DAILY_NOTES_FORMAT` (`YYYY-MM-DD`, moment.js
-style), `DAILY_NOTES_TEMPLATE` (`_Templates/daily`), and `TEMPLATES_FOLDER`
-(`_Templates`). Templates fill `{{title}}`, `{{date}}`, `{{time}}`, and
-`{{date:FORMAT}}`.
+A daily note is named by its date in `DAILY_NOTES_FORMAT` (`YYYY-MM-DD`,
+moment.js style) and starts from the `DAILY_NOTES_TEMPLATE` template
+(`daily`). Templates are notes tagged `#template` (or, until
+`flatten_folders` runs, notes still in `_Templates/`). They fill
+`{{title}}`, `{{date}}`, `{{time}}`, and `{{date:FORMAT}}`, and leave the
+`#template` tag out.
+
+Folders are only for sharing. A note or list of your own goes by its name,
+and tags group notes; a path into a folder that isn't shared is refused.
+When the last share on a folder is removed, its files move to the top
+level, tagged with the folder's path (`Blog Posts/Drafts` becomes
+`#blog-posts/drafts`), and the folder goes away (`apps/files/flatten.py`).
 
 `python manage.py reindex_notes` rebuilds the index (links, tags,
 frontmatter, search) of notes indexed from an older revision or by an older

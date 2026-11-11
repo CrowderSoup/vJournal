@@ -32,14 +32,13 @@ from . import editing, events, listfmt, names, notes, permissions
 from .models import (
     ChangeLog,
     File,
-    Folder,
     SyncClock,
     SyncDevice,
     SyncFileIdentity,
     SyncFileState,
     validate_name,
 )
-from .paths import LISTS_ROOT, NOTES_ROOT, names_key, shared_root, sync_path
+from .paths import LISTS_ROOT, NOTES_ROOT, shared_folder, sync_path
 from .sharing import SHARED_ROOT, UnknownUser, find_user
 from .storage import get_store, revision_key
 from .syncjournal import metadata, reconcile, sync_atomic
@@ -278,24 +277,10 @@ def _target(user, path, kind):
         owner = find_user(parts[1])
     except UnknownUser:
         raise PermissionDenied from None
-    own = owner.pk == user.pk
-    folder = shared_root(owner, parts[2])
-    if folder is None:
-        if own:
-            raise ApiProblem(422, f"you have no shared folder named {parts[2]!r}")
-        raise PermissionDenied
-    for name in parts[3:-1]:
-        existing = next(
-            (f for f in Folder.objects.filter(owner=owner, parent=folder) if names_key(f.name) == names_key(name)),
-            None,
-        )
-        if existing is None:
-            if not own and not permissions.can_add_to_folder(user, folder):
-                raise PermissionDenied
-            existing = Folder.objects.create(owner=owner, parent=folder, name=name)
-        folder = existing
-    if not own and not permissions.can_add_to_folder(user, folder):
-        raise PermissionDenied
+    try:
+        folder = shared_folder(user, owner, parts[2:-1])
+    except ValidationError as exc:
+        raise ApiProblem(422, exc.messages[0]) from None
     return owner, folder, parts[-1]
 
 

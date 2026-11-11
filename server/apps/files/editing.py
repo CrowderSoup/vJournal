@@ -3,9 +3,11 @@
 apps.files.notes stores bytes and keeps the index current. This module adds
 what a person (or an agent acting for one) is allowed to do:
 
-- Create a note at a path as they see it. Missing folders are made. Inside
-  a folder shared with them for editing, the note belongs to the folder's
-  owner, like everything else in it, and they are the revision's author.
+- Create a note by its name, or inside a shared folder
+  (Shared/<owner>/<folder>/<name>; apps.files.paths). Folders are only for
+  sharing, so a path into any other folder is refused. Inside a folder
+  shared with them for editing, the note belongs to the folder's owner,
+  like everything else in it, and they are the revision's author.
 - Update a note. The caller sends the revision it started from, and if
   someone saved in between the write stops with services.Conflict, so an AI
   edit can't silently undo a human edit made a second earlier.
@@ -13,6 +15,8 @@ what a person (or an agent acting for one) is allowed to do:
   current, under the row lock, so two appends both land.
 - Move or rename, delete, and restore. Only the owner can, the same as for
   lists, so Shared/<owner>/ stays laid out by the owner.
+
+A move goes into or out of a shared folder, or renames.
 
 Moves don't rewrite links in other notes. Links re-resolve the way Obsidian
 resolves them, so [[Plan]] still finds Plan.md wherever it went; a link
@@ -27,13 +31,11 @@ import re
 from dataclasses import dataclass
 
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import IntegrityError
 
 from . import names, notes, permissions
-from .models import File, Folder, validate_name
-from .paths import display_path
+from .models import File, validate_name
+from .paths import display_path, place
 from .services import Conflict
-from .sharing import SHARED_ROOT, UnknownUser, find_user
 from .storage import get_store
 
 # Far bigger than any note. Only guards against a pasted dump.
@@ -60,18 +62,11 @@ class NoteState:
 
 
 def create_note(user, path: str, text: str = "") -> NoteState:
-    """A new note at `path` ("Projects/Idea", "Shared/avery/Trips/Plan.md").
-    .md is added if it's missing."""
+    """A new note at `path` ("Idea", "Shared/avery/Trips/Plan.md"). .md is
+    added if it's missing."""
     data = _encode(text)
-    owner, folder_names, name = _split(user, path)
     with sync_atomic():
-        folder = _make_folders(user, owner, folder_names)
-        if owner.pk != user.pk:
-            role = permissions.folder_role(user, folder)
-            if role is None:
-                raise File.DoesNotExist
-            if role == permissions.READ:
-                raise PermissionDenied("you can't add notes there")
+        owner, folder, name = _place(user, path)
         file = notes.create_file(owner, folder, name, data, author=user, ops=[CREATE_OP])
         _relink(owner)
     file = _get(file.id)
@@ -112,15 +107,14 @@ def append_to_note(user, file_id, text: str, *, heading: str | None = None) -> N
 
 
 def move_note(user, file_id, new_path: str) -> NoteState:
-    """Rename a note or move it to another of the owner's folders. A name
-    the owner already uses gets a number."""
-    owner, folder_names, name = _split(user, new_path)
+    """Rename a note, or move it into or out of one of the owner's shared
+    folders. A name the owner already uses gets a number."""
     with sync_atomic():
         file = _get(file_id, lock=True)
         _require_owner(user, file, "move")
+        owner, folder, name = _place(user, new_path)
         if owner.pk != user.pk:
-            raise ValidationError(f"Move it within your own notes, not into {SHARED_ROOT}/.")
-        folder = _make_folders(user, owner, folder_names)
+            raise ValidationError("Move it within your own notes, not into someone else's folder.")
         if (file.folder_id, file.name) != (folder.pk if folder else None, name):
             file.folder, file.name = folder, names.free_name(owner, name, exclude=file)
             file.save(update_fields=["folder", "name", "updated_at"])
@@ -225,47 +219,15 @@ def _under_heading(current: str, heading: str, text: str) -> str:
     return "\n".join(lines[:insert] + added + lines[insert:]).rstrip("\n") + "\n"
 
 
-def _split(user, path: str):
-    """(owner, folder names, file name) for a path as `user` sees it."""
-    path = (path or "").replace("\\", "/").strip()
-    parts = [p.strip() for p in path.split("/") if p.strip()]
-    if not parts or path.endswith("/"):
-        raise ValidationError("Give the note a name.")
-    owner = user
-    if parts[0] == SHARED_ROOT:
-        if len(parts) < 4:
-            raise ValidationError(f"Notes in {SHARED_ROOT}/ go inside a folder someone shared with you.")
-        try:
-            owner = find_user(parts[1])
-        except UnknownUser:
-            raise ValidationError(f"Nobody named {parts[1]!r} shares notes with you.") from None
-        parts = parts[2:]
-    name = note_name(parts[-1])
-    for part in [*parts[:-1], name]:
-        validate_name(part)
-    return owner, parts[:-1], name
-
-
-def _make_folders(user, owner, names: list[str]) -> Folder | None:
-    """Walk to the folder, making missing ones. In someone else's tree, only
-    under a folder they share with `user` for editing."""
-    folder = None
-    for name in names:
-        existing = Folder.objects.filter(owner=owner, parent=folder, name=name).first()
-        if existing is None:
-            if owner.pk != user.pk:
-                role = permissions.folder_role(user, folder)
-                if role is None:
-                    raise File.DoesNotExist  # don't reveal their folders
-                if role == permissions.READ:
-                    raise PermissionDenied("you can't add notes there")
-            try:
-                with sync_atomic():
-                    existing = Folder.objects.create(owner=owner, parent=folder, name=name)
-            except IntegrityError:
-                existing = Folder.objects.get(owner=owner, parent=folder, name=name)
-        folder = existing
-    return folder
+def _place(user, path: str):
+    """(owner, folder, note name) for a path as `user` wrote it."""
+    try:
+        owner, folder, name = place(user, path)
+    except PermissionDenied:
+        raise PermissionDenied("you can't add notes there") from None
+    name = note_name(name)
+    validate_name(name)
+    return owner, folder, name
 
 
 def _get(file_id, *, lock: bool = False, deleted: bool = False) -> File:

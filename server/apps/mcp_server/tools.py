@@ -5,7 +5,7 @@ through the same services as everything else (apps.files.services and
 apps.files.sharing), so permissions, revisions, and conflicts work the same.
 
 Lists are referred to by path as you see them (`Groceries`,
-`Household/Groceries`, `Shared/aaron/Household/Groceries`) or by id. Item
+`Shared/aaron/Household/Groceries`) or by id (apps.files.paths). Item
 edits return the list's new revision. Pass it back as base_revision on the next
 edit and a change someone else made in between becomes a conflict instead of
 being silently overwritten.
@@ -52,9 +52,12 @@ vJournal holds plain-text lists (groceries, packing, household chores) that \
 people share. A list is a title and items, optionally grouped in sections. \
 Items have a stable id: use it to check, rename, move, or remove them. Dateless \
 checklists belong here; anything with a due date, owner, or status is a vTodo \
-task instead. Lists shared with you appear under Shared/<owner>/. vJournal also \
-holds notes (Markdown): find them with search, open one with read_note, and \
-see what links to it with backlinks. To \
+task instead. There are no folders for your own things: a note or list goes \
+by its name (names are unique per person), and #tags group notes. Folders \
+are only for sharing: what's in a shared folder, yours included, appears \
+under Shared/<owner>/<folder>/, and a list shared on its own under \
+Shared/<owner>/. vJournal also holds notes (Markdown): find them with \
+search, open one with read_note, and see what links to it with backlinks. To \
 jot something down for today, use append_to_daily. To change a note, prefer \
 append_to_note; update_note replaces the whole text and needs the revision \
 from read_note. Write Markdown with [[wikilinks]] to other notes, #tags, \
@@ -201,8 +204,8 @@ def search(
     Quotes or -excluded mean exact words only. Leave it empty to list
     notes, most recently changed first. `tags`
     keeps notes that have every one ("project" also matches
-    #project/vjournal). `path` keeps notes in that folder or below it, e.g.
-    "Projects". `limit` is 1 to 50.
+    #project/vjournal). `path` keeps notes in that shared folder or below it,
+    e.g. "Shared/aaron/Recipes". `limit` is 1 to 50.
 
     Each result has the note's path, title, tags, and a snippet with matches
     in <mark></mark> (or, for a match by meaning, the passage that matched)."""
@@ -213,7 +216,7 @@ def search(
 @tool(READ_ONLY)
 def read_note(user, note: str) -> dict:
     """Read a note: its full text, title, frontmatter, tags, and outgoing
-    links. `note` is a path as you see it ("Projects/vJournal spec",
+    links. `note` is a path as you see it ("vJournal spec",
     "Shared/aaron/Recipes/Lasagna"; .md optional), an id, or a name the way a
     [[wikilink]] names it ("vJournal spec", or "[[vJournal spec#Phases]]"),
     resolved as Obsidian would.
@@ -245,11 +248,12 @@ def _note_result(state: editing.NoteState) -> dict:
 
 @tool(EDIT)
 def create_note(user, path: str, text: str = "", template: str | None = None) -> dict:
-    """Create a note. `path` is where it goes, as you see it
-    ("Projects/Garden plan"; .md is added, missing folders are made, and
-    "Shared/aaron/Trips/Packing" puts it in a folder aaron shares with you
-    for editing). With `template` (a name from list_templates), the note
-    starts as that template filled in and `text` is added after it.
+    """Create a note. `path` is its name ("Garden plan"; .md is added), or
+    a path inside a shared folder ("Shared/aaron/Trips/Packing" puts it in
+    a folder aaron shares with you for editing). There are no other
+    folders: to group notes, give them a #tag. With `template` (a name
+    from list_templates), the note starts as that template filled in and
+    `text` is added after it.
 
     Names are unique per person, ignoring case, and can't contain
     : * ? " < > |. A taken name gets a number ("Garden plan 2"); the
@@ -296,10 +300,11 @@ def update_note(user, note: str, text: str, base_revision: int) -> dict:
 
 @tool(EDIT)
 def move_note(user, note: str, new_path: str) -> dict:
-    """Rename a note or move it to another folder of yours ("Archive/Old
-    plan"). Links that name it without a folder ([[Old plan]]) keep
-    working; nothing else is rewritten. Only the owner can. A name the
-    owner already uses gets a number; the result's `path` says which."""
+    """Rename a note ("Old plan"), or move it into one of your shared
+    folders ("Shared/<you>/Trips/Old plan") or out of one (just the name).
+    Links that name it without a folder ([[Old plan]]) keep working;
+    nothing else is rewritten. Only the owner can. A name the owner
+    already uses gets a number; the result's `path` says which."""
     return _note_result(editing.move_note(user, _note(user, note).id, new_path))
 
 
@@ -312,15 +317,14 @@ def delete_note(user, note: str) -> dict:
 
 @tool(EDIT)
 def restore_note(user, note: str) -> dict:
-    """Bring back a note you deleted: its path as it was ("Projects/Plan")
-    or its id."""
+    """Bring back a note you deleted: its name ("Plan") or its id."""
     ref = (note or "").strip()
     try:
         file_id = uuid.UUID(ref)
     except ValueError:
-        wanted = editing.note_name(ref.strip("/")).lower()
-        deleted = File.objects.filter(owner=user, kind=File.Kind.NOTE, deleted_at__isnull=False).select_related("folder")
-        matches = sorted((f for f in deleted if f.path.lower() == wanted), key=lambda f: f.deleted_at, reverse=True)
+        wanted = editing.note_name(ref.strip("/").rsplit("/", 1)[-1]).lower()
+        deleted = File.objects.filter(owner=user, kind=File.Kind.NOTE, deleted_at__isnull=False)
+        matches = sorted((f for f in deleted if f.name.lower() == wanted), key=lambda f: f.deleted_at, reverse=True)
         if not matches:
             raise PathNotFound(note)
         file_id = matches[0].id
@@ -329,7 +333,8 @@ def restore_note(user, note: str) -> dict:
 
 @tool(READ_ONLY)
 def list_templates(user) -> dict:
-    """The note templates you can pass to create_note."""
+    """The note templates you can pass to create_note: your notes tagged
+    #template."""
     return {"templates": daily.templates(user)}
 
 
@@ -338,8 +343,8 @@ def list_templates(user) -> dict:
 
 @tool(EDIT)
 def create_list(user, title: str, folder: str | None = None, items: list[str] | None = None) -> dict:
-    """Create a list, optionally inside a folder (a path such as "Household"
-    or "Shared/aaron/Household") and with initial items. A title the owner
+    """Create a list, optionally inside a shared folder (a path such as
+    "Shared/aaron/Household") and with initial items. A title the owner
     already uses for a list gets a number ("Groceries 2")."""
     parent = resolve_folder(user, folder)
     state = services.create_list(user, title, folder=parent)
@@ -445,7 +450,8 @@ def clear_checked(user, list: str, base_revision: int | None = None) -> dict:
 def share(user, path: str, username: str, role: str = "edit") -> dict:
     """Share a list, or a folder and everything in it, with someone by their
     vJournal username. role is "read" or "edit". Only the owner can share.
-    Sharing again changes their role."""
+    Sharing again changes their role. To share notes as a group, use
+    create_shared_folder."""
     target = resolve(user, path)
     result = sharing.share(user, target, username, role)
     return {"path": display_path(user, target), "username": result.user.username, "role": result.role}
@@ -453,10 +459,14 @@ def share(user, path: str, username: str, role: str = "edit") -> dict:
 
 @tool(DESTRUCTIVE)
 def unshare(user, path: str, username: str) -> dict:
-    """Take someone's access to a list or folder away. Nothing is deleted."""
+    """Take someone's access to a list or folder away. Nothing is deleted.
+    When nobody is left sharing a folder, its files move out to your
+    notes and lists, tagged with the folder's name (#household), and the
+    folder goes away."""
     target = resolve(user, path)
+    shown = display_path(user, target)  # before an emptied folder goes away
     removed = sharing.unshare(user, target, username)
-    return {"path": display_path(user, target), "username": username, "removed": removed}
+    return {"path": shown, "username": username, "removed": removed}
 
 
 @tool(READ_ONLY)
@@ -477,10 +487,15 @@ def create_shared_folder(
     user, name: str, usernames: list[str] | None = None, role: str = "edit", parent: str | None = None
 ) -> dict:
     """Create a folder and share it with people in one step. Everything put in
-    it later is shared with them too. With no usernames it's a plain folder."""
-    folder = sharing.create_folder(user, name, parent=resolve_folder(user, parent))
-    shared = [sharing.share(user, folder, username, role) for username in usernames or []]
+    it later is shared with them too. Folders are only for sharing, so give
+    at least one username, unless `parent` is a shared folder (the new
+    folder is then shared the way its parent is)."""
+    folder = sharing.create_folder(
+        user, name, parent=resolve_folder(user, parent), usernames=usernames or [], role=role
+    )
     return {
         "path": display_path(user, folder),
-        "shares": [{"username": s.user.username, "role": s.role} for s in shared],
+        "shares": [{"username": s.user.username, "role": s.role} for s in sharing.shares_of(user, folder)]
+        if folder.owner_id == user.pk
+        else [],
     }

@@ -11,7 +11,7 @@ from apps.users.models import User
 def test_export_writes_every_files_current_revision(db, tmp_path):
     aaron = User.objects.create_user("aaron")
     avery = User.objects.create_user("avery")
-    home = sharing.create_folder(aaron, "Household")
+    home = sharing.create_folder(aaron, "Household", usernames=["avery"])
     groceries = services.create_list(aaron, "Groceries", folder=home)
     services.edit_list(aaron, groceries.file.id, [{"op": "add", "text": "Milk"}])
     art = services.create_list(avery, "Art supplies")

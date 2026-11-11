@@ -30,11 +30,10 @@ def ops_of(file_id) -> list:
 # --- create -------------------------------------------------------------------------
 
 
-def test_create_makes_folders_and_adds_md(aaron):
-    state = editing.create_note(aaron, "Projects/Ideas/Garden", "# Garden\n#idea\n")
-    assert (state.path, state.revision, state.text) == ("Projects/Ideas/Garden.md", 1, "# Garden\n#idea\n")
-    assert state.file.kind == File.Kind.NOTE and state.file.owner == aaron
-    assert Folder.objects.get(owner=aaron, name="Ideas").parent.name == "Projects"
+def test_create_adds_md(aaron):
+    state = editing.create_note(aaron, "Garden", "# Garden\n#idea\n")
+    assert (state.path, state.revision, state.text) == ("Garden.md", 1, "# Garden\n#idea\n")
+    assert state.file.kind == File.Kind.NOTE and state.file.owner == aaron and state.file.folder is None
     assert list(Tag.objects.filter(file=state.file).values_list("name", flat=True)) == ["idea"]
     assert ops_of(state.file.id) == [[{"op": "create"}]]
 
@@ -49,7 +48,7 @@ def test_a_taken_name_gets_a_number(aaron):
     editing.create_note(aaron, "Plan", "")
     assert editing.create_note(aaron, "plan.md", "again").path == "plan 2.md"
     # Anywhere: names are unique across folders, ignoring case.
-    assert editing.create_note(aaron, "Projects/PLAN", "").path == "Projects/PLAN 3.md"
+    assert editing.create_note(aaron, "PLAN", "").path == "PLAN 3.md"
     assert editing.create_note(aaron, "Plan 2", "").path == "Plan 4.md"
 
 
@@ -66,7 +65,20 @@ def test_create_reuses_the_path_of_a_deleted_note(aaron):
     assert second.file.id != first.file.id
 
 
-@pytest.mark.parametrize("path", ["", "/", "Projects/", "a/../b\\", "Shared/avery"])
+def test_folders_are_only_for_sharing(aaron):
+    with pytest.raises(ValidationError, match="tag it #projects/ideas"):
+        editing.create_note(aaron, "Projects/Ideas/Garden", "")
+    with pytest.raises(ValidationError, match="no shared folder"):
+        editing.create_note(aaron, "Shared/aaron/Projects/Garden", "")
+    Folder.objects.create(owner=aaron, name="Projects")  # an old unshared folder
+    with pytest.raises(ValidationError):
+        editing.create_note(aaron, "Projects/Garden", "")
+    assert not File.objects.exists()
+    # Notes/ is the native app's name for the top level.
+    assert editing.create_note(aaron, "Notes/Garden", "").path == "Garden.md"
+
+
+@pytest.mark.parametrize("path", ["", "/", "Projects/", "a/../b\\", "Shared/avery", "Shared/avery/Plan"])
 def test_create_refuses_bad_paths(aaron, avery, path):
     with pytest.raises(ValidationError):
         editing.create_note(aaron, path, "")
@@ -76,7 +88,7 @@ def test_create_resolves_links_both_ways(aaron):
     home = editing.create_note(aaron, "Home", "See [[Plan]].\n")
     link = Link.objects.get(source=home.file)
     assert link.target is None
-    plan = editing.create_note(aaron, "Projects/Plan", "Back to [[Home]].\n")
+    plan = editing.create_note(aaron, "Plan", "Back to [[Home]].\n")
     link.refresh_from_db()
     assert link.target_id == plan.file.id
     assert Link.objects.get(source=plan.file).target_id == home.file.id
@@ -105,7 +117,7 @@ def test_create_in_a_read_only_shared_folder_is_refused(aaron, avery):
 def test_create_in_someone_elses_unshared_folder_looks_like_nothing_is_there(aaron, avery):
     Folder.objects.create(owner=aaron, name="Private")
     for path in ("Shared/aaron/Private/Note", "Shared/aaron/Nope/Note"):
-        with pytest.raises(File.DoesNotExist):
+        with pytest.raises(PermissionDenied):
             editing.create_note(avery, path, "")
     assert not File.objects.exists()
 
@@ -146,8 +158,9 @@ def test_update_relinks(aaron):
 
 
 def test_update_by_an_editor_and_a_reader(aaron, avery):
-    state = editing.create_note(aaron, "Trips/Plan", "v1\n")
-    sharing.share(aaron, state.file.folder, "avery", "read")
+    trips = Folder.objects.create(owner=aaron, name="Trips")
+    sharing.share(aaron, trips, "avery", "read")
+    state = editing.create_note(aaron, "Shared/aaron/Trips/Plan", "v1\n")
     with pytest.raises(PermissionDenied):
         editing.update_note(avery, state.file.id, "mine\n", base_revision=1)
     sharing.share(aaron, state.file.folder, "avery", "edit")
@@ -204,7 +217,7 @@ def test_append_doesnt_need_a_base_revision(aaron):
 
 
 def test_append_by_a_reader_is_refused(aaron, avery):
-    state = editing.create_note(aaron, "Trips/Plan", "")
+    state = editing.create_note(aaron, "Plan", "")
     sharing.share(aaron, state.file, "avery", "read")
     with pytest.raises(PermissionDenied):
         editing.append_to_note(avery, state.file.id, "hi")
@@ -214,34 +227,46 @@ def test_append_by_a_reader_is_refused(aaron, avery):
 
 
 def test_move_renames_and_relinks(aaron):
-    plan = editing.create_note(aaron, "Inbox/Plan", "")
-    home = editing.create_note(aaron, "Home", "[[Plan]] and [[Inbox/Plan]]\n")
-    moved = editing.move_note(aaron, plan.file.id, "Projects/Garden Plan")
-    assert moved.path == "Projects/Garden Plan.md"
+    plan = editing.create_note(aaron, "Plan", "")
+    home = editing.create_note(aaron, "Home", "[[Plan]]\n")
+    moved = editing.move_note(aaron, plan.file.id, "Garden Plan")
+    assert moved.path == "Garden Plan.md"
     assert moved.revision == 1  # contents didn't change
-    # Neither link names the new path, so both stop resolving, as in Obsidian
-    # without "update links on rename".
-    assert list(Link.objects.filter(source=home.file).values_list("target", flat=True)) == [None, None]
-    editing.move_note(aaron, plan.file.id, "Projects/Plan")
+    # The link doesn't name the new name, so it stops resolving, as in
+    # Obsidian without "update links on rename".
+    assert list(Link.objects.filter(source=home.file).values_list("target", flat=True)) == [None]
+    editing.move_note(aaron, plan.file.id, "Plan")
     assert Link.objects.filter(source=home.file, target=plan.file).count() == 1
+
+
+def test_move_into_and_out_of_a_shared_folder(aaron, avery):
+    trips = Folder.objects.create(owner=aaron, name="Trips")
+    sharing.share(aaron, trips, "avery", "read")
+    plan = editing.create_note(aaron, "Plan", "")
+    moved = editing.move_note(aaron, plan.file.id, "Shared/aaron/Trips/Plan")
+    assert (moved.path, moved.file.folder) == ("Shared/aaron/Trips/Plan.md", trips)
+    assert editing.move_note(aaron, plan.file.id, "Plan").path == "Plan.md"
+    with pytest.raises(ValidationError):
+        editing.move_note(aaron, plan.file.id, "Trips/Plan")
 
 
 def test_move_to_a_taken_name_gets_a_number(aaron):
     plan = editing.create_note(aaron, "Plan", "")
     editing.create_note(aaron, "Other", "")
-    assert editing.move_note(aaron, plan.file.id, "Archive/Other").path == "Archive/Other 2.md"
+    assert editing.move_note(aaron, plan.file.id, "Other").path == "Other 2.md"
     # Moving within its own name doesn't clash with itself.
     assert editing.move_note(aaron, plan.file.id, "Other 2").path == "Other 2.md"
 
 
 def test_move_to_where_it_is_does_nothing(aaron):
-    plan = editing.create_note(aaron, "Projects/Plan", "")
-    assert editing.move_note(aaron, plan.file.id, "Projects/Plan.md").path == "Projects/Plan.md"
+    plan = editing.create_note(aaron, "Plan", "")
+    assert editing.move_note(aaron, plan.file.id, "Plan.md").path == "Plan.md"
 
 
 def test_only_the_owner_moves_or_deletes(aaron, avery):
-    state = editing.create_note(aaron, "Trips/Plan", "")
-    sharing.share(aaron, state.file.folder, "avery", "edit")
+    trips = Folder.objects.create(owner=aaron, name="Trips")
+    sharing.share(aaron, trips, "avery", "edit")
+    state = editing.create_note(aaron, "Shared/aaron/Trips/Plan", "")
     with pytest.raises(PermissionDenied):
         editing.move_note(avery, state.file.id, "Shared/aaron/Trips/Renamed")
     with pytest.raises(PermissionDenied):
@@ -279,11 +304,11 @@ def test_restore_when_the_path_is_taken(aaron):
 
 
 def test_restore_by_someone_else(aaron, avery):
-    state = editing.create_note(aaron, "Trips/Plan", "")
+    state = editing.create_note(aaron, "Plan", "")
     editing.delete_note(aaron, state.file.id)
     with pytest.raises(File.DoesNotExist):
         editing.restore_note(avery, state.file.id)
-    sharing.share(aaron, state.file.folder, "avery", "edit")
+    sharing.share(aaron, state.file, "avery", "edit")
     with pytest.raises(PermissionDenied):
         editing.restore_note(avery, state.file.id)
 
@@ -329,7 +354,7 @@ type: daily
     ],
 )
 def test_append_under_a_heading(aaron, heading, expected):
-    state = editing.create_note(aaron, "Daily/2026/11/07", DAILY)
+    state = editing.create_note(aaron, "2026-11-07", DAILY)
     result = editing.append_to_note(aaron, state.file.id, "- new", heading=heading)
     assert expected in result.text
     assert result.text.count("- new") == 1

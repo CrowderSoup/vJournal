@@ -60,12 +60,21 @@ def test_home_offers_today_only_to_people_with_notes(me, aaron):
     assert 'href="/today"' in page
 
 
+def share_projects():
+    User.objects.create_user("avery")
+    projects = Folder.objects.get(name="Projects", parent=None)
+    sharing.share(projects.owner, projects, "avery", "read")
+
+
 def test_browse_folders(me, vault):
     page = me.get("/notes/").content.decode()
     assert "Home base" in page and "pic.png" in page and "?path=" not in page
     assert "Recently changed" in me.get("/search/").content.decode()
-    page = me.get("/shared/?path=Projects").content.decode()
-    assert "Plan" in page and "?path=Projects%2FDeep" in page
+    # Folders only show once they're shared.
+    assert me.get("/shared/?path=Projects").status_code == 404
+    share_projects()
+    page = me.get("/shared/?path=Shared/aaron/Projects").content.decode()
+    assert "Plan" in page and "?path=Shared%2Faaron%2FProjects%2FDeep" in page
     assert "pic.png" not in page  # attachments aren't listed
     assert me.get("/shared/?path=Nowhere").status_code == 404
 
@@ -74,7 +83,8 @@ def test_search_and_tags(me, vault):
     page = me.get("/search/?tag=project").content.decode()
     assert f"/n/{file('Plan.md').id}/" in page
     assert f"/n/{file('Home.md').id}/" not in page
-    page = me.get("/search/?q=plan&path=Projects").content.decode()
+    share_projects()
+    page = me.get("/search/?q=plan&path=Shared/aaron/Projects").content.decode()
     assert f"/n/{file('Plan.md').id}/" in page
     assert "Nothing matches" in me.get("/search/?q=zzzz").content.decode()
     # Old links still work.

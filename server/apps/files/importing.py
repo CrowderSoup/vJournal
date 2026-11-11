@@ -31,7 +31,6 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
-from django.conf import settings
 from django.core.exceptions import ValidationError
 
 from . import names, notefmt, notes
@@ -42,6 +41,8 @@ from .storage import get_store
 from .syncjournal import sync_atomic
 
 IMPORT_OP = {"op": "import"}
+# Where daily notes were kept before folders went away.
+OLD_DAILY_FOLDER = "Daily"
 _OLD_DAILY = re.compile(r"^(\d{4})/(\d{2})/(\d{2})\.md$")
 
 
@@ -77,7 +78,7 @@ def import_folder(root, owner, *, dry_run: bool = False) -> Report:
     folder_for = _FolderMaker(owner, folders, paths)
 
     imported: dict[str, File] = {}  # path in the folder -> the file made from it
-    daily_root = settings.DAILY_NOTES_FOLDER.strip("/")
+    daily_root = OLD_DAILY_FOLDER
     # A daily note keeps its date: the dates of daily notes in vJournal or
     # coming in with this import, which no other file takes.
     dates = {names.key(f.name) for p, f in live.items() if p.rpartition("/")[0] == daily_root}
@@ -120,7 +121,7 @@ def _target(path: str) -> tuple[str, str]:
     """(folder path, name) a file in the folder gets: its own, except that a
     daily note in the old layout (Daily/2026/11/10.md) is named by its date
     (Daily/2026-11-10.md), as daily notes are now."""
-    root = settings.DAILY_NOTES_FOLDER.strip("/")
+    root = OLD_DAILY_FOLDER
     if root and (m := _OLD_DAILY.match(path.removeprefix(root + "/"))) and path.startswith(root + "/"):
         return root, f"{m[1]}-{m[2]}-{m[3]}.md"
     folder_path, _, name = path.rpartition("/")

@@ -132,6 +132,9 @@ real OAuth or production multi-user isolation. It must only listen on loopback.
   outside `Notes/`, or a subfolder of either is 422. New files and folders under `Shared/` go
   inside an existing shared folder (owner, or an editor of it). The client leaves a local file
   that fits none of these where it is, unsynced (`vj_sync::engine::fits_layout`).
+  When the last share on a folder is removed, the server empties it (`apps/files/flatten.py`):
+  for the owner its files move to `Notes/` and `Lists/` (notes gain a revision adding the
+  folder's path as a tag), and for everyone else they go away, as for any lost share.
 - **Names are unique per owner**, ignoring case and Unicode form, across all their folders
   (`apps/files/names.py`). A create, move or restore to a name the owner already uses isn't
   refused: the server numbers it ("Plan.md" becomes "Plan 2.md") and the response Document's
