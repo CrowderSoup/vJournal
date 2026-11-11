@@ -14,6 +14,7 @@ Everything here is implemented in `server/` and on in production, except what
 | `/api/sync/*`, `/api/files/*`, `/api/devices*`: routes, envelopes, headers, statuses | `apps/files/tests/test_syncapi.py`, and the real `vj` against Django in `test_sync_cli.py` |
 | Commit-ordered journal, metadata CAS, recipient tombstones, UUID graveyard | `test_syncjournal.py`, including a two-writer test on PostgreSQL |
 | Device ACK, base pins, folder preferences, device and token-family revocation | `test_syncapi.py`; typed client and mock tests in `vj-api` and `vj-sync` |
+| Home pins (`api/pins`) | `test_pins.py`; mock and engine tests in `vj-sync`, and the real `vj` against Django in `test_sync_cli.py` |
 | The OAuth device grant under `/o/` | django-oauth-toolkit, with the bridge in `apps/files/native_oauth.py` |
 | Server-side retention GC | Not implemented |
 
@@ -62,9 +63,17 @@ exercises this envelope.
 | `GET api/devices/{uuid}` | none | DeviceState (RETENTION.md) | 404 non-owned/unknown; 401 |
 | `POST api/devices/{uuid}/ack` | DeviceAck (RETENTION.md) | 200 DeviceState | 400 ahead; 409 regression (error, not Document); 422 pins/folders; 403 revoked; 404; 401 |
 | `DELETE api/devices/{uuid}` | none | `{"revoked":true}`; revokes the device's bound token family (unbound pre-0009 devices: registry only) | 404 unknown/not owned; 401 |
+| `GET api/pins` | none | `{"pins":["today","<uuid>",...]}`: the home screen's pins, in order, leaving out files the caller can't open now | 401 |
+| `PUT api/pins` | `{"pins":[...]}`, each `"today"` or a file UUID, at most 50 | 200 `{"pins":[...]}` as kept: duplicates and files the caller can't open dropped | 400 not a JSON object; 422 a pin that's neither; 401 |
 | `GET api/sync/stream` | `Last-Event-ID: N` | `text/event-stream`, `event: change`, `id: N`, `data: N` | 401; reconnect on stream closure/error |
 | `POST o/device-authorization/` | form: `client_id=vj-cli`, `scope=vjournal`, `resource=<base>/api/sync` | DeviceCode (below) | HTTP errors |
 | `POST o/token/` | form: `grant_type=urn:ietf:params:oauth:grant-type:device_code`, `client_id=vj-cli`, `device_code=...`, `resource=<base>/api/sync` | Token (below) | 400 `{"error":"authorization_pending"}` / `slow_down`; otherwise login fails |
+
+Home pins (`apps/files/pins.py`) are per person, not per device: `"today"` is
+today's daily note, whichever day it is, and a UUID is a note or list, theirs or
+shared with them. A new account has `["today"]`. The client takes the server's
+pins each sync, or sends its own first when they were changed locally (a 422
+makes it take the server's instead). A server without the route (404) is left alone.
 
 `Change` = `{"seq":N,"op":"create|update|move|delete|share_change","file":FileMeta}`.
 `WriteRequest` = `{"path":"...","kind":"note|list|attachment","content":"base64","restore":false}`.

@@ -36,6 +36,8 @@ struct Store {
     devices: Vec<DeviceState>,
     codes: BTreeMap<String, String>,
     next_write_gate: Option<Arc<WriteGate>>,
+    /// None until set: a new account's pins (today's note).
+    home_pins: Option<Vec<String>>,
 }
 /// Deterministic library-only fault control for edits made while a PUT is in flight.
 #[derive(Default)]
@@ -119,6 +121,14 @@ impl MockServer {
     pub fn deny_refresh(&self, yes: bool) {
         self.store.lock().unwrap().deny_refresh = yes;
     }
+    /// The account's home pins, as another device or the web set them.
+    pub fn home_pins(&self) -> Vec<String> {
+        let s = self.store.lock().unwrap();
+        s.home_pins.clone().unwrap_or_else(pins::default_pins)
+    }
+    pub fn set_home_pins(&self, pins: Vec<String>) {
+        self.store.lock().unwrap().home_pins = Some(pins);
+    }
     pub fn refresh_count(&self) -> usize {
         self.store.lock().unwrap().refresh_count
     }
@@ -133,6 +143,7 @@ impl MockServer {
             )
             .route("/api/files/:id/revisions/:rev", get(revision))
             .route("/api/devices", post(register_device))
+            .route("/api/pins", get(get_home_pins).put(put_home_pins))
             .route("/api/devices/:id", get(device_state).delete(revoke_device))
             .route("/api/devices/:id/ack", post(acknowledge))
             .route("/o/device-authorization/", post(device_code))
@@ -472,6 +483,29 @@ async fn delete_file(
     doc.meta.modified_at = now();
     server.commit(&mut s, doc.clone(), Operation::Delete);
     Json(s.files[&id].clone()).into_response()
+}
+async fn get_home_pins(State(server): State<MockServer>) -> Response {
+    if !permitted(&server.store.lock().unwrap()) {
+        return error(StatusCode::UNAUTHORIZED);
+    }
+    Json(pins::HomePins {
+        pins: server.home_pins(),
+    })
+    .into_response()
+}
+async fn put_home_pins(
+    State(server): State<MockServer>,
+    Json(body): Json<pins::HomePins>,
+) -> Response {
+    let mut s = server.store.lock().unwrap();
+    if !permitted(&s) {
+        return error(StatusCode::UNAUTHORIZED);
+    }
+    let Some(kept) = pins::normalize(&body.pins) else {
+        return error(StatusCode::UNPROCESSABLE_ENTITY);
+    };
+    s.home_pins = Some(kept.clone());
+    Json(pins::HomePins { pins: kept }).into_response()
 }
 #[derive(Deserialize)]
 struct Register {

@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}Home pins · vJournal{% endblock %}
+{% block topbar %}
+  <div class="topbar">
+    <a class="round" href="{% url 'home' %}" data-back aria-label="Back"><svg class="i"><use href="#i-back"/></svg></a>
+    <span class="title">Home pins</span>
+    <span class="round ghost" aria-hidden="true"></span>
+  </div>
+{% endblock %}
+{% block content %}
+  <p class="muted" style="padding:0 4px">What's on the home screen, in this order. Pin a note or a list from its <svg class="i sm"><use href="#i-more"/></svg> menu.</p>
+  <form method="post" class="section" style="margin-top:6px">{% csrf_token %}
+    <input type="hidden" name="op" value="today">
+    <button class="btn quiet" type="submit"><svg class="i sm"><use href="#i-calendar"/></svg>{% if today_pinned %}Unpin today's note{% else %}Pin today's note{% endif %}</button>
+  </form>
+  {% if tiles %}
+    <ul class="plain card pins">{% for t in tiles %}
+      <li class="row-link">
+        <span class="badge"><svg class="i sm"><use href="#i-{{ t.icon }}"/></svg></span>
+        <a class="text" href="{{ t.url }}"><span class="title">{{ t.title }}</span></a>
+        <form method="post">{% csrf_token %}<input type="hidden" name="key" value="{{ t.key }}">
+          {% if not forloop.first %}<button class="round ghost" type="submit" name="op" value="up" aria-label="Move {{ t.title }} up"><svg class="i sm" style="transform:rotate(180deg)"><use href="#i-chevron-down"/></svg></button>{% endif %}
+          {% if not forloop.last %}<button class="round ghost" type="submit" name="op" value="down" aria-label="Move {{ t.title }} down"><svg class="i sm"><use href="#i-chevron-down"/></svg></button>{% endif %}
+          <button class="round ghost" type="submit" name="op" value="remove" aria-label="Unpin {{ t.title }}"><svg class="i sm"><use href="#i-close"/></svg></button>
+        </form>
+      </li>
+    {% endfor %}</ul>
+  {% else %}
+    <p class="empty">Nothing pinned, so the home screen shows no shortcuts.</p>
+  {% endif %}
+{% endblock %}

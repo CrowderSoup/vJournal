@@ -1269,3 +1269,24 @@ async fn remote_layout_move_moves_the_local_copy() {
     assert_eq!(fs::read(d.path().join("Notes/Plan.md")).unwrap(), b"plan\n");
     assert_eq!(h.server.documents().len(), 1);
 }
+#[tokio::test]
+async fn home_pins_come_from_the_server_and_pins_set_here_go_back() {
+    let h = Harness::new().await;
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    let id = uuid::Uuid::new_v4().to_string();
+    h.server.set_home_pins(vec![id.clone(), "today".into()]);
+    e.sync_once().await.unwrap();
+    assert_eq!(
+        e.index.home_pins().unwrap(),
+        (vec![id.clone(), "today".into()], false),
+        "taken from the server"
+    );
+    e.index.set_home_pins(&[id.clone()], true).unwrap();
+    e.sync_once().await.unwrap();
+    assert_eq!(h.server.home_pins(), vec![id.clone()], "sent");
+    assert_eq!(e.index.home_pins().unwrap(), (vec![id], false));
+    h.server.set_home_pins(vec![]);
+    e.sync_once().await.unwrap();
+    assert_eq!(e.index.home_pins().unwrap(), (vec![], false));
+}

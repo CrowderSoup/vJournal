@@ -79,6 +79,8 @@ export function createMock() {
   const listeners = new Set<(event: DaemonEvent) => void>();
   let cursor = 1;
   let folders: string[] | null = ['Notes', 'Lists', 'Shared'];
+  // The demo pins today's note and the weekend list.
+  let homePins = ['today', '00000000-0000-4000-8000-000000000003'];
   const emit = (event: DaemonEvent) => {
     for (const listener of listeners) listener(event);
   };
@@ -142,6 +144,14 @@ export function createMock() {
           break;
         case 'get_folders':
           result = folders;
+          break;
+        case 'get_home_pins':
+          result = homePins;
+          break;
+        case 'set_home_pins':
+          homePins = [...new Set(call.params.pins)];
+          emit({ type: 'sync_status', state: 'queued' });
+          result = homePins;
           break;
         case 'set_folders':
           folders = call.params.folders;

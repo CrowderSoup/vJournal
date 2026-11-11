@@ -11,6 +11,7 @@
         <p class="sheet-title">vJournal</p>
         <p class="muted" style="margin:0">Signed in as {{ user.get_full_name|default:user.username }}.</p>
         <div class="sheet-actions">
+          <a class="btn quiet" href="{% url 'pins' %}"><svg class="i"><use href="#i-pin"/></svg>Home pins</a>
           <a class="btn quiet" href="{% url 'deleted' %}"><svg class="i"><use href="#i-restore"/></svg>Recently deleted</a>
           <form method="post" action="{% url 'logout' %}">{% csrf_token %}<button class="btn quiet" type="submit"><svg class="i"><use href="#i-logout"/></svg>Sign out</button></form>
         </div>
@@ -35,12 +36,12 @@
         {% for s in shortcuts %}<a href="{{ s.url }}" aria-label="{{ s.label }}" title="{{ s.label }}"{% if s.drawer %} data-drawer-open aria-controls="sidebar"{% endif %}><svg class="i"><use href="#i-{{ s.icon }}"/></svg></a>{% endfor %}
       </nav>
     </div>
-    <div class="quick">
-      {% for item in quick_lists %}
-        <a class="pill" href="{{ item.url }}"><svg class="i"><use href="#i-list"/></svg><span class="name">{{ item.name }}</span></a>
-      {% endfor %}
-      {% if shell.has_notes %}<a class="pill" href="{% url 'today' %}"><svg class="i"><use href="#i-calendar"/></svg><span class="name">Today's note</span></a>{% endif %}
-      <a class="pill" href="{% url 'new' %}#list"><svg class="i"><use href="#i-plus"/></svg><span class="name">New list</span></a>
-    </div>
+    {% if pins %}
+      <div class="quick">
+        {% for p in pins %}
+          <a class="pill" href="{{ p.url }}"><svg class="i"><use href="#i-{{ p.icon }}"/></svg><span class="name">{{ p.title }}</span></a>
+        {% endfor %}
+      </div>
+    {% endif %}
   </div>
 {% endblock %}

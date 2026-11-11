@@ -37,7 +37,16 @@ export type DaemonEvent =
   | { type: 'sync_status'; state: string }
   | { type: 'lagged'; missed: number };
 export type Call =
-  | { method: 'status' | 'sync_now' | 'files' | 'conflicts' | 'get_folders' }
+  | {
+      method:
+        | 'status'
+        | 'sync_now'
+        | 'files'
+        | 'conflicts'
+        | 'get_folders'
+        | 'get_home_pins';
+    }
+  | { method: 'set_home_pins'; params: { pins: string[] } }
   | { method: 'search'; params: { query: string } }
   | { method: 'backlinks'; params: { target: string } }
   | { method: 'read_note' | 'download' | 'evict'; params: { path: string } }

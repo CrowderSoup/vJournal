@@ -1,8 +1,15 @@
 //! Rebuildable SQLite index and durable sync journal; base bytes are never reserialized.
 use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
 use std::path::Path;
-use vj_model::{note, path, FileMeta};
+use vj_model::{note, path, pins, FileMeta};
+
+#[derive(Serialize, Deserialize)]
+struct StoredPins {
+    pins: Vec<String>,
+    dirty: bool,
+}
 /// Where one file stands between this device and the server.
 ///
 /// ```text
@@ -304,6 +311,32 @@ impl Index {
             .transpose()?;
         self.set_setting("folders", &serde_json::to_string(&picks)?)
     }
+    /// The home screen's pins as last synced or set here, and whether they
+    /// were set here since (and still need sending). Before the first sync,
+    /// what a new account has: today's note.
+    pub fn home_pins(&self) -> Result<(Vec<String>, bool)> {
+        Ok(match self.setting("home_pins")? {
+            Some(raw) => {
+                let stored: StoredPins = serde_json::from_str(&raw)?;
+                (stored.pins, stored.dirty)
+            }
+            None => (pins::default_pins(), false),
+        })
+    }
+    /// Keep pins: `dirty` when set here, clean when they came from the server.
+    pub fn set_home_pins(&self, raw: &[String], dirty: bool) -> Result<Vec<String>> {
+        let Some(pins) = pins::normalize(raw) else {
+            bail!("invalid home pins");
+        };
+        self.set_setting(
+            "home_pins",
+            &serde_json::to_string(&StoredPins {
+                pins: pins.clone(),
+                dirty,
+            })?,
+        )?;
+        Ok(pins)
+    }
     pub fn selected(&self, raw: &str) -> Result<bool> {
         let key = path::collision_key(raw)?;
         if self
@@ -499,6 +532,21 @@ mod tests {
         assert_eq!(db.search("titleword").unwrap().len(), 1);
         assert!(db.search("searchable").unwrap().is_empty());
         assert!(db.backlinks("World").unwrap().is_empty());
+    }
+    #[test]
+    fn home_pins_start_with_today_and_remember_who_set_them() {
+        let db = Index::memory().unwrap();
+        assert_eq!(db.home_pins().unwrap(), (vec!["today".to_string()], false));
+        let id = "6F1C2B4E-0000-4000-8000-000000000001".to_string();
+        let kept = db
+            .set_home_pins(&[id.clone(), "today".into(), id.clone()], true)
+            .unwrap();
+        assert_eq!(kept, vec![id.to_lowercase(), "today".to_string()]);
+        assert_eq!(db.home_pins().unwrap(), (kept, true));
+        db.set_home_pins(&[], false).unwrap();
+        assert_eq!(db.home_pins().unwrap(), (vec![], false));
+        assert!(db.set_home_pins(&["tomorrow".into()], true).is_err());
+        assert_eq!(db.home_pins().unwrap(), (vec![], false));
     }
     #[test]
     fn folder_policy_is_normalized_persisted_and_conflicts_stay_selected() {

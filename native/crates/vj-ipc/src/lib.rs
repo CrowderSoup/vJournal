@@ -36,6 +36,12 @@ pub enum Call {
     SetFolders {
         folders: Option<Vec<String>>,
     },
+    /// The home screen's pins ("today" or a note or list's id), in order.
+    GetHomePins,
+    /// Replace them; sent to the server on the next sync.
+    SetHomePins {
+        pins: Vec<String>,
+    },
     Download {
         path: String,
     },
@@ -121,7 +127,7 @@ pub enum Event {
 /// The engine's sync loop, as `sync_status` events report it.
 ///
 /// ```text
-///   IDLE, PAUSED --a call that wakes sync (edit, sync_now, folders)--> QUEUED
+///   IDLE, PAUSED --a call that wakes sync (edit, sync_now, folders, pins)--> QUEUED
 ///   IDLE, PAUSED, QUEUED --sync starts (also timer, nudge, file watch)--> SYNCING
 ///   SYNCING --ok--> IDLE
 ///   SYNCING --failed--> PAUSED (retried after a backoff, or sooner if woken)
@@ -377,6 +383,12 @@ impl Client {
         folders: Option<Vec<String>>,
     ) -> Result<Option<Vec<String>>> {
         self.typed(Call::SetFolders { folders }).await
+    }
+    pub async fn home_pins(&self) -> Result<Vec<String>> {
+        self.typed(Call::GetHomePins).await
+    }
+    pub async fn set_home_pins(&self, pins: Vec<String>) -> Result<Vec<String>> {
+        self.typed(Call::SetHomePins { pins }).await
     }
     pub async fn download(&self, path: &str) -> Result<vj_model::FileMeta> {
         self.typed(Call::Download { path: path.into() }).await

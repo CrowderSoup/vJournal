@@ -32,7 +32,9 @@ credentials itself. No HTTP/TCP listener and no OAuth tokens in the protocol.
 Responses carry matching integer ID and either `result` or `error:{code,message}`.
 Typed calls: `status`, `sync_now`, `conflicts`, `files`, `search {query}`,
 `backlinks {target}`, `read_note {path}`, `write_note {path,content,if_hash}`,
-`get_folders`, `set_folders {folders}`, `download {path}`, `evict {path}`.
+`get_folders`, `set_folders {folders}`, `get_home_pins`, `set_home_pins {pins}`,
+`download {path}`, `evict {path}`. Home pins are the server's (`api/pins`), cached in
+the index; `set_home_pins` keeps them locally and wakes sync to send them.
 `read_note` lazily downloads metadata-only entries. `files` includes `local`/`title`;
 Status reports `metadata_only` separately from queued writes.
 `subscribe` acknowledges then streams JSON-RPC `event` notifications:

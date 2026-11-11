@@ -29,7 +29,7 @@ from django.utils.html import escape, strip_tags
 from django.utils.safestring import mark_safe
 from django.views.decorators.http import require_POST
 
-from apps.files import daily, editing, item_notes, listfmt, notefmt, permissions, reading, services, sharing
+from apps.files import daily, editing, item_notes, listfmt, notefmt, permissions, pins, reading, services, sharing
 from apps.files import search as note_search
 from apps.files.models import File, Folder, NoteMeta, Share, Tag
 from apps.files.notes import content_type_for, note_title
@@ -62,7 +62,69 @@ def home(request):
             {"label": "Shared", "icon": "people", "url": reverse("shared")},
             {"label": "Recently deleted", "icon": "restore", "url": reverse("deleted")},
         ]
-    return render(request, "web/home.html", {"shell": shell, "shortcuts": shortcuts, "quick_lists": shell.lists[: 2 if shell.has_notes else 3]})
+    return render(request, "web/home.html", {"shell": shell, "shortcuts": shortcuts, "pins": _pin_tiles(request.user, notes=shell.has_notes)})
+
+
+def _pin_tiles(user, *, notes: bool = True) -> list[dict]:
+    """The home screen's tiles. Today's note is left off for someone who
+    keeps only lists (`notes` False), as the rest of the notes are."""
+    tiles = []
+    for pin in pins.resolve(user):
+        if pin.kind == pins.TODAY:
+            if notes:
+                tiles.append({"key": pin.key, "title": pin.title, "icon": "calendar", "url": reverse("today")})
+        elif pin.kind == File.Kind.LIST:
+            tiles.append({"key": pin.key, "title": pin.title, "icon": "list", "url": reverse("list", args=[pin.file.id])})
+        else:
+            title = display_title(pin.file.name, pin.title)
+            tiles.append({"key": pin.key, "title": title, "icon": "note", "url": reverse("note", args=[pin.file.id])})
+    return tiles
+
+
+@login_required
+def pins_page(request):
+    """What's pinned to the home screen, to reorder or unpin, and the
+    switch for today's note. Notes and lists are pinned from their own
+    pages."""
+    if request.method == "POST":
+        current = pins.keys(request.user)
+        key, op = request.POST.get("key", ""), request.POST.get("op", "")
+        if op == "today":
+            if pins.TODAY in current:
+                pins.unpin(request.user, pins.TODAY)
+            else:
+                pins.set_pins(request.user, [pins.TODAY, *current])
+        elif op == "remove":
+            pins.unpin(request.user, key)
+        elif op in ("up", "down") and key in current:
+            at = current.index(key)
+            to = at - 1 if op == "up" else at + 1
+            if 0 <= to < len(current):
+                current[at], current[to] = current[to], current[at]
+                pins.set_pins(request.user, current)
+        return redirect("pins")
+    tiles = _pin_tiles(request.user)
+    return render(
+        request,
+        "web/pins.html",
+        {"tiles": tiles, "today_pinned": any(t["key"] == pins.TODAY for t in tiles)},
+    )
+
+
+@login_required
+@require_POST
+def toggle_pin(request, file_id):
+    """Pin a note or list to the home screen, or unpin it."""
+    file = File.objects.filter(pk=file_id, kind__in=pins.PINNABLE).first()
+    if file is None or not permissions.can_read(request.user, file):
+        raise Http404
+    if pins.is_pinned(request.user, file.id):
+        pins.unpin(request.user, file.id)
+        messages.success(request, "Unpinned from home.")
+    else:
+        pins.pin(request.user, file.id)
+        messages.success(request, "Pinned to home.")
+    return redirect("list" if file.kind == File.Kind.LIST else "note", file_id=file.id)
 
 
 @login_required
@@ -652,6 +714,7 @@ def note_detail(request, file_id):
             "is_owner": entry.role == permissions.OWNER,
             "path_without_md": entry.path.removesuffix(".md"),
             "from_list": _from_list(request.user, file),
+            "pinned": pins.is_pinned(request.user, file.id),
         },
     )
 
@@ -908,6 +971,7 @@ def _list_context(request, state) -> dict:
         "checked_count": sum(1 for i in state.doc.items if i.checked),
 
         "shared_with": _shared_with(request.user, state.file),
+        "pinned": pins.is_pinned(request.user, state.file.id),
     }
 
 
