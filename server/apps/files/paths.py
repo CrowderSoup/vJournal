@@ -1,31 +1,59 @@
-"""Turn what a person or an agent typed into a file or folder.
+"""Turn what a person or an agent typed into a file or folder, and back.
 
-A reference is a file id, or a path as that person sees it:
+Folders are only for sharing. A person sees:
 
-- `Groceries` or `Groceries.list`: one of their own, at the top level
-- `Household/Groceries`: inside one of their folders
-- `Shared/aaron/Household/Groceries`: something aaron shares with them
+- `Groceries` (or `Groceries.list`, `Plan.md`): one of their own files.
+  Names are unique per person, so a name is enough.
+- `Shared/aaron/Household/Groceries`: something in a folder aaron shares,
+  starting at the outermost shared folder. The owner sees their own shared
+  folders there too, under Shared/<their name>/.
+- `Shared/aaron/Groceries`: a file aaron shares on its own.
 
-The `.list` suffix is optional. A deleted list is not found, including for
-its owner; restoring one uses resolve_deleted_file. Anything the person
-can't read is reported as not found, so a path never reveals that someone
-else's file exists.
+An unshared folder a file still sits in (from before folders went away)
+never shows. Its old path, `Household/Groceries`, still resolves until
+`flatten_folders` empties it.
+
+The `.list` and `.md` suffixes are optional. A deleted list is not found,
+including for its owner; restoring one uses resolve_deleted_file. Anything
+the person can't read is reported as not found, so a path never reveals
+that someone else's file exists.
 """
 
 from __future__ import annotations
 
+import re
 import unicodedata
 import uuid
 
+from django.contrib.auth import get_user_model
+from django.core.exceptions import PermissionDenied, ValidationError
+
 from . import permissions
 from .models import File, Folder, Share
-from .sharing import SHARED_ROOT, UnknownUser, find_user
+
+SHARED_ROOT = "Shared"
+NOTES_ROOT = "Notes"
+LISTS_ROOT = "Lists"
 
 
 class PathNotFound(LookupError):
     def __init__(self, ref: str):
         super().__init__(f"nothing at {ref!r} that you can open")
         self.ref = ref
+
+
+class UnknownUser(LookupError):
+    def __init__(self, username: str):
+        super().__init__(f"no vJournal user named {username!r} (they need to sign in once first)")
+        self.username = username
+
+
+def find_user(username: str):
+    User = get_user_model()
+    try:
+        return User.objects.get(username__iexact=(username or "").strip())
+    except User.DoesNotExist:
+        raise UnknownUser(username) from None
 
 
 def resolve(user, ref: str) -> File | Folder:
@@ -67,7 +95,7 @@ def resolve_deleted_file(user, ref: str) -> File:
 
 
 def resolve_folder(user, ref: str | None) -> Folder | None:
-    """None or "" means the top level of your own tree."""
+    """None or "" means the top level of your own files."""
     if not (ref or "").strip(" /"):
         return None
     target = resolve(user, ref)
@@ -78,9 +106,50 @@ def resolve_folder(user, ref: str | None) -> Folder | None:
 
 def display_path(user, target: File | Folder) -> str:
     """The path as this person sees it."""
-    if target.owner_id == user.pk:
-        return target.path
-    return f"{SHARED_ROOT}/{target.owner.username}/{target.path}"
+    if isinstance(target, Folder):
+        chain = permissions.ancestors(target)
+        shared = shared_part(chain, _shared_ids(chain))
+        if shared:
+            return "/".join([SHARED_ROOT, target.owner.username, *shared])
+        # An old unshared folder, until flatten_folders empties it.
+        own = target.owner_id == user.pk
+        return target.path if own else f"{SHARED_ROOT}/{target.owner.username}/{target.path}"
+    chain = permissions.ancestors(target.folder)
+    return view_path(
+        target, target.owner.username, own=target.owner_id == user.pk, shared=shared_part(chain, _shared_ids(chain))
+    )
+
+
+def display_paths(user, files) -> dict:
+    """{file id: path as this person sees it}, for many files at once."""
+    files = list(files)
+    owners = {f.owner_id for f in files}
+    folders = {f.pk: f for f in Folder.objects.filter(owner_id__in=owners)} if owners else {}
+    shared_ids = set(Share.objects.filter(folder_id__in=folders.keys()).values_list("folder_id", flat=True))
+    parts: dict = {}
+
+    def part(folder_id):
+        if folder_id not in parts:
+            chain, current = [], folder_id
+            while current is not None:
+                chain.append(folders[current])
+                current = folders[current].parent_id
+            parts[folder_id] = shared_part(chain, shared_ids)
+        return parts[folder_id]
+
+    return {
+        f.pk: view_path(
+            f, f.owner.username, own=f.owner_id == user.pk, shared=part(f.folder_id) if f.folder_id else None
+        )
+        for f in files
+    }
+
+
+def in_share(folder: Folder | None) -> bool:
+    """Whether the folder, or one above it, is shared with anyone."""
+    if folder is None:
+        return False
+    return Share.objects.filter(folder__in=permissions.ancestors(folder)).exists()
 
 
 # --- the native app's layout ------------------------------------------------------
@@ -93,13 +162,13 @@ def display_path(user, target: File | Folder) -> str:
 #   Shared/<owner>/<folders>/<name>  anything in a shared folder, yours too
 #   Shared/<owner>/<name>         a file shared with you on its own
 #
+# The web and MCP paths are the same without Notes/ and Lists/: your own
+# files go by their names.
+#
 # Folders only exist for sharing. A folder is "shared" when it has a Share
 # row; the path starts at the outermost shared folder above the file, so an
 # unshared folder a file still sits in (from before folders went away)
 # never shows.
-
-NOTES_ROOT = "Notes"
-LISTS_ROOT = "Lists"
 
 
 def shared_part(chain: list[Folder], shared_ids) -> list[str] | None:
@@ -113,22 +182,24 @@ def shared_part(chain: list[Folder], shared_ids) -> list[str] | None:
 
 
 def layout_path(file: File, owner_name: str, *, own: bool, shared: list[str] | None) -> str:
+    if own and not shared:
+        return f"{LISTS_ROOT if file.kind == File.Kind.LIST else NOTES_ROOT}/{file.name}"
+    return view_path(file, owner_name, own=own, shared=shared)
+
+
+def view_path(file: File, owner_name: str, *, own: bool, shared: list[str] | None) -> str:
     if shared:
         return "/".join([SHARED_ROOT, owner_name, *shared, file.name])
     if own:
-        return f"{LISTS_ROOT if file.kind == File.Kind.LIST else NOTES_ROOT}/{file.name}"
+        return file.name
     return f"{SHARED_ROOT}/{owner_name}/{file.name}"
 
 
 def sync_path(user, file: File) -> str:
     """Where `user` sees `file` in the native app's layout."""
-    chain, folder = [], file.folder
-    while folder is not None:
-        chain.append(folder)
-        folder = folder.parent
-    shared_ids = set(Share.objects.filter(folder__in=chain).values_list("folder_id", flat=True)) if chain else set()
+    chain = permissions.ancestors(file.folder)
     return layout_path(
-        file, file.owner.username, own=file.owner_id == user.pk, shared=shared_part(chain, shared_ids)
+        file, file.owner.username, own=file.owner_id == user.pk, shared=shared_part(chain, _shared_ids(chain))
     )
 
 
@@ -148,42 +219,154 @@ def shared_root(owner, name: str) -> Folder | None:
     return None
 
 
+def shared_folder(user, owner, names: list[str]) -> Folder:
+    """The folder `Shared/<owner>/<names>` names, for adding a file to.
+    Missing subfolders inside the shared folder are made. Raises
+    ValidationError when the owner is `user` and they have no such shared
+    folder, and PermissionDenied when `user` can't add files there,
+    whether or not the folder exists."""
+    own = owner.pk == user.pk
+    folder = shared_root(owner, names[0])
+    if folder is None:
+        if own:
+            raise ValidationError(f"You have no shared folder named {names[0]!r}.")
+        raise PermissionDenied
+    for name in names[1:]:
+        existing = next(
+            (f for f in Folder.objects.filter(owner=owner, parent=folder) if names_key(f.name) == names_key(name)),
+            None,
+        )
+        if existing is None:
+            if not own and not permissions.can_add_to_folder(user, folder):
+                raise PermissionDenied
+            existing = Folder.objects.create(owner=owner, parent=folder, name=name)
+        folder = existing
+    if not own and not permissions.can_add_to_folder(user, folder):
+        raise PermissionDenied
+    return folder
+
+
+def place(user, path: str) -> tuple:
+    """(owner, folder, name) for a new or moved file at `path`, as a person
+    or an agent wrote it: a name for one of your own, or a path inside a
+    shared folder. A path into a folder that isn't shared is refused, with
+    the tag to use instead."""
+    path = (path or "").replace("\\", "/")
+    parts = [p.strip() for p in path.split("/") if p.strip()]
+    if not parts or path.rstrip().endswith("/"):
+        raise ValidationError("Give it a name.")
+    if parts[0] == SHARED_ROOT:
+        if len(parts) < 4:
+            raise ValidationError(
+                f"Under {SHARED_ROOT}/, new files go inside a shared folder: {SHARED_ROOT}/<owner>/<folder>/<name>."
+            )
+        try:
+            owner = find_user(parts[1])
+        except UnknownUser:
+            raise PermissionDenied from None
+        return owner, shared_folder(user, owner, parts[2:-1]), parts[-1]
+    if parts[0] in (NOTES_ROOT, LISTS_ROOT) and len(parts) == 2:
+        parts = parts[1:]
+    if len(parts) > 1:
+        tag = folder_tag(parts[:-1])
+        hint = f" and tag it #{tag}" if tag else ""
+        raise ValidationError(
+            f"Folders are only for sharing. Name it {parts[-1]!r}{hint} instead, "
+            f"or put it in a shared folder under {SHARED_ROOT}/."
+        )
+    return user, None, parts[0]
+
+
+def folder_tag(names: list[str]) -> str | None:
+    """The nested tag a folder path becomes when its files leave it:
+    "Blog Posts/Posts" is blog-posts/posts. A folder name that's only
+    digits (Daily/2026) is left out, since a tag can't be all digits."""
+    segments = []
+    for name in names:
+        slug = re.sub(r"[^\w-]", "", unicodedata.normalize("NFC", name).lower().replace(" ", "-"))
+        slug = re.sub(r"-{2,}", "-", slug).strip("-")
+        if slug and not slug.isdigit():
+            segments.append(slug)
+    return "/".join(segments) or None
+
+
 def names_key(name: str) -> str:
     return unicodedata.normalize("NFC", name).lower()
+
+
+def _shared_ids(chain: list[Folder]) -> set:
+    return set(Share.objects.filter(folder__in=chain).values_list("folder_id", flat=True)) if chain else set()
+
+
+def _by_name(owner, name: str, *, deleted_only: bool = False) -> File | None:
+    """The owner's file with this name (.list or .md optional), wherever it is."""
+    files = File.objects.select_related("folder", "owner").filter(owner=owner)
+    if deleted_only:
+        # Several deleted lists can share a name. The newest is the one to restore.
+        files = files.filter(deleted_at__isnull=False).order_by("-deleted_at")
+    else:
+        files = files.filter(deleted_at__isnull=True)
+    for candidate in (name, f"{name}.list", f"{name}.md"):
+        wanted = names_key(candidate)
+        found = next((f for f in files.filter(name__iexact=candidate) if names_key(f.name) == wanted), None)
+        if found is not None:
+            return found
+    return None
+
+
+def _child(owner, parent: Folder | None, name: str) -> Folder | None:
+    wanted = names_key(name)
+    return next(
+        (f for f in Folder.objects.filter(owner=owner, parent=parent) if names_key(f.name) == wanted), None
+    )
 
 
 def _resolve_path(user, ref: str, *, deleted_only: bool = False) -> File | Folder | None:
     parts = [p for p in ref.strip("/").split("/") if p]
     if not parts:
         return None
-    owner = user
     if parts[0] == SHARED_ROOT and len(parts) >= 3:
         try:
             owner = find_user(parts[1])
         except UnknownUser:
             return None
         parts = parts[2:]
-
-    folder = None
-    for name in parts[:-1]:
-        folder = Folder.objects.filter(owner=owner, parent=folder, name=name).first()
+        if len(parts) == 1:
+            # A file shared on its own, or a shared folder.
+            found = _by_name(owner, parts[0], deleted_only=deleted_only)
+            if found is not None or deleted_only:
+                return found
+            return shared_root(owner, parts[0])
+        folder = shared_root(owner, parts[0])
+        for name in parts[1:-1]:
+            if folder is None:
+                return None
+            folder = _child(owner, folder, name)
         if folder is None:
             return None
-
-    last = parts[-1]
-    files = File.objects.select_related("folder", "owner").filter(owner=owner, folder=folder)
-    if deleted_only:
-        # Several deleted lists can share a name. The newest is the one to restore.
-        files = files.filter(deleted_at__isnull=False).order_by("-deleted_at")
-    else:
-        files = files.filter(deleted_at__isnull=True)
-    for name in (last, f"{last}.list"):
-        found = files.filter(name=name).first()
-        if found is not None:
+        found = _by_name(owner, parts[-1], deleted_only=deleted_only)
+        if found is not None and found.folder_id == folder.pk:
             return found
-    if deleted_only:
-        return None
-    return Folder.objects.select_related("owner").filter(owner=owner, parent=folder, name=last).first()
+        return None if deleted_only else _child(owner, folder, parts[-1])
+
+    if len(parts) == 1:
+        found = _by_name(user, parts[0], deleted_only=deleted_only)
+        if found is not None or deleted_only:
+            return found
+        return _child(user, None, parts[0])  # an old unshared folder
+    if parts[0] in (NOTES_ROOT, LISTS_ROOT) and len(parts) == 2:
+        if (found := _by_name(user, parts[1], deleted_only=deleted_only)) is not None:
+            return found
+    # The path of an old unshared folder, or a file in one.
+    folder = None
+    for name in parts[:-1]:
+        folder = _child(user, folder, name)
+        if folder is None:
+            return None
+    found = _by_name(user, parts[-1], deleted_only=deleted_only)
+    if found is not None and found.folder_id == folder.pk:
+        return found
+    return None if deleted_only else _child(user, folder, parts[-1])
 
 
 def _can_see(user, target) -> bool:

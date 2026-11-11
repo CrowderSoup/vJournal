@@ -1,7 +1,7 @@
 import pytest
 from django.core.exceptions import PermissionDenied
 
-from apps.files import editing, item_notes, listfmt, permissions, reading, services, sharing
+from apps.files import editing, item_notes, listfmt, notes, permissions, reading, services, sharing
 from apps.files.models import File, Folder
 from apps.files.storage import get_store
 from apps.users.models import User
@@ -19,8 +19,11 @@ def avery(db):
 
 @pytest.fixture
 def trip(aaron):
-    trips = sharing.create_folder(aaron, "Trips")
-    state = services.create_list(aaron, "Camping trip", folder=trips)
+    # An old unshared folder: item notes still live beside their list
+    # until they become ordinary notes (vTodo #363).
+    trips = Folder.objects.create(owner=aaron, name="Trips")
+    state = services.create_list(aaron, "Camping trip")
+    File.objects.filter(pk=state.file.pk).update(folder=trips)
     return services.edit_list(aaron, state.file.id, [{"op": "add", "text": "Tent", "section": "Gear"}])
 
 
@@ -76,8 +79,8 @@ def test_the_first_note_makes_the_lists_notes_folder(aaron, trip):
 
 
 def test_a_folder_that_already_has_the_name_is_left_alone(aaron, avery, trip):
-    private = sharing.create_folder(aaron, "Camping trip", parent=trip.file.folder)
-    secret = editing.create_note(aaron, "Trips/Camping trip/Packing for two", "just us").file
+    private = Folder.objects.create(owner=aaron, name="Camping trip", parent=trip.file.folder)
+    secret = notes.create_file(aaron, private, "Packing for two.md", b"just us", ops=[])
     sharing.share(aaron, trip.file, "avery", "edit")
 
     note = item_notes.note_for_item(aaron, trip.file.id, tent(trip).id)
@@ -112,7 +115,7 @@ def test_an_editor_makes_a_note_the_owner_owns_and_both_can_edit(aaron, avery, t
     editing.append_to_note(avery, note.id, "Stakes are in the garage.")
     assert "garage" in text_of(note)
     paths = {e.path for e in sharing.visible_files(avery, kinds=(File.Kind.NOTE,))}
-    assert "Shared/aaron/Trips/Camping trip/Tent.md" in paths
+    assert "Shared/aaron/Tent.md" in paths  # through the list, not a shared folder
 
 
 def test_a_reader_reads_the_notes_and_a_stranger_sees_nothing(aaron, avery, trip):
@@ -136,9 +139,9 @@ def test_unsharing_or_deleting_the_list_takes_the_notes_too(aaron, avery, trip):
 
 
 def test_linking_an_item_to_someone_elses_note_shares_nothing(aaron, avery, trip):
-    diary = editing.create_note(aaron, "Private/Diary", "dear diary").file
+    diary = editing.create_note(aaron, "Diary", "dear diary").file
     sharing.share(aaron, trip.file, "avery", "edit")
-    services.edit_list(avery, trip.file.id, [{"op": "set_note", "id": tent(trip).id, "note": "Private/Diary"}])
+    services.edit_list(avery, trip.file.id, [{"op": "set_note", "id": tent(trip).id, "note": "Diary"}])
     assert not permissions.can_read(avery, diary)
     assert item_notes.notes_for_items(avery, trip.file, services.get_list(avery, trip.file.id).doc) == {}
     # The owner, who can open it, sees the link.
@@ -163,4 +166,4 @@ def test_a_note_knows_its_list_and_item(aaron, avery, trip):
     lst, item = item_notes.list_for_note(aaron, note)
     assert lst.id == trip.file.id and item.text == "Tent"
     assert item_notes.list_for_note(avery, note) is None
-    assert reading.read_note(aaron, "Trips/Camping trip/Tent")["path"] == "Trips/Camping trip/Tent.md"
+    assert reading.read_note(aaron, "Tent")["path"] == "Tent.md"

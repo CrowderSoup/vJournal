@@ -2,7 +2,7 @@
 
 import pytest
 
-from apps.files import editing, item_notes, services
+from apps.files import editing, item_notes, notes, services, sharing
 from apps.files.models import ChangeLog, File, Folder, Share, SyncClock, SyncFileState
 from apps.files.syncjournal import sync_atomic
 from apps.users.models import User
@@ -23,18 +23,30 @@ def users():
     )
 
 
+def old_note(owner, path, text):
+    """A note in folders nobody shares, as notes were before folders went
+    away: folder structure is still in the data until flatten_folders runs."""
+    *parents, name = path.split("/")
+    folder = None
+    with sync_atomic():
+        for part in parents:
+            folder, _ = Folder.objects.get_or_create(owner=owner, parent=folder, name=part)
+        file = notes.create_file(owner, folder, name, text.encode(), author=owner, ops=[editing.CREATE_OP])
+    return editing.NoteState(file=file, path=file.path, text=text)
+
+
 def images(user):
     return list(ChangeLog.objects.filter(user=user).values_list("metadata", flat=True))
 
 
 def test_content_create_edit_and_metadata_mutations(users):
     a, _ = users
-    note = editing.create_note(a, "Projects/Plan.md", "one\n")
+    note = old_note(a, "Projects/Plan.md", "one\n")
     assert images(a)[-1]["revision"] == 1
     assert images(a)[-1]["role"] == "owner"
     editing.update_note(a, note.file.id, "two\n", base_revision=1)
-    editing.move_note(a, note.file.id, "Projects/Moved.md")
-    # An unshared folder never shows: the path is the same.
+    editing.move_note(a, note.file.id, "Moved.md")
+    # A rename takes it out of the old unshared folder, which never showed.
     assert images(a)[-1]["path"] == "Notes/Moved.md"
     assert images(a)[-1]["revision"] == 2
     editing.delete_note(a, note.file.id)
@@ -50,7 +62,7 @@ def test_content_create_edit_and_metadata_mutations(users):
 
 def test_direct_bulk_folder_rename_tracks_descendants(users):
     a, b = users
-    note = editing.create_note(a, "Old/Sub/Note.md", "hello")
+    note = old_note(a, "Old/Sub/Note.md", "hello")
     Share.objects.create(folder=Folder.objects.get(owner=a, name="Old"), user=b, role="read")
     Folder.objects.filter(owner=a, name="Old").update(name="New")
     assert images(a)[-1]["path"] == "Shared/aaron-test/New/Sub/Note.md"
@@ -64,7 +76,7 @@ def test_direct_bulk_folder_rename_tracks_descendants(users):
 
 def test_inherited_share_and_revoke_keep_recipient_marker(users):
     a, b = users
-    note = editing.create_note(a, "SharedFolder/Note.md", "private")
+    note = old_note(a, "SharedFolder/Note.md", "private")
     folder = Folder.objects.get(owner=a, name="SharedFolder")
     Share.objects.create(folder=folder, user=b, role="read")
     assert images(b)[-1]["path"] == "Shared/aaron-test/SharedFolder/Note.md"
@@ -77,6 +89,18 @@ def test_inherited_share_and_revoke_keep_recipient_marker(users):
         SyncFileState.objects.get(user=b, file_id=note.file.id).metadata["role"]
         == "revoked"
     )
+
+
+def test_the_last_unshare_moves_the_folders_files_for_the_owner(users):
+    a, b = users
+    home = sharing.create_folder(a, "Household", usernames=[b.username])
+    note = editing.create_note(a, "Shared/aaron-test/Household/Chores.md", "x\n")
+    assert images(a)[-1]["path"] == "Shared/aaron-test/Household/Chores.md"
+    sharing.unshare(a, home, b.username)
+    state = SyncFileState.objects.get(user=a, file_id=note.file.id).metadata
+    assert (state["path"], state["revision"]) == ("Notes/Chores.md", 2)  # moved, and tagged
+    assert SyncFileState.objects.get(user=b, file_id=note.file.id).metadata["role"] == "revoked"
+    assert all(c.seq == c.metadata["version"] for c in ChangeLog.objects.all())
 
 
 def test_list_note_inherited_share_disappears_when_list_deleted(users):
@@ -196,7 +220,7 @@ def seed_vault(owner, recipient, settings, notes=150, lists=30):
     """A vault built while native sync was off, as production's was."""
     settings.NATIVE_SYNC_ENABLED = False
     for i in range(notes):
-        editing.create_note(owner, f"Team/N{i}.md", f"note {i}\n")
+        old_note(owner, f"Team/N{i}.md", f"note {i}\n")
     for i in range(lists):
         lst = services.create_list(owner, f"List {i}")
         services.edit_list(owner, lst.file.id, [{"op": "add", "text": "Milk"}])
@@ -239,7 +263,7 @@ def test_full_reconcile_bootstraps_once_then_records_nothing(users, settings):
 
 def test_deleting_a_folder_revokes_its_files_for_recipients(users):
     a, b = users
-    note = editing.create_note(a, "Box/Inner/Note.md", "x")
+    note = old_note(a, "Box/Inner/Note.md", "x")
     box = Folder.objects.get(owner=a, name="Box")
     Share.objects.create(folder=box, user=b, role="read")
     assert SyncFileState.objects.get(user=b, file_id=note.file.id).metadata["role"] == "read"
@@ -250,7 +274,7 @@ def test_deleting_a_folder_revokes_its_files_for_recipients(users):
 
 def test_queryset_update_that_changes_its_own_filter_still_reconciles(users):
     a, b = users
-    note = editing.create_note(a, "Here/Note.md", "x")
+    note = old_note(a, "Here/Note.md", "x")
     there = Folder.objects.create(owner=a, name="There")
     Share.objects.create(folder=there, user=b, role="read")
     File.objects.filter(folder__name="Here").update(folder=there)
@@ -268,8 +292,8 @@ def test_reconciled_images_match_the_slow_path(users):
 
     a, b = users
     c = User.objects.create_user("third-test")
-    editing.create_note(a, "Top/Mid/Deep/Note.md", "x")
-    editing.create_note(a, "Top/Other.md", "y")
+    old_note(a, "Top/Mid/Deep/Note.md", "x")
+    old_note(a, "Top/Other.md", "y")
     loose = editing.create_note(a, "Loose.md", "z")
     Share.objects.create(folder=Folder.objects.get(owner=a, name="Mid"), user=b, role="read")
     Share.objects.create(folder=Folder.objects.get(owner=a, name="Top"), user=b, role="edit")

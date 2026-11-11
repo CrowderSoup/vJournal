@@ -123,15 +123,28 @@ def parse(text: str) -> ParsedNote:
     tags: dict[str, TagRef] = {}
     for name in frontmatter_tags(note.frontmatter):
         tags.setdefault(tag_key(name), TagRef(name)).in_frontmatter = True
+    for name, _, _ in _body_tags(text, masked, body_start):
+        tags.setdefault(tag_key(name), TagRef(name)).in_body = True
+    note.tags = list(tags.values())
+    return note
+
+
+def body_tags(text: str) -> list[tuple[str, int, int]]:
+    """(name, start, end) of each #tag in the body, the # included."""
+    _, body_start = split_frontmatter(text)
+    return _body_tags(text, _mask_code(text, body_start), body_start)
+
+
+def _body_tags(text: str, masked: str, body_start: int) -> list[tuple[str, int, int]]:
     hidden = [(0, max(body_start, 1 if text.startswith(_BOM) else 0))]
     hidden += [(m.start(), m.end()) for m in _WIKILINK.finditer(masked)]
     body = _blank(masked, hidden)
+    found = []
     for m in _TAG.finditer(body):
         name = m.group(1).rstrip("/")
         if name and not name.isdigit():
-            tags.setdefault(tag_key(name), TagRef(name)).in_body = True
-    note.tags = list(tags.values())
-    return note
+            found.append((name, m.start(), m.end()))
+    return found
 
 
 def headings(text: str, start: int = 0) -> list[Heading]:

@@ -145,13 +145,10 @@ LANGUAGE_CODE = "en-us"
 # Dates people see (note dates, "today"). One household, one zone.
 TIME_ZONE = env("TIME_ZONE", default="America/Denver")
 
-# Daily notes and templates, as Obsidian's core plugins set them up
-# (.obsidian/daily-notes.json, templates.json). The date format is moment.js
-# style, the way Obsidian writes it.
-DAILY_NOTES_FOLDER = env("DAILY_NOTES_FOLDER", default="Daily")
+# Daily notes are named by their date, in moment.js style. The template is
+# the name of one of your notes tagged #template (apps.files.daily).
 DAILY_NOTES_FORMAT = env("DAILY_NOTES_FORMAT", default="YYYY-MM-DD")
-DAILY_NOTES_TEMPLATE = env("DAILY_NOTES_TEMPLATE", default="_Templates/daily")
-TEMPLATES_FOLDER = env("TEMPLATES_FOLDER", default="_Templates")
+DAILY_NOTES_TEMPLATE = env("DAILY_NOTES_TEMPLATE", default="daily")
 
 # The Android app, for /.well-known/assetlinks.json. The
 # fingerprint is the SHA-256 of the key that signs the APK

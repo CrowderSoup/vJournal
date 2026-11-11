@@ -132,5 +132,5 @@ def test_the_command(aaron):
 
 def test_new_notes_follow_the_rules_without_it(aaron):
     editing.create_note(aaron, "Plan", "")
-    assert editing.create_note(aaron, "Projects/plan", "").path == "Projects/plan 2.md"
+    assert editing.create_note(aaron, "plan", "").path == "plan 2.md"
     assert normalize.normalize(aaron, dry_run=True).renames == []

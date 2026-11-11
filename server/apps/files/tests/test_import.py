@@ -213,9 +213,9 @@ def test_lists_are_never_touched(aaron, vault):
 
 
 def test_a_path_taken_by_a_list_is_skipped(aaron, vault):
-    home = sharing.create_folder(aaron, "Household")
-    state = services.create_list(aaron, "Plan", folder=home)
-    File.objects.filter(pk=state.file.id).update(name="Plan.md")  # lists always end .list; force the clash
+    home = Folder.objects.create(owner=aaron, name="Household")
+    state = services.create_list(aaron, "Plan")
+    File.objects.filter(pk=state.file.id).update(name="Plan.md", folder=home)  # lists always end .list; force the clash
     write(vault, "Household/Plan.md", b"# a note")
 
     report = import_folder(vault, aaron)

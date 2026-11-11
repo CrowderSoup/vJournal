@@ -1,9 +1,9 @@
 """Daily notes and templates, the way Obsidian's core plugins make them.
 
-A daily note lives at DAILY_NOTES_FOLDER/<date in DAILY_NOTES_FORMAT>.md
-(Daily/2026/11/07.md) and starts as a copy of DAILY_NOTES_TEMPLATE. Templates
-are notes under TEMPLATES_FOLDER, filled in the way the core Templates plugin
-fills them:
+A daily note is named by its date in DAILY_NOTES_FORMAT (2026-11-07.md)
+and starts as a copy of the DAILY_NOTES_TEMPLATE template ("daily").
+Templates are your notes tagged #template, filled in the way the core
+Templates plugin fills them (the #template tag itself is left out):
 
 - {{title}}: the new note's name, without .md;
 - {{date}} and {{time}}: now, as YYYY-MM-DD and HH:mm;
@@ -12,6 +12,10 @@ fills them:
 
 Anything else in the template (Templater's <% %>, Dataview) is copied as
 written. Dates are in TIME_ZONE.
+
+Until flatten_folders runs, notes still in the old _Templates folder count
+as templates too, and a daily note is found by its name wherever it is
+(the old Daily/ folder included).
 """
 
 from __future__ import annotations
@@ -26,10 +30,15 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.utils import timezone
 
-from . import editing, permissions, sharing
-from .models import File
-from .notes import NOTE_SUFFIX, LinkResolver
+from . import editing, names
+from .models import File, Folder, Tag
+from .notes import NOTE_SUFFIX
 from .storage import get_store
+from .tags import retag
+
+TEMPLATE_TAG = "template"
+# Where templates were kept before folders went away.
+OLD_TEMPLATES_FOLDER = "_Templates"
 
 _PLACEHOLDER = re.compile(r"\{\{\s*(title|date|time)\s*(?::([^}]*))?\}\}", re.IGNORECASE)
 _MOMENT = re.compile(r"\[([^\]]*)\]|YYYY|YY|MMMM|MMM|MM|Mo|M|DDDD|Do|DD|D|dddd|ddd|dd|d|HH|H|hh|h|mm|m|ss|s|A|a|ZZ|Z")
@@ -89,19 +98,16 @@ def render(template: str, *, title: str, now: datetime | None = None) -> str:
 
 
 def daily_path(day: date) -> str:
+    """The daily note's name. A format with slashes (YYYY/MM/DD) gets
+    dashes instead, since there are no folders to put it in."""
     moment = datetime.combine(day, time(), tzinfo=timezone.get_current_timezone())
-    name = format_moment(moment, settings.DAILY_NOTES_FORMAT).strip("/")
-    folder = settings.DAILY_NOTES_FOLDER.strip("/")
-    return (f"{folder}/{name}" if folder else name) + NOTE_SUFFIX
+    name = format_moment(moment, settings.DAILY_NOTES_FORMAT).strip("/").replace("/", "-")
+    return name + NOTE_SUFFIX
 
 
 def find_daily(user, day: date) -> File | None:
     """This person's own daily note for `day`, if there is one."""
-    wanted = daily_path(day).lower()
-    for entry in sharing.visible_files(user, kinds=(File.Kind.NOTE,)):
-        if entry.role == permissions.OWNER and entry.path.lower() == wanted:
-            return entry.file
-    return None
+    return _own_note(user, daily_path(day))
 
 
 def daily_note(user, day: date | None = None) -> tuple[File, bool]:
@@ -119,39 +125,40 @@ def daily_note(user, day: date | None = None) -> tuple[File, bool]:
 
 
 def create_from_template(user, template: str, path: str) -> editing.NoteState:
-    """A new note at `path`, filled from a template ("project", or
-    "_Templates/project")."""
+    """A new note at `path`, filled from a template ("project")."""
     text = _template_text(user, template)
     if text is None:
-        raise ValidationError(f"No template named {template!r} in {settings.TEMPLATES_FOLDER}/.")
+        raise ValidationError(f"No template named {template!r}. Templates are notes tagged #{TEMPLATE_TAG}.")
     return editing.create_note(user, path, render(text, title=_title(editing.note_name(path))))
 
 
 def templates(user) -> list[str]:
     """The names of this person's templates."""
-    folder = settings.TEMPLATES_FOLDER.strip("/") + "/"
-    return sorted(
-        posixpath.basename(entry.path)[: -len(NOTE_SUFFIX)]
-        for entry in sharing.visible_files(user, kinds=(File.Kind.NOTE,))
-        if entry.role == permissions.OWNER and entry.path.startswith(folder)
-    )
+    return sorted(f.name[: -len(NOTE_SUFFIX)] for f in _templates(user))
+
+
+def _templates(user) -> list[File]:
+    own = File.objects.filter(owner=user, kind=File.Kind.NOTE, deleted_at__isnull=True)
+    tagged = own.filter(pk__in=Tag.objects.filter(key=TEMPLATE_TAG).values("file_id"))
+    old = Folder.objects.filter(owner=user, parent=None, name=OLD_TEMPLATES_FOLDER).first()
+    found = tagged | own.filter(folder=old) if old is not None else tagged
+    return list(found.distinct())
 
 
 def _template_text(user, ref: str) -> str | None:
-    folder = settings.TEMPLATES_FOLDER.strip("/")
-    wanted = ref.strip().strip("/")
-    if wanted.lower().endswith(NOTE_SUFFIX):
-        wanted = wanted[: -len(NOTE_SUFFIX)]
-    own = [
-        (entry.file, entry.path)
-        for entry in sharing.visible_files(user, kinds=(File.Kind.NOTE,))
-        if entry.role == permissions.OWNER and entry.path.startswith(folder + "/")
-    ]
-    resolver = LinkResolver(own)
-    file = resolver.resolve(wanted, "") or resolver.resolve(f"{folder}/{wanted}", "")
+    wanted = ref.strip().strip("/").removeprefix(OLD_TEMPLATES_FOLDER + "/")
+    wanted = names.key(wanted if wanted.lower().endswith(NOTE_SUFFIX) else wanted + NOTE_SUFFIX)
+    file = next((f for f in _templates(user) if names.key(f.name) == wanted), None)
     if file is None:
         return None
-    return get_store().get(file.storage_key).decode("utf-8", errors="replace")
+    text = get_store().get(file.storage_key).decode("utf-8", errors="replace")
+    return retag(text, remove=[TEMPLATE_TAG])
+
+
+def _own_note(user, name: str) -> File | None:
+    wanted = names.key(name)
+    candidates = File.objects.filter(owner=user, kind=File.Kind.NOTE, deleted_at__isnull=True, name__iexact=name)
+    return next((f for f in candidates if names.key(f.name) == wanted), None)
 
 
 def _title(path: str) -> str:

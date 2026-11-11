@@ -62,8 +62,7 @@ def test_create_a_list_and_land_on_it(me, aaron):
 
 
 def test_create_a_list_in_a_folder_shared_with_you(client, aaron, avery):
-    home = sharing.create_folder(aaron, "Household")
-    sharing.share(aaron, home, "avery", "edit")
+    home = sharing.create_folder(aaron, "Household", usernames=["avery"])
     client.force_login(avery)
     assert "Shared/aaron/Household" in client.get("/new").content.decode()  # offered in the folder picker
     client.post("/lists/new", {"title": "Costco", "folder": str(home.id)})
@@ -79,27 +78,34 @@ def test_a_taken_list_name_gets_a_number(me, aaron):
     ]
 
 
-def test_create_folder(me, aaron):
-    me.post("/folders/new", {"name": "Household"})
-    assert Folder.objects.get(owner=aaron).name == "Household"
-    resp = me.post("/folders/new", {"name": "Household"}, follow=True)
+def test_create_folder(me, aaron, avery):
+    resp = me.post("/folders/new", {"name": "Household", "share_with": ""}, follow=True)
+    assert "say who to share it with" in resp.content.decode() and not Folder.objects.exists()
+    resp = me.post("/folders/new", {"name": "Household", "share_with": "avery, nobody"}, follow=True)
+    assert "nobody called" in resp.content.decode() and not Folder.objects.exists()
+
+    resp = me.post("/folders/new", {"name": "Household", "share_with": "avery"})
+    home = Folder.objects.get(owner=aaron)
+    assert home.name == "Household" and resp["Location"] == "/shared/?path=Shared%2Faaron%2FHousehold"
+    assert [s.user for s in sharing.shares_of(aaron, home)] == [avery]
+    resp = me.post("/folders/new", {"name": "Household", "share_with": "avery"}, follow=True)
     assert "already a folder" in resp.content.decode()
 
 
-def test_a_failed_create_keeps_the_folder_you_picked(me, aaron):
-    home = sharing.create_folder(aaron, "Household")
+def test_a_failed_create_keeps_the_folder_you_picked(me, aaron, avery):
+    home = sharing.create_folder(aaron, "Household", usernames=["avery"])
     resp = me.post("/lists/new", {"title": "", "folder": str(home.id)})
     assert resp["Location"] == f"/new?folder={home.id}"
 
 
-def test_a_folder_made_inside_another_lands_there(me, aaron):
-    home = sharing.create_folder(aaron, "Household")
+def test_a_folder_made_inside_another_lands_there(me, aaron, avery):
+    home = sharing.create_folder(aaron, "Household", usernames=["avery"])
     page = me.get(f"/new?folder={home.id}").content.decode()
-    assert 'name="parent"' in page and f'<option value="{home.id}" selected>Household</option>' in page
-    resp = me.post("/folders/new", {"name": "Pantry", "parent": str(home.id)})
+    assert 'name="parent"' in page and f'<option value="{home.id}" selected>Shared/aaron/Household</option>' in page
+    resp = me.post("/folders/new", {"name": "Pantry", "parent": str(home.id)})  # shared through its parent
     pantry = Folder.objects.get(name="Pantry")
     assert pantry.parent == home and pantry.owner == aaron
-    assert resp["Location"] == "/shared/?path=Household%2FPantry"
+    assert resp["Location"] == "/shared/?path=Shared%2Faaron%2FHousehold%2FPantry"
 
 
 def test_a_name_with_dots_keeps_them(me, aaron):
@@ -329,11 +335,21 @@ def test_share_page_explains_unknown_people(me, groceries):
 
 
 def test_folder_share_page(me, aaron, avery):
-    home = sharing.create_folder(aaron, "Household")
+    rosa = User.objects.create_user("rosa")
+    home = sharing.create_folder(aaron, "Household", usernames=["rosa"])
+    groceries = services.create_list(aaron, "Groceries", folder=home)
     page = me.get(f"/share/folder/{home.id}/").content.decode()
-    assert 'href="/shared/?path=Household"' in page  # back to the folder, not home
+    assert 'href="/shared/?path=Shared%2Faaron%2FHousehold"' in page  # back to the folder, not home
     me.post(f"/share/folder/{home.id}/", {"username": "avery", "role": "edit"})
-    assert sharing.shares_of(aaron, home)[0].user == avery
+    assert [s.user for s in sharing.shares_of(aaron, home)] == [avery, rosa]
+
+    me.post(f"/share/folder/{home.id}/", {"username": "rosa", "action": "remove"})
+    resp = me.post(f"/share/folder/{home.id}/", {"username": "avery", "action": "remove"}, follow=True)
+    # The last share went, so the folder did too, and its list is aaron's own.
+    assert resp.redirect_chain[-1][0] == "/shared/" and "Nobody shares Household now" in resp.content.decode()
+    assert not Folder.objects.exists()
+    groceries.file.refresh_from_db()
+    assert groceries.file.folder is None
 
 
 def test_only_the_owner_gets_a_share_page(client, aaron, avery, groceries):
@@ -344,13 +360,12 @@ def test_only_the_owner_gets_a_share_page(client, aaron, avery, groceries):
 
 
 def test_the_shared_tab_lists_what_you_share(me, aaron, avery):
-    household = sharing.create_folder(aaron, "Household")
-    sharing.share(aaron, household, "avery", "edit")
+    sharing.create_folder(aaron, "Household", usernames=["avery"])
     groceries = services.create_list(aaron, "Groceries")
     sharing.share(aaron, groceries.file, "avery", "read")
     main = me.get("/shared/").content.decode().split('id="main"')[1]
     you_share = main.split("You share")[1]
-    assert 'href="/shared/?path=Household"' in you_share and "With avery<" in you_share
+    assert 'href="/shared/?path=Shared%2Faaron%2FHousehold"' in you_share and "With avery<" in you_share
     assert f'href="/l/{groceries.file.id}/"' in you_share and "With avery (read-only)" in you_share
     # Your own shared list stays on the Lists tab too.
     assert "Groceries" in me.get("/lists/").content.decode()

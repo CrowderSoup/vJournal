@@ -48,22 +48,22 @@ def vault(aaron):
 
 @pytest.mark.parametrize(
     "ref",
-    ["Projects/Plan.md", "Projects/Plan", "projects/plan", "/Projects/Plan.md", "[[Projects/Plan]]", "![[Projects/Plan#Goals|x]]"],
+    ["Plan.md", "Projects/Plan", "projects/plan", "/Projects/Plan.md", "[[Projects/Plan]]", "![[Projects/Plan#Goals|x]]"],
 )
 def test_a_note_by_path_or_link(vault, ref):
-    assert reading.read_note(vault, ref)["path"] == "Projects/Plan.md"
+    assert reading.read_note(vault, ref)["path"] == "Plan.md"
 
 
 def test_a_bare_name_resolves_like_obsidian(vault):
     # Names are unique, so a bare name is enough.
-    assert reading.read_note(vault, "Plan")["path"] == "Projects/Plan.md"
-    assert reading.read_note(vault, "old plan")["path"] == "Archive/Old plan.md"
-    assert reading.read_note(vault, "[[Secret]]")["path"] == "Personal/Secret.md"
+    assert reading.read_note(vault, "Plan")["path"] == "Plan.md"
+    assert reading.read_note(vault, "old plan")["path"] == "Old plan.md"
+    assert reading.read_note(vault, "[[Secret]]")["path"] == "Secret.md"
 
 
 def test_a_note_by_id(vault):
     plan = File.objects.get(owner=vault, name="Plan.md", folder__name="Projects")
-    assert reading.read_note(vault, str(plan.id))["path"] == "Projects/Plan.md"
+    assert reading.read_note(vault, str(plan.id))["path"] == "Plan.md"
 
 
 @pytest.mark.parametrize("ref", ["Nowhere", "", "Projects/diagram.png", "Projects", "[[]]"])
@@ -96,8 +96,8 @@ def test_read_note_has_the_text_and_what_it_holds(vault):
     assert data["role"] == "owner"
     assert [(link["target"], link["path"], link["alias"], link["embed"]) for link in data["links"]] == [
         ("Home", "Home.md", "", False),
-        ("Personal/Secret", "Personal/Secret.md", "a secret", False),
-        ("diagram.png", "Projects/diagram.png", "", True),
+        ("Personal/Secret", "Secret.md", "a secret", False),
+        ("diagram.png", "diagram.png", "", True),
         ("Nowhere", None, "", False),
     ]
 
@@ -137,11 +137,11 @@ def test_shared_folders_share_their_notes(vault, avery):
 
 def test_backlinks_list_each_linking_note_with_context(vault):
     data = reading.backlinks(vault, "Projects/Plan")
-    assert data["note"] == "Projects/Plan.md"
+    assert data["note"] == "Plan.md"
     assert data["more"] is False
     assert [(b["path"], b["title"]) for b in data["backlinks"]] == [
         ("Home.md", "Home"),
-        ("Personal/Secret.md", "Secret"),
+        ("Secret.md", "Secret"),
     ]
     home = data["backlinks"][0]["links"]
     assert [(link["context"], link["subpath"], link["alias"]) for link in home] == [
@@ -164,7 +164,7 @@ def test_backlinks_leave_out_deleted_notes_and_self_links(vault):
     notes.resolve_links(vault)
     assert reading.backlinks(vault, "Self")["backlinks"] == []
     notes.mark_deleted(File.objects.get(name="Home.md"))
-    assert [b["path"] for b in reading.backlinks(vault, "Projects/Plan")["backlinks"]] == ["Personal/Secret.md"]
+    assert [b["path"] for b in reading.backlinks(vault, "Projects/Plan")["backlinks"]] == ["Secret.md"]
 
 
 def test_backlinks_are_capped(vault, monkeypatch):

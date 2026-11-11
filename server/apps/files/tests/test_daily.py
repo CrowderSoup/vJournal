@@ -4,7 +4,8 @@ from zoneinfo import ZoneInfo
 import pytest
 from django.core.exceptions import ValidationError
 
-from apps.files import daily, editing
+from apps.files import daily, editing, notes, sharing
+from apps.files.models import Folder
 from apps.users.models import User
 
 DENVER = ZoneInfo("America/Denver")
@@ -51,18 +52,25 @@ def test_render_fills_obsidian_placeholders():
 
 
 def test_daily_path(settings):
-    assert daily.daily_path(date(2026, 1, 5)) == "Daily/2026-01-05.md"
-    settings.DAILY_NOTES_FOLDER, settings.DAILY_NOTES_FORMAT = "/Journal/", "YYYY/MM/DD"
-    assert daily.daily_path(date(2026, 1, 5)) == "Journal/2026/01/05.md"
+    assert daily.daily_path(date(2026, 1, 5)) == "2026-01-05.md"
+    settings.DAILY_NOTES_FORMAT = "YYYY/MM/DD"  # no folders: slashes become dashes
+    assert daily.daily_path(date(2026, 1, 5)) == "2026-01-05.md"
 
 
 def test_daily_note_is_found_or_made(aaron):
-    editing.create_note(aaron, "_Templates/daily", "# {{date:dddd [the] Do}}\n")
+    editing.create_note(aaron, "daily", "---\ntags: [template]\n---\n# {{date:dddd [the] Do}}\n")
     made, created = daily.daily_note(aaron, date(2026, 11, 8))
-    assert created and made.path == "Daily/2026-11-08.md"
-    assert editing._read(made) == "# Sunday the 8th\n"
+    assert created and made.path == "2026-11-08.md" and made.folder is None
+    assert editing._read(made) == "# Sunday the 8th\n"  # the #template tag stays behind
+
     again, created = daily.daily_note(aaron, date(2026, 11, 8))
     assert (again.id, created) == (made.id, False)
+
+
+def test_a_daily_note_in_the_old_folder_is_still_found(aaron):
+    old = notes.create_file(aaron, Folder.objects.create(owner=aaron, name="Daily"), "2026-11-08.md", b"old", ops=[])
+    found, created = daily.daily_note(aaron, date(2026, 11, 8))
+    assert (found.id, created) == (old.id, False)
 
 
 def test_daily_note_without_a_template_starts_empty(aaron):
@@ -72,20 +80,23 @@ def test_daily_note_without_a_template_starts_empty(aaron):
 
 def test_someone_elses_daily_note_isnt_yours(aaron):
     avery = User.objects.create_user("avery")
-    theirs = editing.create_note(avery, "Daily/2026/11/08", "theirs")
-    from apps.files import sharing
+    theirs = editing.create_note(avery, "2026-11-08", "theirs")
+    sharing.share(avery, theirs.file, "aaron", "edit")
 
-    sharing.share(avery, theirs.file.folder.parent.parent, "aaron", "edit")
     made, created = daily.daily_note(aaron, date(2026, 11, 8))
     assert created and made.owner == aaron
 
 
 def test_templates_and_create_from_template(aaron):
-    editing.create_note(aaron, "_Templates/project", "# {{title}}\n")
-    editing.create_note(aaron, "_Templates/person", "# {{title}}\n")
-    editing.create_note(aaron, "Projects/project", "not a template")
-    assert daily.templates(aaron) == ["person", "project"]
-    state = daily.create_from_template(aaron, "_Templates/project.md", "Projects/Shed")
-    assert state.text == "# Shed\n"
+    editing.create_note(aaron, "project", "# {{title}}\n#template\n")
+    editing.create_note(aaron, "person", "---\ntags:\n  - template\n  - people\n---\n# {{title}}\n")
+    editing.create_note(aaron, "Projects", "not a template #templates")
+    old = Folder.objects.create(owner=aaron, name="_Templates")  # until flatten_folders runs
+    notes.create_file(aaron, old, "meeting.md", b"# {{title}}\n", ops=[])
+    assert daily.templates(aaron) == ["meeting", "person", "project"]
+
+    assert daily.create_from_template(aaron, "project.md", "Shed").text == "# Shed\n"
+    assert daily.create_from_template(aaron, "person", "Sam").text == "---\ntags:\n  - people\n---\n# Sam\n"
+    assert daily.create_from_template(aaron, "_Templates/meeting", "Standup").text == "# Standup\n"
     with pytest.raises(ValidationError):
         daily.create_from_template(aaron, "nope", "X")

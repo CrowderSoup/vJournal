@@ -2,8 +2,8 @@
 
 import pytest
 
-from apps.files import editing, sharing
-from apps.files.models import File
+from apps.files import editing, notes, sharing
+from apps.files.models import File, Folder
 from apps.files.storage import get_store
 from apps.users.models import User
 
@@ -26,7 +26,9 @@ def me(client, aaron):
 
 @pytest.fixture
 def plan(aaron):
-    return editing.create_note(aaron, "Projects/Plan", "# Plan\nGrow [[Tomatoes]].\n").file
+    # In an old unshared folder, which tests share as they need.
+    projects = Folder.objects.create(owner=aaron, name="Projects")
+    return notes.create_file(aaron, projects, "Plan.md", b"# Plan\nGrow [[Tomatoes]].\n", author=aaron, ops=[editing.CREATE_OP])
 
 
 def text(file):
@@ -114,16 +116,18 @@ def test_preview_renders_like_the_note_page(me, aaron, plan):
     assert resp.json()["title"] == "Plan"
 
 
-def test_new_note_opens_the_editor(me, aaron):
-    folder = sharing.create_folder(aaron, "Ideas")
+def test_new_note_opens_the_editor(me, aaron, avery):
+    folder = sharing.create_folder(aaron, "Ideas", usernames=["avery"])
     resp = me.post("/notes/new", {"name": "Garden", "folder": str(folder.id)})
     made = File.objects.get(owner=aaron, name="Garden.md")
     assert resp["Location"] == f"/n/{made.id}/?edit=1" and made.path == "Ideas/Garden.md"
+    me.post("/notes/new", {"name": "Lawn"})
+    assert File.objects.get(owner=aaron, name="Lawn.md").folder is None
     assert "data-edit" in me.get(resp["Location"]).content.decode()
 
 
 def test_new_note_from_a_template(me, aaron):
-    editing.create_note(aaron, "_Templates/project", "# {{title}}\n")
+    editing.create_note(aaron, "project", "# {{title}}\n#template\n")
     assert "Project template" in me.get("/new").content.decode()
     me.post("/notes/new", {"name": "Shed", "template": "project"})
     assert text(File.objects.get(name="Shed.md")) == "# Shed\n"
@@ -141,8 +145,7 @@ def test_a_name_with_a_colon_says_why(me, aaron):
 
 
 def test_new_note_in_a_folder_shared_with_me(client, aaron, avery):
-    trips = sharing.create_folder(aaron, "Trips")
-    sharing.share(aaron, trips, "avery", "edit")
+    trips = sharing.create_folder(aaron, "Trips", usernames=["avery"])
     client.force_login(avery)
     client.post("/notes/new", {"name": "Packing", "folder": str(trips.id)})
     made = File.objects.get(name="Packing.md")
@@ -151,9 +154,11 @@ def test_new_note_in_a_folder_shared_with_me(client, aaron, avery):
 
 def test_move_and_delete_and_restore(me, plan):
     resp = me.post(f"/n/{plan.id}/move", {"path": "Archive/Old plan"}, follow=True)
-    assert "Moved to Archive/Old plan" in resp.content.decode()
+    assert "Folders are only for sharing" in resp.content.decode()
+    resp = me.post(f"/n/{plan.id}/move", {"path": "Old plan"}, follow=True)
+    assert "Moved to Old plan" in resp.content.decode()
     plan.refresh_from_db()
-    assert plan.path == "Archive/Old plan.md"
+    assert plan.path == "Old plan.md"
 
     resp = me.post(f"/n/{plan.id}/delete")
     assert resp["Location"] == "/notes/"

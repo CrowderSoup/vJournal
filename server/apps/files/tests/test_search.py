@@ -51,33 +51,36 @@ def vault(aaron):
 
 def test_no_query_lists_notes_newest_first(vault):
     hits = search(vault)
-    assert paths(hits)[0] == "Projects/Gerald.md"
+    assert paths(hits)[0] == "Gerald.md"
     assert set(paths(hits)) == {
         "Home.md",
-        "Personal/Fitness/Running log.md",
-        "Projects/vJournal spec.md",
-        "Projects/Gerald.md",
+        "Running log.md",
+        "vJournal spec.md",
+        "Gerald.md",
     }  # not the attachment
 
 
 def test_tags_must_all_match_and_include_nested_tags(vault):
-    assert sorted(paths(search(vault, tags=["project"]))) == ["Projects/Gerald.md", "Projects/vJournal spec.md"]
-    assert paths(search(vault, tags=["#Project/VJournal"])) == ["Projects/vJournal spec.md"]
-    assert paths(search(vault, tags=["health"])) == ["Personal/Fitness/Running log.md"]
+    assert sorted(paths(search(vault, tags=["project"]))) == ["Gerald.md", "vJournal spec.md"]
+    assert paths(search(vault, tags=["#Project/VJournal"])) == ["vJournal spec.md"]
+    assert paths(search(vault, tags=["health"])) == ["Running log.md"]
     assert search(vault, tags=["fitness", "project"]) == []
     # "proj" is not a tag, and a prefix of a tag isn't one either.
     assert search(vault, tags=["proj"]) == []
 
 
-def test_path_keeps_a_folder_and_below(vault):
-    assert sorted(paths(search(vault, path="projects/"))) == ["Projects/Gerald.md", "Projects/vJournal spec.md"]
-    assert paths(search(vault, path="Personal")) == ["Personal/Fitness/Running log.md"]
-    assert search(vault, path="Proj") == []
+def test_path_keeps_a_shared_folder_and_below(vault, avery):
+    sharing.share(vault, Folder.objects.get(owner=vault, name="Personal"), "avery", "read")
+    assert paths(search(vault, path="shared/aaron/personal/")) == ["Shared/aaron/Personal/Fitness/Running log.md"]
+    assert paths(search(vault, path="Shared/aaron/Personal/Fitness")) == ["Shared/aaron/Personal/Fitness/Running log.md"]
+    assert search(vault, path="Shared/aaron/Pers") == []
+    # A folder nobody shares isn't a path any more: its notes go by name.
+    assert search(vault, path="Projects") == []
 
 
 def test_titles_come_from_frontmatter_or_the_file_name(vault):
     titles = {h.entry.path: h.title for h in search(vault)}
-    assert titles["Projects/Gerald.md"] == "Gerald platform"
+    assert titles["Gerald.md"] == "Gerald platform"
     assert titles["Home.md"] == "Home"
 
 
@@ -106,12 +109,13 @@ def test_limit_is_clamped(vault):
     assert len(search(vault, limit=10_000)) == 4
 
 
-def test_visible_files_works_out_deep_paths_in_a_few_queries(vault, django_assert_max_num_queries):
+def test_visible_files_works_out_deep_paths_in_a_few_queries(vault, avery, django_assert_max_num_queries):
     for i in range(20):
         note(vault, f"A/B/C/D/Note {i}.md", "x")
+    sharing.share(vault, Folder.objects.get(owner=vault, name="A"), "avery", "read")
     with django_assert_max_num_queries(6):
         entries = sharing.visible_files(vault, kinds=(File.Kind.NOTE,))
-    assert "A/B/C/D/Note 7.md" in [e.path for e in entries]
+    assert "Shared/aaron/A/B/C/D/Note 7.md" in [e.path for e in entries]
 
 
 def test_lists_are_not_searched(vault):
@@ -125,31 +129,31 @@ def test_lists_are_not_searched(vault):
 @postgres_only
 def test_words_match_with_stemming(vault):
     hits = paths(search(vault, "running"))
-    assert hits[0] == "Personal/Fitness/Running log.md"  # in the title
-    assert set(hits) == {"Personal/Fitness/Running log.md", "Projects/vJournal spec.md", "Home.md"}
-    assert paths(search(vault, "river")) == ["Personal/Fitness/Running log.md"]
+    assert hits[0] == "Running log.md"  # in the title
+    assert set(hits) == {"Running log.md", "vJournal spec.md", "Home.md"}
+    assert paths(search(vault, "river")) == ["Running log.md"]
 
 
 @postgres_only
 def test_title_outranks_body(vault):
     note(vault, "Rivers.md", "# Rivers\nA list of them.\n")
-    assert paths(search(vault, "river"))[:2] == ["Rivers.md", "Personal/Fitness/Running log.md"]
+    assert paths(search(vault, "river"))[:2] == ["Rivers.md", "Running log.md"]
 
 
 @postgres_only
 def test_aliases_tags_and_folders_are_searchable(vault):
-    assert paths(search(vault, "brain")) == ["Projects/Gerald.md"]
-    assert paths(search(vault, "cardio")) == ["Personal/Fitness/Running log.md"]
-    assert paths(search(vault, "fitness"))[0] == "Personal/Fitness/Running log.md"
+    assert paths(search(vault, "brain")) == ["Gerald.md"]
+    assert paths(search(vault, "cardio")) == ["Running log.md"]
+    assert paths(search(vault, "fitness"))[0] == "Running log.md"
 
 
 @postgres_only
 def test_web_search_syntax(vault):
-    assert paths(search(vault, '"shared lists"')) == ["Projects/vJournal spec.md"]
-    assert "Personal/Fitness/Running log.md" not in paths(search(vault, "run -river"))
+    assert paths(search(vault, '"shared lists"')) == ["vJournal spec.md"]
+    assert "Running log.md" not in paths(search(vault, "run -river"))
     assert sorted(paths(search(vault, "river or installable"))) == [
-        "Personal/Fitness/Running log.md",
-        "Projects/Gerald.md",
+        "Gerald.md",
+        "Running log.md",
     ]
 
 
@@ -162,9 +166,10 @@ def test_snippets_mark_matches_and_skip_frontmatter(vault):
 
 
 @postgres_only
-def test_combined_with_filters(vault):
-    assert paths(search(vault, "run", path="Projects")) == ["Projects/vJournal spec.md"]
-    assert paths(search(vault, "run", tags=["fitness"])) == ["Personal/Fitness/Running log.md"]
+def test_combined_with_filters(vault, avery):
+    sharing.share(vault, Folder.objects.get(owner=vault, name="Projects"), "avery", "read")
+    assert paths(search(vault, "run", path="Shared/aaron/Projects")) == ["Shared/aaron/Projects/vJournal spec.md"]
+    assert paths(search(vault, "run", tags=["fitness"])) == ["Running log.md"]
 
 
 @postgres_only
@@ -177,7 +182,7 @@ def test_query_with_only_stop_words_or_punctuation_finds_nothing_without_errorin
 def test_a_new_revision_updates_the_index(vault):
     gerald = next(f for f in File.objects.filter(owner=vault) if f.path == "Projects/Gerald.md")
     notes.write_file(gerald.id, b"# Gerald\nNow about kayaks.\n", author=vault, ops=[{"op": "import"}])
-    assert paths(search(vault, "kayak")) == ["Projects/Gerald.md"]
+    assert paths(search(vault, "kayak")) == ["Gerald.md"]
     assert search(vault, "installable") == []
 
 
@@ -192,7 +197,7 @@ def test_reindex_notes_builds_missing_search_vectors(vault, capsys):
 
     call_command("reindex_notes")
     assert "re-indexed 4 of 4 notes" in capsys.readouterr().out
-    assert paths(search(vault, "river")) == ["Personal/Fitness/Running log.md"]
+    assert paths(search(vault, "river")) == ["Running log.md"]
     assert NoteMeta.objects.filter(parser_version=notefmt.PARSER_VERSION).count() == 4
     assert Link.objects.get(target_path="Running log").target.name == "Running log.md"
 
