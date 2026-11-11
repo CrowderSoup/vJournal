@@ -403,8 +403,9 @@ def note_for_item(user, list: str, item_id: str) -> dict:
     """The note attached to a list item, made (empty) if it has none. Use it
     for details that don't fit in an item: a recipe, a link, a gift idea's
     sizes. Returns the note's `path` and whether it was `created`; write to
-    it with append_to_note or update_note. New notes go in the list's notes
-    folder, which is shared with whoever the list is shared with."""
+    it with append_to_note or update_note. A new note names the list in
+    its frontmatter (list: "[[Groceries]]"), which shares it with whoever
+    the list is shared with: keep that line when you rewrite the note."""
     file = resolve_file(user, list)
     before = item_notes.notes_for_items(user, file, services.get_list(user, file.id).doc).get(item_id)
     note = item_notes.note_for_item(user, file.id, item_id)

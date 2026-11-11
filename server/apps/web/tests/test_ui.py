@@ -201,7 +201,7 @@ def test_add_a_note_to_an_item_and_find_your_way_back(me, groceries):
     resp = me.post(op_url(groceries), {"op": "note", "id": milk.id})
     note = File.objects.get(name="Milk.md")
     assert resp.status_code == 302 and resp["Location"] == f"/n/{note.id}/?edit=1"
-    me.post(f"/n/{note.id}/edit", {"text": "Oat, the barista one.", "base_revision": "1"})
+    me.post(f"/n/{note.id}/edit", {"text": '---\nlist: "[[Groceries]]"\n---\nOat, the barista one.', "base_revision": "1"})
 
     page = me.get(f"/l/{groceries.file.id}/").content.decode()
     assert f'href="/n/{note.id}/"' in page and "Oat, the barista one." in page and "Open note" in page

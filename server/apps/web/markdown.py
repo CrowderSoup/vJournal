@@ -62,6 +62,8 @@ class Linker:
     def url(self, file: File, subpath: str = "") -> str:
         if file.kind == File.Kind.ATTACHMENT:
             return reverse("attachment", args=[file.id])
+        if file.kind == File.Kind.LIST:
+            return reverse("list", args=[file.id])
         url = reverse("note", args=[file.id])
         return url + _fragment(subpath)
 
