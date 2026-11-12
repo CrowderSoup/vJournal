@@ -1132,32 +1132,44 @@
             </p>{/if}
         </main>
       {:else}
-        <div class="scene home-scene">
-          {@render hills()}
-          <main class="main home">
+        <div class="scene home-scene" class:searching={viewing}>
+          {#if !viewing}{@render hills()}{/if}
+          <main class="main home" class:searching={viewing}>
             {@render messages()}
             <div class="hero">
-              <h1 class="wordmark"><img src={logo} alt="" />vJournal</h1>
-              <label class="searchbox"
-                ><Icon name="search" /><input
-                  type="search"
-                  bind:this={homeSearch}
-                  bind:value={query}
-                  onkeydown={paletteKey}
-                  aria-label="Search notes and lists"
-                  placeholder="Search notes and lists"
-                  autocomplete="off"
-                  enterkeyhint="search"
-                /><kbd class="wide-only">Ctrl K</kbd></label
-              >
-              <p class="muted status-line">
-                <span class="live-dot {syncInfo.dot}"></span>{syncInfo.text} ·
-                {status.files}
-                {status.files === 1 ? 'note' : 'notes'}{#if dirtyCount}
-                  · {dirtyCount} unsaved{/if}
-              </p>
+              {#if !viewing}<h1 class="wordmark">
+                  <img src={logo} alt="" />vJournal
+                </h1>{/if}
+              <!-- Search is its own screen, as on the web: back, the box,
+                   then filters and results. Only home shows the pins. The
+                   box stays the same element, so typing keeps its focus. -->
+              <div class="search-row">
+                {#if viewing}<button
+                    class="round"
+                    aria-label="Back"
+                    onclick={home}><Icon name="back" /></button
+                  >{/if}
+                <label class="searchbox"
+                  ><Icon name="search" /><input
+                    type="search"
+                    bind:this={homeSearch}
+                    bind:value={query}
+                    onkeydown={paletteKey}
+                    aria-label="Search notes and lists"
+                    placeholder="Search notes and lists"
+                    autocomplete="off"
+                    enterkeyhint="search"
+                  /><kbd class="wide-only">Ctrl K</kbd></label
+                >
+              </div>
+              {#if !viewing}<p class="muted status-line">
+                  <span class="live-dot {syncInfo.dot}"></span>{syncInfo.text} ·
+                  {status.files}
+                  {status.files === 1 ? 'note' : 'notes'}{#if dirtyCount}
+                    · {dirtyCount} unsaved{/if}
+                </p>{/if}
             </div>
-            {#if homeTiles.length}<div class="quick">
+            {#if !viewing && homeTiles.length}<div class="quick">
                 {#each homeTiles as tile (tile.key)}<button
                     class="pill"
                     onclick={() => void openTile(tile)}
@@ -1386,9 +1398,38 @@
   }
   .hero {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 20px;
     justify-items: center;
     margin-top: clamp(40px, 16vh, 170px);
+  }
+  .search-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+  }
+  .search-row .searchbox {
+    flex: 1;
+    width: auto;
+    min-width: 0;
+  }
+  /* Searching: the web's /search/ page, a plain column from the top. */
+  .home-scene.searching {
+    background: var(--paper);
+  }
+  .home.searching {
+    max-width: calc(var(--content) + 2 * var(--gutter));
+  }
+  .home.searching .hero {
+    margin-top: 0;
+    gap: 0;
+  }
+  .home.searching .searchbox {
+    min-height: 48px;
+  }
+  .home.searching .search-results {
+    margin-top: 10px;
   }
   .status-line {
     display: flex;
