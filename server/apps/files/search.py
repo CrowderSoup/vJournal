@@ -11,6 +11,9 @@ attachments aren't searched, and deleted notes never show up.
 - tags: the note must have every one. A tag also matches its nested tags,
   as in Obsidian: "project" finds #project/vjournal. Case doesn't matter.
 - path: only notes in this folder (or below it), as you see paths.
+- since: only notes changed at or after this time.
+- order: "relevance" (the default) or "recent", most recently changed
+  first. Without a query, it's always recent.
 
 Words and meaning both count. Full-text search finds notes with the
 words; semantic search (apps.files.semantic) finds passages that mean
@@ -101,7 +104,16 @@ def plain_text(markdown: str) -> str:
     return markdown
 
 
-def search(user, query: str = "", *, tags=(), path: str | None = None, limit: int = 10) -> list[Hit]:
+def search(
+    user,
+    query: str = "",
+    *,
+    tags=(),
+    path: str | None = None,
+    since=None,
+    order: str = "relevance",
+    limit: int = 10,
+) -> list[Hit]:
     limit = max(1, min(int(limit), MAX_LIMIT))
     query = (query or "").strip()
     entries = {e.file.id: e for e in sharing.visible_files(user, kinds=(File.Kind.NOTE,))}
@@ -116,6 +128,8 @@ def search(user, query: str = "", *, tags=(), path: str | None = None, limit: in
         if key:
             tagged = Tag.objects.filter(file=OuterRef("file")).filter(Q(key=key) | Q(key__startswith=key + "/"))
             metas = metas.filter(Exists(tagged))
+    if since is not None:
+        metas = metas.filter(file__updated_at__gte=since)
 
     full_text = bool(query) and connection.vendor == "postgresql"
     worded: set = set()
@@ -127,9 +141,12 @@ def search(user, query: str = "", *, tags=(), path: str | None = None, limit: in
         worded = set(keyword)
         if not _EXACT.search(query):
             closest = semantic.closest(metas.values("file_id"), query, CANDIDATES)
-        order = _fuse(keyword, list(closest))[:limit]
-        found = metas.only("file_id", "frontmatter").in_bulk(order)
-        rows = [found[file_id] for file_id in order]
+        ranked_ids = _fuse(keyword, list(closest))
+        found = metas.select_related("file").only("file_id", "frontmatter", "file__updated_at").in_bulk(ranked_ids)
+        rows = [found[file_id] for file_id in ranked_ids]
+        if order == "recent":
+            rows.sort(key=lambda m: m.file.updated_at, reverse=True)
+        rows = rows[:limit]
     else:
         for word in query.split():
             metas = metas.filter(file__name__icontains=word)

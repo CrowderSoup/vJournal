@@ -9,6 +9,7 @@
     "./editor.css": "./editor.css",
     "./icons.svg": "./icons.svg",
     "./logo.svg": "./logo.svg",
-    "./fonts/LICENSE.md": "./fonts/LICENSE.md"
+    "./fonts/LICENSE.md": "./fonts/LICENSE.md",
+    "./components.css": "./components.css"
   }
 }

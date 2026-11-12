@@ -1,34 +1,20 @@
 {% load names %}
-{% if lists %}
+{% if results %}
   <div class="section" style="margin-top:6px">
-    <span class="label">Lists</span>
-    <div class="card">{% for entry in lists %}
-      <a class="row-link" href="{% url 'list' entry.file.id %}">
-        <span class="badge list"><svg class="i sm"><use href="#i-list"/></svg></span>
-        <span class="text"><span class="title">{{ entry.file.name|stripsuffix:".list" }}</span><span class="meta">{% if entry.role != "owner" %}{{ entry.file.owner.username }}'s list{% else %}List{% endif %}{% if entry.file.folder %} · {{ entry.file.folder.path }}{% endif %}</span></span>
-      </a>
-    {% endfor %}</div>
-  </div>
-{% endif %}
-{% if notes %}
-  <div class="section" style="margin-top:6px">
-    <span class="label">{% if recent %}Recently changed{% else %}Notes{% endif %}</span>
-    <div class="card">{% for note in notes %}
-      <a class="row-link" href="{% url 'note' note.id %}">
-        <span class="badge"><svg class="i sm"><use href="#i-note"/></svg></span>
+    <span class="label">{% if not filtered %}Recently changed{% else %}{{ count }} result{{ count|pluralize }}{% endif %}</span>
+    <div class="card">{% for r in results %}
+      <a class="row-link" href="{{ r.url }}">
+        <span class="badge{% if r.kind == 'list' %} list{% endif %}"><svg class="i sm"><use href="#i-{{ r.kind }}"/></svg></span>
         <span class="text">
-          <span class="title">{{ note.title }}</span>
-          <span class="meta">{{ note.where }}{% for t in note.tags %} · #{{ t }}{% endfor %}</span>
-          {% if note.snippet %}<span class="snippet">{{ note.snippet }}</span>{% endif %}
+          <span class="title">{{ r.title }}</span>
+          <span class="meta">{% if r.owner %}{{ r.owner }}'s {{ r.kind }}{% elif r.kind == "list" %}List{% else %}Note{% endif %}{% if r.counts %} · {% if r.counts.0 == r.counts.1 %}{{ r.counts.1 }} item{{ r.counts.1|pluralize }}{% else %}{{ r.counts.0 }} of {{ r.counts.1 }} left{% endif %}{% endif %} · <time datetime="{{ r.updated_at|date:'c' }}">{{ r.updated_at|changed }}</time>{% for t in r.tags %} · #{{ t }}{% endfor %}</span>
+          {% if r.snippet %}<span class="snippet">{{ r.snippet }}</span>{% endif %}
         </span>
       </a>
     {% endfor %}</div>
   </div>
-{% endif %}
-{% if not lists and not notes %}
-  {% if recent %}
-    <p class="empty">Search your lists{% if shell.has_notes %} and notes{% endif %}. Try a word, a "phrase", or -leave-out.</p>
-  {% else %}
-    <p class="empty">Nothing matches{% if query %} “{{ query }}”{% endif %}. Try fewer words{% if tag or folder %}, or remove a filter{% endif %}.</p>
-  {% endif %}
+{% elif not filtered %}
+  <p class="empty">Search your lists{% if shell.has_notes %} and notes{% endif %}. Try a word, a "phrase", or -leave-out.</p>
+{% else %}
+  <p class="empty">Nothing matches{% if query %} “{{ query }}”{% endif %}. Try fewer words{% if tag or folder or kind or changed %}, or remove a filter{% endif %}.</p>
 {% endif %}

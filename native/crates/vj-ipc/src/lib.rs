@@ -48,6 +48,7 @@ pub enum Call {
     Evict {
         path: String,
     },
+    /// FTS5 query syntax. Empty lists every file (the results view sorts it).
     Search {
         query: String,
     },
@@ -102,6 +103,15 @@ pub struct Conflict {
 pub struct SearchHit {
     pub id: String,
     pub title: String,
+    /// Text around the matches, each between U+0002 and U+0003. Empty when
+    /// nothing was typed. Absent from a daemon that predates the results view.
+    #[serde(default)]
+    pub snippet: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// A list's items: [left to do, all]. None for notes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub items: Option<[u32; 2]>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Note {

@@ -1,6 +1,10 @@
 """Template filters for names people read."""
 
+import datetime
+
 from django import template
+from django.utils import timezone
+from django.utils.formats import date_format
 
 register = template.Library()
 
@@ -16,3 +20,18 @@ def stripsuffix(value, suffix: str) -> str:
     if suffix and text.lower().endswith(str(suffix).lower()):
         return text[: -len(suffix)]
     return text
+
+
+@register.filter
+def changed(value) -> str:
+    """When something last changed, short: "Today", "Yesterday", "Nov 6",
+    or "Nov 6, 2025" for another year."""
+    if not value:
+        return ""
+    day = timezone.localtime(value).date() if isinstance(value, datetime.datetime) else value
+    today = timezone.localdate()
+    if day == today:
+        return "Today"
+    if day == today - datetime.timedelta(days=1):
+        return "Yesterday"
+    return date_format(day, "M j" if day.year == today.year else "M j, Y")

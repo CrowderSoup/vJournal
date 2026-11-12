@@ -5,16 +5,19 @@
   import Icon from '#lib/Icon.svelte';
   import ListView from '#lib/ListView.svelte';
   import Tree from '#lib/Tree.svelte';
-  import {
-    TABS,
-    allRecent,
-    isHidden,
-    sidebarMore,
-    tabOf,
-    tabTree,
-    type Tab,
-  } from '#lib/tabs.ts';
+  import { TABS, sidebarMore, tabOf, tabTree, type Tab } from '#lib/tabs.ts';
   import { ftsQuery } from '#lib/list.ts';
+  import {
+    CHANGES,
+    KINDS,
+    NO_FILTERS,
+    SORTS,
+    metaLine,
+    results as searchResults,
+    snippetParts,
+    tagChoices,
+    type Filters,
+  } from '#lib/search.ts';
   import {
     TODAY,
     move as movePin,
@@ -100,7 +103,27 @@
   // The home screen's own search box; it searches in place.
   let homeSearch = $state<HTMLInputElement>();
   let query = $state('');
-  let hits = $state<Entry[]>([]);
+  // What the daemon's index found for the query (everything, for none).
+  let found = $state<SearchHit[]>([]);
+  let filters = $state<Filters>({ ...NO_FILTERS });
+  // The results view: something typed in the home box, or Show more.
+  const viewing = $derived(!note && (!!query.trim() || browse !== null));
+  const rows = $derived(
+    switcher || viewing
+      ? searchResults(
+          entries,
+          found,
+          query,
+          switcher ? NO_FILTERS : filters,
+          Date.now(),
+        )
+      : [],
+  );
+  // The switcher keeps to a short list; the results view shows them all.
+  const hits = $derived(
+    rows.slice(0, switcher ? 30 : rows.length).map((row) => row.entry),
+  );
+  const tagsFound = $derived(tagChoices(found));
   let highlighted = $state(0);
   // Opened from the switcher: keep the keyboard flowing into the editor.
   let focusEditor = $state(false);
@@ -133,7 +156,6 @@
       : tabTree(entries, tab, filter),
   );
   const more = $derived(!conflictOnly && sidebarMore(entries, tab, filter));
-  const browsed = $derived(browse ? allRecent(entries, browse) : []);
   /** Open the drawer on a tab (the bar's buttons, on a phone). */
   function showTab(next: Tab) {
     conflictOnly = false;
@@ -143,6 +165,11 @@
   /** The rest of this tab, as the empty search does: newest edit first. */
   function showMore() {
     browse = tab;
+    filters = {
+      ...NO_FILTERS,
+      kind: tab === 'notes' ? 'notes' : tab === 'lists' ? 'lists' : '',
+      shared: tab === 'shared',
+    };
     query = '';
     switcher = false;
     conflictOnly = false;
@@ -160,6 +187,7 @@
   /** Back to the home screen. Unsaved text stays in its draft. */
   function home() {
     browse = null;
+    filters = { ...NO_FILTERS };
     query = '';
     opening++;
     note = null;
@@ -501,41 +529,27 @@
   }
   $effect(() => {
     const text = query;
-    // The switcher, or the home screen while something is typed in its box.
-    const active = switcher || (!note && !!text.trim());
+    // The switcher, or the home screen's results view. Nothing typed asks
+    // for every file, so the view can list and filter them.
+    const active = switcher || viewing;
     const own = session;
+    void entries; // a sync or a save changes what's found
     if (!active) return;
-    if (!text.trim()) {
-      hits = entries
-        .filter((entry) => entry.kind !== 'attachment' && !isHidden(entry))
-        .slice(0, 30);
-      return;
-    }
-    const timer = setTimeout(() => {
-      void rpc<SearchHit[]>({
-        method: 'search',
-        params: { query: ftsQuery(text) },
-      })
-        .then((results) => {
-          if (own === session && query === text) {
-            const ids = new Set(results.map((hit) => hit.id));
-            hits = entries
-              .filter(
-                (entry) =>
-                  entry.kind !== 'attachment' &&
-                  !isHidden(entry) &&
-                  (ids.has(entry.id) ||
-                    (entry.title + ' ' + entry.path)
-                      .toLowerCase()
-                      .includes(text.toLowerCase())),
-              )
-              .slice(0, 30);
-          }
+    const timer = setTimeout(
+      () => {
+        void rpc<SearchHit[]>({
+          method: 'search',
+          params: { query: text.trim() ? ftsQuery(text) : '' },
         })
-        .catch((cause) => {
-          error = describe(cause);
-        });
-    }, 120);
+          .then((results) => {
+            if (own === session && query === text) found = results;
+          })
+          .catch((cause) => {
+            error = describe(cause);
+          });
+      },
+      text.trim() ? 120 : 0,
+    );
     return () => clearTimeout(timer);
   });
   // A function, so a check after an await re-reads it.
@@ -658,6 +672,104 @@
             >{/if}</button
         >{/each}
     </div>{:else}<p class="empty">No matching notes.</p>{/if}
+{/snippet}
+
+{#snippet chips<T extends string>(
+  label: string,
+  choices: [T, string][],
+  value: T,
+  pick: (next: T) => void,
+)}
+  <div class="group" role="radiogroup" aria-label={label}>
+    {#each choices as [choice, text] (choice)}<button
+        class="chip pick"
+        role="radio"
+        aria-checked={value === choice}
+        onclick={() => pick(choice)}>{text}</button
+      >{/each}
+  </div>
+{/snippet}
+
+{#snippet resultsView()}
+  {@const typed = !!query.trim()}
+  {@const narrowed =
+    typed || !!filters.kind || !!filters.tag || !!filters.changed}
+  <section class="section search-results" aria-label="Search results">
+    <div class="filters">
+      {@render chips(
+        'Type',
+        KINDS,
+        filters.kind,
+        (kind) => (filters.kind = kind),
+      )}
+      {#if tagsFound.length || filters.tag}<label
+          class="chip pick select"
+          class:on={!!filters.tag}
+          ><span class="visually-hidden">Tag</span><select
+            bind:value={filters.tag}
+            ><option value="">Any tag</option
+            >{#each filters.tag && !tagsFound.includes(filters.tag) ? [filters.tag, ...tagsFound] : tagsFound as tag (tag)}<option
+                value={tag}>#{tag}</option
+              >{/each}</select
+          ><Icon name="chevron-down" size="sm" /></label
+        >{/if}
+      {@render chips(
+        'Changed',
+        CHANGES,
+        filters.changed,
+        (changed) => (filters.changed = changed),
+      )}
+      {#if typed}{@render chips(
+          'Sort',
+          SORTS,
+          filters.sort,
+          (sort) => (filters.sort = sort),
+        )}{/if}
+      {#if filters.shared}<button
+          class="chip copper"
+          aria-label="Search everywhere"
+          onclick={() => (filters.shared = false)}
+          >Shared <Icon name="close" size="sm" /></button
+        >{/if}
+    </div>
+    {#if rows.length}
+      <span class="label"
+        >{narrowed || filters.shared
+          ? `${rows.length} result${rows.length === 1 ? '' : 's'}`
+          : 'Recently changed'}</span
+      >
+      <div class="card">
+        {#each rows as row, index (row.entry.id)}<button
+            class="row-link"
+            class:highlighted={typed && index === highlighted}
+            onclick={() => void open(row.entry)}
+            ><span class="badge {row.entry.kind === 'list' ? 'list' : ''}"
+              ><Icon
+                name={row.entry.kind === 'list' ? 'list' : 'note'}
+                size="sm"
+              /></span
+            ><span class="text"
+              ><span class="title"
+                >{row.entry.title || row.entry.path.split('/').at(-1)}</span
+              ><span class="meta">{metaLine(row, Date.now())}</span
+              >{#if row.snippet}<span class="snippet"
+                  >{#each snippetParts(row.snippet) as part, i (i)}{#if part.mark}<mark
+                        >{part.text}</mark
+                      >{:else}{part.text}{/if}{/each}</span
+                >{/if}</span
+            >{#if !row.entry.local}<span
+                class="end"
+                title="Downloads when opened"
+                ><Icon name="cloud" size="sm" /></span
+              >{/if}</button
+          >{/each}
+      </div>
+    {:else}<p class="empty">
+        Nothing matches{typed ? ` “${query.trim()}”` : ''}. Try fewer words{narrowed
+          ? ', or remove a filter'
+          : ''}.
+      </p>{/if}
+  </section>
 {/snippet}
 
 {#snippet messages()}
@@ -1020,33 +1132,44 @@
             </p>{/if}
         </main>
       {:else}
-        <div class="scene home-scene">
-          {@render hills()}
-          <main class="main home">
+        <div class="scene home-scene" class:searching={viewing}>
+          {#if !viewing}{@render hills()}{/if}
+          <main class="main home" class:searching={viewing}>
             {@render messages()}
             <div class="hero">
-              <h1 class="wordmark"><img src={logo} alt="" />vJournal</h1>
-              <label class="searchbox"
-                ><Icon name="search" /><input
-                  type="search"
-                  bind:this={homeSearch}
-                  bind:value={query}
-                  onkeydown={paletteKey}
-                  aria-label="Search notes and lists"
-                  placeholder="Search notes and lists"
-                  autocomplete="off"
-                  enterkeyhint="search"
-                /><kbd class="wide-only">Ctrl K</kbd></label
-              >
-              {#if query.trim()}{@render results()}{/if}
-              <p class="muted status-line">
-                <span class="live-dot {syncInfo.dot}"></span>{syncInfo.text} ·
-                {status.files}
-                {status.files === 1 ? 'note' : 'notes'}{#if dirtyCount}
-                  · {dirtyCount} unsaved{/if}
-              </p>
+              {#if !viewing}<h1 class="wordmark">
+                  <img src={logo} alt="" />vJournal
+                </h1>{/if}
+              <!-- Search is its own screen, as on the web: back, the box,
+                   then filters and results. Only home shows the pins. The
+                   box stays the same element, so typing keeps its focus. -->
+              <div class="search-row">
+                {#if viewing}<button
+                    class="round"
+                    aria-label="Back"
+                    onclick={home}><Icon name="back" /></button
+                  >{/if}
+                <label class="searchbox"
+                  ><Icon name="search" /><input
+                    type="search"
+                    bind:this={homeSearch}
+                    bind:value={query}
+                    onkeydown={paletteKey}
+                    aria-label="Search notes and lists"
+                    placeholder="Search notes and lists"
+                    autocomplete="off"
+                    enterkeyhint="search"
+                  /><kbd class="wide-only">Ctrl K</kbd></label
+                >
+              </div>
+              {#if !viewing}<p class="muted status-line">
+                  <span class="live-dot {syncInfo.dot}"></span>{syncInfo.text} ·
+                  {status.files}
+                  {status.files === 1 ? 'note' : 'notes'}{#if dirtyCount}
+                    · {dirtyCount} unsaved{/if}
+                </p>{/if}
             </div>
-            {#if homeTiles.length}<div class="quick">
+            {#if !viewing && homeTiles.length}<div class="quick">
                 {#each homeTiles as tile (tile.key)}<button
                     class="pill"
                     onclick={() => void openTile(tile)}
@@ -1055,32 +1178,7 @@
                     /><span class="name">{tile.title}</span></button
                   >{/each}
               </div>{/if}
-            {#if browse && !query.trim()}<section
-                class="section"
-                aria-label={browse === 'lists'
-                  ? 'All lists'
-                  : 'Recently changed'}
-              >
-                <span class="label"
-                  >{browse === 'lists' ? 'All lists' : 'Recently changed'}</span
-                >
-                <div class="card">
-                  {#each browsed as entry (entry.id)}<button
-                      class="row-link"
-                      onclick={() => void open(entry)}
-                      ><span class="badge {entry.kind === 'list' ? 'list' : ''}"
-                        ><Icon
-                          name={entry.kind === 'list' ? 'list' : 'note'}
-                          size="sm"
-                        /></span
-                      ><span class="text"
-                        ><span class="title"
-                          >{entry.title || entry.path.split('/').at(-1)}</span
-                        ><span class="meta">{entry.path}</span></span
-                      ></button
-                    >{/each}
-                </div>
-              </section>{/if}
+            {#if viewing}{@render resultsView()}{/if}
           </main>
         </div>
         <nav class="bottombar narrow-only" aria-label="App">
@@ -1300,9 +1398,35 @@
   }
   .hero {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 20px;
     justify-items: center;
     margin-top: clamp(40px, 16vh, 170px);
+  }
+  .search-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+  }
+  .search-row .searchbox {
+    flex: 1;
+    width: auto;
+    min-width: 0;
+  }
+  /* Searching: the web's /search/ page, a plain column from the top. */
+  .home-scene.searching {
+    background: var(--paper);
+  }
+  .home.searching {
+    max-width: calc(var(--content) + 2 * var(--gutter));
+  }
+  .home.searching .hero {
+    margin-top: 0;
+    gap: 0;
+  }
+  .home.searching .search-results {
+    margin-top: 10px;
   }
   .status-line {
     display: flex;

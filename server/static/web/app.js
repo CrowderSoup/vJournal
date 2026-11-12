@@ -158,8 +158,14 @@
   const input = form.querySelector("input[name=q]");
   let timer, controller;
 
+  const sort = document.querySelector("[data-sort]");
+  const tagPicker = document.querySelector(".chip.pick select");
+
   async function run() {
-    const params = new URLSearchParams(new FormData(form));
+    // Leave defaults (an empty value) out of the address.
+    const params = new URLSearchParams([...new FormData(form)].filter(([key, value]) => key === "q" || value));
+    if (sort) sort.hidden = !input.value.trim();
+    tagPicker?.parentElement.classList.toggle("on", !!tagPicker.value);
     const url = `${form.action}?${params}`;
     controller?.abort();
     controller = new AbortController();
@@ -177,6 +183,10 @@
   }
 
   input.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(run, 140); });
+  // The filters sit outside the form (form="search-form") and apply at once.
+  for (const field of form.elements) {
+    if (field !== input && field.type !== "hidden") field.addEventListener("change", () => { clearTimeout(timer); run(); });
+  }
   form.addEventListener("submit", (event) => { event.preventDefault(); clearTimeout(timer); run(); input.blur(); });
   // Put the cursor at the end of a query carried over from another page.
   if (input.value && document.activeElement === input) input.setSelectionRange(input.value.length, input.value.length);

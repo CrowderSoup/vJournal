@@ -127,10 +127,55 @@ def test_search_with_nothing_typed_shows_recent_notes(me, aaron):
     assert "Recently changed" in page and "Friday, Nov 6" in page
 
 
-def test_search_filters_show_as_removable_chips(me, aaron):
-    page = me.get("/search/?tag=project&path=Projects").content.decode()
-    assert "#project" in page and "In Projects" in page
-    assert 'href="/search/?q=&amp;path=Projects"' in page  # dropping the tag keeps the folder
+def test_search_filters_show_what_is_picked(me, aaron):
+    note(aaron, "Plan.md", "#project")
+    page = me.get("/search/?tag=project&path=Projects&type=notes&changed=week&sort=recent").content.decode()
+    assert '<option value="project" selected>#project</option>' in page
+    assert 'name="type" value="notes" form="search-form" checked' in page
+    assert 'name="changed" value="week" form="search-form" checked' in page
+    assert 'name="sort" value="recent" form="search-form" checked' in page
+    assert "In Projects" in page and 'href="/search/?q=&amp;tag=project"' in page  # dropping the folder keeps the tag
+    # A filter that isn't one of the choices is ignored.
+    assert 'name="type" value="" form="search-form" checked' in me.get("/search/?type=files").content.decode()
+
+
+def test_search_without_words_lists_notes_and_lists_most_recent_first(me, aaron):
+    old = note(aaron, "Old note.md", "x")
+    File.objects.filter(pk=old.pk).update(updated_at=timezone.now() - datetime.timedelta(days=40))
+    groceries = services.create_list(aaron, "Groceries")
+    services.edit_list(
+        aaron, groceries.file.id, [{"op": "add", "text": "Milk"}, {"op": "add", "text": "Eggs"}, {"op": "add", "text": "Rice"}]
+    )
+    first = services.get_list(aaron, groceries.file.id).doc.items[0]
+    services.edit_list(aaron, groceries.file.id, [{"op": "check", "id": first.id}])
+    note(aaron, "New note.md", "#cooking hello")
+    main = me.get("/search/").content.decode().split('id="main"')[1]
+    assert main.index("New note") < main.index("Groceries") < main.index("Old note")
+    assert "List · 2 of 3 left · <time" in main and "Note · <time" in main and ">Today</time> · #cooking" in main
+    assert "Recently changed" in main
+
+    lists = me.get("/search/?type=lists").content.decode().split('id="main"')[1]
+    assert "Groceries" in lists and "New note" not in lists and "1 result" in lists
+    notes_ = me.get("/search/?type=notes").content.decode().split('id="main"')[1]
+    assert "Groceries" not in notes_ and "New note" in notes_ and "Old note" in notes_
+    week = me.get("/search/?changed=week").content.decode().split('id="main"')[1]
+    assert "New note" in week and "Groceries" in week and "Old note" not in week
+    month = me.get("/search/?changed=month").content.decode().split('id="main"')[1]
+    assert "Old note" not in month
+    # Lists have no tags, so a tag leaves them out.
+    tagged = me.get("/search/?tag=cooking").content.decode().split('id="main"')[1]
+    assert "New note" in tagged and "Groceries" not in tagged
+
+
+def test_search_sorted_by_recent(me, aaron):
+    older = note(aaron, "Pack older.md", "x")
+    File.objects.filter(pk=older.pk).update(updated_at=timezone.now() - datetime.timedelta(days=3))
+    services.create_list(aaron, "Packing")
+    note(aaron, "Pack newer.md", "x")
+    best = me.get("/search/?q=pack").content.decode().split('id="main"')[1]
+    assert best.index("Packing") < best.index("Pack newer")  # a list named for the words leads
+    recent = me.get("/search/?q=pack&sort=recent").content.decode().split('id="main"')[1]
+    assert recent.index("Pack newer") < recent.index("Packing") < recent.index("Pack older")
 
 
 # --- today and tags --------------------------------------------------------------------
@@ -236,7 +281,7 @@ def test_the_drawer_caps_recent_notes_and_lists(me, aaron, avery):
     notes_ = drawer_panel(me.get("/").content.decode(), "notes")
     assert "Note 12" in notes_ and "N00" not in notes_
     assert notes_.index("Note 12") < notes_.index("N11")
-    assert 'class="nav-link more" href="/search/"' in notes_
+    assert 'class="nav-link more" href="/search/?type=notes"' in notes_
     newest = File.objects.get(owner=aaron, name="N12.md")
     marked = drawer_panel(me.get(f"/n/{newest.id}/").content.decode(), "notes")
     assert f'href="/n/{newest.id}/" aria-current="page"' in marked

@@ -16,6 +16,8 @@ use vj_sync::{
 };
 use vj_vault::Watch;
 
+/// How many matches a typed search returns. An empty one returns every file.
+const SEARCH_LIMIT: usize = 100;
 /// What the loop reports to whoever hosts it: the CLI prints these, an app
 /// can show them.
 #[derive(Debug)]
@@ -241,10 +243,16 @@ async fn handle(engine: &mut Engine, call: &Call) -> Result<(Value, bool)> {
         Call::Search { query } => serde_json::to_value(
             engine
                 .index
-                .search(query)
+                .search_hits(query, SEARCH_LIMIT)
                 .map_err(|_| RpcError::new(422, "invalid search query"))?
                 .into_iter()
-                .map(|(id, title)| SearchHit { id, title })
+                .map(|hit| SearchHit {
+                    id: hit.id,
+                    title: hit.title,
+                    snippet: hit.snippet,
+                    tags: hit.tags,
+                    items: hit.items.map(|(left, all)| [left, all]),
+                })
                 .collect::<Vec<_>>(),
         )?,
         Call::Backlinks { target } => serde_json::to_value(engine.index.backlinks(target)?)?,
