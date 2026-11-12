@@ -25,6 +25,7 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import close_old_connections, transaction
+from django.urls import reverse
 from apps.files.syncjournal import sync_atomic
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.settings import AuthSettings
@@ -32,7 +33,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
-from apps.files import daily, editing, item_notes, listfmt, services, sharing
+from apps.files import daily, editing, exporting, item_notes, listfmt, services, sharing
 from apps.files import reading
 from apps.files import search as note_search
 from apps.files.models import File
@@ -233,6 +234,22 @@ def backlinks(user, note: str) -> dict:
     the line around every link to it. Up to 50 notes; `more` is true if
     there are others."""
     return reading.backlinks(user, note)
+
+
+@tool(READ_ONLY)
+def export_notes(user) -> dict:
+    """A link to download everything you own in vJournal as a zip of
+    Markdown files: notes as they are, lists as Markdown checklists, and
+    attachments. Any Markdown editor, Obsidian included, opens it as a
+    folder. Sharing, history and deleted files aren't in it. The link works
+    without signing in, for an hour: give it to the person, don't post it
+    anywhere else."""
+    owned = File.objects.filter(owner=user, deleted_at__isnull=True)
+    return {
+        "url": settings.PUBLIC_URL + reverse("export-link", args=[exporting.link_token(user)]),
+        "expires_in_minutes": exporting.LINK_MAX_AGE // 60,
+        "files": {kind: owned.filter(kind=kind).count() for kind in File.Kind.values},
+    }
 
 
 # --- notes -------------------------------------------------------------------

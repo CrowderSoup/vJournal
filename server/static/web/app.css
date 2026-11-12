@@ -347,3 +347,7 @@ details.confirm[open] > summary { opacity: 0.6; }
 .changes .added { background: var(--teal-soft); }
 .changes .removed { background: var(--danger-soft); text-decoration: line-through; text-decoration-color: var(--danger); }
 .changes span { display: inline-block; width: 1ch; color: var(--ink-subtle); }
+
+/* Export */
+.export-card { padding: 16px; display: grid; gap: 12px; justify-items: start; }
+.export-card p { margin: 0; }

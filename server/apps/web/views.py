@@ -21,7 +21,7 @@ from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError
 from django.db.models import Count, Min, Q
-from django.http import Http404, HttpResponse, JsonResponse
+from django.http import FileResponse, Http404, HttpResponse, JsonResponse
 from django.shortcuts import redirect, render
 from django.template.loader import render_to_string
 from django.urls import reverse
@@ -30,7 +30,7 @@ from django.utils.html import escape, strip_tags
 from django.utils.safestring import mark_safe
 from django.views.decorators.http import require_POST
 
-from apps.files import daily, editing, item_notes, listfmt, notefmt, permissions, pins, reading, services, sharing
+from apps.files import daily, editing, exporting, item_notes, listfmt, notefmt, permissions, pins, reading, services, sharing
 from apps.files import search as note_search
 from apps.files.models import File, Folder, NoteMeta, Share, Tag
 from apps.files.notes import content_type_for, note_title
@@ -270,6 +270,41 @@ def recently_deleted(request):
     return render(
         request, "web/deleted.html", {"deleted": services.deleted_lists(request.user), "deleted_notes": list(notes)}
     )
+
+
+@login_required
+def export_page(request):
+    """Where you take everything with you: your notes, lists and
+    attachments as a zip of Markdown files (apps.files.exporting)."""
+    owned = File.objects.filter(owner=request.user, deleted_at__isnull=True)
+    counts = {kind: owned.filter(kind=kind).count() for kind in File.Kind.values}
+    return render(request, "web/export.html", {"counts": counts})
+
+
+@login_required
+def export_download(request):
+    return _export_response(request.user)
+
+
+def export_link(request, token):
+    """A download link from the MCP export_notes tool: no session, the
+    signed token names whose export it is, and it expires
+    (exporting.LINK_MAX_AGE)."""
+    owner = exporting.owner_for_token(token)
+    if owner is None:
+        raise Http404
+    return _export_response(owner)
+
+
+def _export_response(owner):
+    response = FileResponse(
+        exporting.build(owner),
+        as_attachment=True,
+        filename=exporting.filename(owner, timezone.localdate()),
+        content_type="application/zip",
+    )
+    response["Cache-Control"] = "private, no-store"
+    return response
 
 
 @login_required

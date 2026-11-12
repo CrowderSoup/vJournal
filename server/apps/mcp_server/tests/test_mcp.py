@@ -1,5 +1,6 @@
 import pytest
 from oauth2_provider.models import AccessToken
+from django.conf import settings
 
 from apps.files import notes, services, sharing
 from apps.files.models import File, Folder
@@ -12,7 +13,7 @@ TOOLS = {
     "remove_item", "clear_checked", "delete_list", "restore_list", "share", "unshare", "list_shared",
     "create_shared_folder", "search", "read_note", "backlinks", "create_note", "append_to_note",
     "append_to_daily", "update_note", "move_note", "delete_note", "restore_note", "list_templates",
-    "note_for_item",
+    "note_for_item", "export_notes",
 }
 
 
@@ -463,3 +464,23 @@ def test_note_permissions_through_the_tools(aaron, avery, connect):
     with pytest.raises(McpError, match="only the owner"):
         theirs.call("delete_note", note="Shared/aaron/Trips/Japan")
     assert mine.call("read_note", note="Japan")["text"] == "# Japan\n- passport\n"
+
+
+def test_export_notes_gives_a_link_to_your_own_files(aaron, avery, connect):
+    import io
+    import zipfile
+
+    from django.test import Client
+
+    notes.create_file(aaron, None, "Plan.md", b"# Plan\n", author=aaron, ops=[{"op": "import"}])
+    notes.create_file(avery, None, "Secret.md", b"# Secret\n", author=avery, ops=[{"op": "import"}])
+    services.create_list(aaron, "Groceries")
+
+    result = connect(aaron).call("export_notes")
+    assert result["files"] == {"list": 1, "note": 1, "attachment": 0}
+    assert result["expires_in_minutes"] == 60
+    path = result["url"].removeprefix(settings.PUBLIC_URL)
+    resp = Client().get(path)  # no session: the link is enough
+    assert resp.status_code == 200
+    zf = zipfile.ZipFile(io.BytesIO(b"".join(resp.streaming_content)))
+    assert sorted(zf.namelist()) == ["Groceries.md", "Plan.md"]

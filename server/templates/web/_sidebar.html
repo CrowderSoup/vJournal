@@ -35,6 +35,7 @@
     <a class="nav-link" href="{% url 'lists' %}"{% if request.path == "/lists/" %} aria-current="page"{% endif %}><svg class="i sm"><use href="#i-list"/></svg><span class="name">Lists</span></a>
     <a class="nav-link" href="{% url 'shared' %}"{% if request.path == "/shared/" %} aria-current="page"{% endif %}><svg class="i sm"><use href="#i-people"/></svg><span class="name">Shared</span></a>
     <a class="nav-link" href="{% url 'deleted' %}"{% if request.path == "/deleted" %} aria-current="page"{% endif %}><svg class="i sm"><use href="#i-restore"/></svg><span class="name">Recently deleted</span></a>
+    <a class="nav-link" href="{% url 'export' %}"{% if request.path == "/export/" %} aria-current="page"{% endif %}><svg class="i sm"><use href="#i-download"/></svg><span class="name">Export</span></a>
     <form method="post" action="{% url 'logout' %}">{% csrf_token %}
       <button class="nav-link" type="submit"><svg class="i sm"><use href="#i-logout"/></svg><span class="name">Sign out</span></button>
     </form>
