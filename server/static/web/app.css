@@ -348,6 +348,13 @@ details.confirm[open] > summary { opacity: 0.6; }
 .changes .removed { background: var(--danger-soft); text-decoration: line-through; text-decoration-color: var(--danger); }
 .changes span { display: inline-block; width: 1ch; color: var(--ink-subtle); }
 
-/* Export */
-.export-card { padding: 16px; display: grid; gap: 12px; justify-items: start; }
-.export-card p { margin: 0; }
+/* Export and import */
+.card.padded { padding: 16px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; justify-items: start; }
+.card.padded p { margin: 0; }
+.card.padded input[type=file] { max-width: 100%; font: inherit; color: var(--ink-soft); }
+input[type=file]::file-selector-button {
+  margin-right: 12px; min-height: 40px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--line);
+  background: var(--card); color: var(--ink); font: inherit; font-weight: 700; cursor: pointer;
+}
+input[type=file]::file-selector-button:hover { border-color: var(--teal); color: var(--teal); }
+.import-notes { margin: 0; padding-left: 20px; display: grid; gap: 4px; color: var(--ink-soft); font-size: 0.9rem; overflow-wrap: anywhere; }

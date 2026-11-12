@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block title %}Import · vJournal{% endblock %}
+{% block topbar %}
+  <div class="topbar">
+    <a class="round" href="{% url 'export' %}" data-back aria-label="Back"><svg class="i"><use href="#i-back"/></svg></a>
+    <span class="title">Import</span>
+    <span class="round ghost" aria-hidden="true"></span>
+  </div>
+{% endblock %}
+{% block content %}
+  {% if preview %}
+    <div class="section" style="margin-top:6px">
+      <span class="label">Ready to import</span>
+      <div class="card padded">
+        <p><strong>{{ upload_name }}</strong></p>
+        <p>{{ preview.created }} new file{{ preview.created|pluralize }}{% if preview.unchanged %} · {{ preview.unchanged }} already here{% endif %}{% if preview.skipped %} · {{ preview.skipped|length }} skipped{% endif %}</p>
+        {% if preview.created %}
+          <p class="muted">Folders become tags, and notes keep their links. Nothing already in vJournal changes.</p>
+          <form method="post" action="{% url 'import-confirm' %}">{% csrf_token %}
+            <input type="hidden" name="token" value="{{ token }}">
+            <button class="btn" type="submit"><svg class="i"><use href="#i-upload"/></svg>Import {{ preview.created }} file{{ preview.created|pluralize }}</button>
+          </form>
+        {% else %}
+          <p class="muted">Everything in it is already in vJournal.</p>
+        {% endif %}
+        <a class="btn quiet" href="{% url 'import' %}">Choose another file</a>
+      </div>
+    </div>
+    {% if preview.skipped %}
+      <div class="section">
+        <span class="label">Skipped</span>
+        <div class="card padded"><ul class="import-notes">{% for path, why in preview.skipped %}<li><strong>{{ path }}</strong><br>{{ why }}</li>{% endfor %}</ul></div>
+      </div>
+    {% endif %}
+  {% else %}
+    <div class="section" style="margin-top:6px">
+      <span class="label">Bring your notes in</span>
+      <form class="card padded" method="post" action="{% url 'import' %}" enctype="multipart/form-data">{% csrf_token %}
+        <p>Upload a zip of Markdown notes: a vJournal export, or an Obsidian vault zipped up. You'll see what will come in before anything is saved.</p>
+        {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+        <input type="file" name="zip" accept=".zip,application/zip" required aria-label="Zip file">
+        <button class="btn" type="submit"><svg class="i"><use href="#i-upload"/></svg>Preview import</button>
+      </form>
+    </div>
+    <div class="section">
+      <span class="label">How it comes in</span>
+      <ul class="plain card">
+        <li class="row-link"><span class="badge"><svg class="i sm"><use href="#i-note"/></svg></span><span class="text"><span class="title">Notes and attachments</span><span class="meta">[[Links]], #tags and frontmatter kept</span></span></li>
+        <li class="row-link"><span class="badge"><svg class="i sm"><use href="#i-hash"/></svg></span><span class="text"><span class="title">Folders become tags</span><span class="meta">Projects/Plan.md gets #projects</span></span></li>
+        <li class="row-link"><span class="badge"><svg class="i sm"><use href="#i-list"/></svg></span><span class="text"><span class="title">Lists stay lists</span><span class="meta">From a vJournal export</span></span></li>
+        <li class="row-link"><span class="badge"><svg class="i sm"><use href="#i-refresh"/></svg></span><span class="text"><span class="title">Safe to run again</span><span class="meta">What's already here is left alone</span></span></li>
+      </ul>
+    </div>
+  {% endif %}
+{% endblock %}
