@@ -86,6 +86,11 @@ html.kb .bottombar { display: none; }
 .nav-link .count { font-size: 0.8rem; color: var(--ink-subtle); font-variant-numeric: tabular-nums; }
 .nav-link .i { color: var(--ink-soft); }
 .nav-link .i.teal { color: var(--teal); }
+.nav-link.more { color: var(--teal); }
+.tabs.drawer-tabs { display: flex; margin: 4px 0 8px; }
+.drawer-tabs a { flex: 1; display: grid; place-items: center; min-height: 36px; padding: 0 8px; border-radius: 10px; color: var(--ink-soft); font-weight: 650; text-decoration: none; }
+.drawer-tabs a[aria-selected=true] { background: var(--card); color: var(--ink); box-shadow: var(--shadow-sm); }
+.empty-tab { margin: 4px 8px; }
 .nav-foot { margin-top: auto; display: flex; flex-direction: column; gap: 2px; padding-top: 12px; border-top: 1px solid var(--line); }
 .nav-foot form { margin: 0; }
 .nav-foot button.nav-link { width: 100%; border: 0; background: transparent; cursor: pointer; text-align: left; }

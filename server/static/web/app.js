@@ -66,6 +66,18 @@
     const opener = event.target.closest("[data-drawer-open]");
     if (opener && sidebar) { event.preventDefault(); openDrawer(); return; }
     if (event.target.closest("[data-drawer-close]")) { event.preventDefault(); closeDrawer(); return; }
+    // The drawer's tabs switch in place. Without JavaScript they're links.
+    const tab = event.target.closest("[data-drawer-tab]");
+    if (tab && sidebar) {
+      event.preventDefault();
+      for (const other of sidebar.querySelectorAll("[data-drawer-tab]")) {
+        const on = other === tab;
+        other.setAttribute("aria-selected", String(on));
+        const panel = document.getElementById(other.getAttribute("aria-controls"));
+        if (panel) panel.hidden = !on;
+      }
+      return;
+    }
 
     // Back: go back if we came from here, otherwise follow the link (a fresh tab).
     const back = event.target.closest("[data-back]");

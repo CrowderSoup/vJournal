@@ -212,7 +212,9 @@ def test_add_a_note_to_an_item_and_find_your_way_back(me, groceries):
     assert f'class="from-list" href="/l/{groceries.file.id}/"' in note_page and "Groceries · Milk" in note_page
 
     me.post(op_url(groceries), {"op": "set_note", "id": milk.id, "note": ""}, **FETCH)
-    assert f"/n/{note.id}/" not in me.get(f"/l/{groceries.file.id}/").content.decode()
+    # The item no longer links to the note. The drawer still lists the note.
+    main = me.get(f"/l/{groceries.file.id}/").content.decode().split('id="main"')[1]
+    assert f"/n/{note.id}/" not in main
     assert File.objects.filter(pk=note.id, deleted_at__isnull=True).exists()
 
 

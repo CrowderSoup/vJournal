@@ -86,6 +86,9 @@ pub struct Entry {
     pub local: bool,
     #[serde(default)]
     pub title: Option<String>,
+    /// Unix milliseconds. Absent from a daemon that predates the sidebar cap.
+    #[serde(default)]
+    pub modified_at: i64,
 }
 fn default_local() -> bool {
     true

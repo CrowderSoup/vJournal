@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { tabOf, tabTree } from './tabs';
+import { allRecent, sidebarMore, tabOf, tabTree } from './tabs';
 import type { Entry } from './types';
 
 const entry = (
   path: string,
   kind: Entry['kind'],
   role: Entry['role'] = 'owner',
+  modified_at = 0,
 ): Entry => ({
   id: path,
   path,
@@ -14,6 +15,7 @@ const entry = (
   revision: 1,
   state: 'synced',
   local: true,
+  modified_at,
 });
 
 const entries = [
@@ -41,17 +43,44 @@ describe('tabs', () => {
     ]);
   });
 
-  it('shows notes and lists flat, by name, without folders', () => {
+  it('shows notes and lists flat, without folders', () => {
     const notes = tabTree(entries, 'notes');
     expect(notes.children).toEqual([]);
+    // No mtimes: name order. A photo isn't a recent note.
     expect(notes.files.map((e) => e.path)).toEqual([
       'Notes/Apple.md',
       'Notes/Deep plan.md',
-      'Notes/photo.png',
     ]);
     expect(tabTree(entries, 'lists').files.map((e) => e.path)).toEqual([
       'Lists/Groceries.list',
     ]);
+  });
+
+  it('caps notes and lists at the twelve most recently edited', () => {
+    const notes = Array.from({ length: 14 }, (_, i) =>
+      entry(`Notes/N${String(i).padStart(2, '0')}.md`, 'note', 'owner', i),
+    );
+    notes.push(entry('Notes/photo.png', 'attachment', 'owner', 100));
+    const shown = tabTree(notes, 'notes');
+    expect(shown.files.map((e) => e.path)).toEqual(
+      Array.from(
+        { length: 12 },
+        (_, i) => `Notes/N${String(13 - i).padStart(2, '0')}.md`,
+      ),
+    );
+    expect(sidebarMore(notes, 'notes')).toBe(true);
+    expect(allRecent(notes, 'notes').map((e) => e.path)[0]).toBe(
+      'Notes/N13.md',
+    );
+    expect(allRecent(notes, 'notes')).toHaveLength(14);
+    // A filter shows the photo and the oldest note, past the cap.
+    expect(tabTree(notes, 'notes', 'photo').files.map((e) => e.path)).toEqual([
+      'Notes/photo.png',
+    ]);
+    expect(tabTree(notes, 'notes', 'n00').files.map((e) => e.path)).toEqual([
+      'Notes/N00.md',
+    ]);
+    expect(sidebarMore(notes, 'notes', 'n00')).toBe(false);
   });
 
   it('groups shared folders by person, yours too, keeping their folders', () => {

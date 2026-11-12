@@ -354,6 +354,10 @@ code {
 .nav-link .i.copper {
   color: var(--copper);
 }
+.nav-link.more {
+  color: var(--teal);
+  cursor: pointer;
+}
 .nav-foot {
   margin-top: auto;
   display: flex;

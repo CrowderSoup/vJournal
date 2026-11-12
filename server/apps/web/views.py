@@ -129,10 +129,11 @@ def toggle_pin(request, file_id):
 
 @login_required
 def lists_index(request):
-    """The Lists tab: your lists, wherever they're kept. Lists shared with
-    you are under Shared."""
+    """The Lists tab: your lists, most recently edited first. Lists shared
+    with you are under Shared."""
     own = [e for e in sharing.visible_files(request.user) if e.role == permissions.OWNER]
-    return render(request, "web/lists.html", {"own": sorted(own, key=lambda e: e.file.name.lower())})
+    own.sort(key=lambda e: e.file.updated_at, reverse=True)
+    return render(request, "web/lists.html", {"own": own})
 
 
 @login_required
