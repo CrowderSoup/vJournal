@@ -9,6 +9,17 @@
     <input type="search" name="q" placeholder="Search" aria-label="{% if shell.has_notes %}Search notes and lists{% else %}Search lists{% endif %}" autocomplete="off" enterkeyhint="search">
   </form>
 
+  {% if shell.notes %}<div class="nav-group">
+    <span class="label">Notes</span>
+    {% for item in shell.notes %}
+      <a class="nav-link" href="{{ item.url }}"{% if item.current %} aria-current="page"{% endif %}>
+        <svg class="i sm"><use href="#i-note"/></svg>
+        <span class="name">{{ item.name }}</span>
+      </a>
+    {% endfor %}
+    {% if shell.notes_more %}<a class="nav-link more" href="{% url 'search' %}">Show more</a>{% endif %}
+  </div>{% endif %}
+
   <div class="nav-group">
     <span class="label">Lists</span>
     {% for item in shell.lists %}
@@ -18,6 +29,7 @@
         {% if item.meta %}<span class="count">{{ item.meta }}</span>{% endif %}
       </a>
     {% endfor %}
+    {% if shell.lists_more %}<a class="nav-link more" href="{% url 'lists' %}">Show more</a>{% endif %}
     <a class="nav-link" href="{% url 'new' %}#list"><svg class="i sm"><use href="#i-plus"/></svg><span class="name">New list</span></a>
   </div>
 

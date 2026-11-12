@@ -9,6 +9,8 @@ export interface Entry {
   state: string;
   local: boolean;
   title?: string | null;
+  /** Unix milliseconds. Absent from a daemon that predates the sidebar cap. */
+  modified_at?: number;
 }
 export interface Note {
   path: string;

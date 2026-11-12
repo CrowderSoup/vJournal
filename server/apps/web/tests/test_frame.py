@@ -186,10 +186,36 @@ def test_the_drawer_and_the_bar_have_the_tabs_and_no_folders(me, aaron):
     page = me.get(f"/n/{plan.id}/").content.decode()
     drawer = page.split('id="sidebar"')[1].split("</nav>")[0]
     assert "Projects" not in drawer and "?path=" not in drawer
+    assert "Plan" in drawer and "Show more" not in drawer  # one note, so no cap
     for url in ("/notes/", "/lists/", "/shared/"):
         assert f'href="{url}"' in drawer, url
     bar = page.split('class="bottombar"')[1].split("</nav>")[0]
     assert 'href="/notes/" aria-label="Notes" aria-current="page"' in bar  # a note is on the Notes tab
+
+
+def test_the_drawer_caps_recent_notes_and_lists(me, aaron, avery):
+    sharing.create_folder(aaron, "Household", usernames=["avery"])
+    secret = note(aaron, "Household/Secret.md", "---\ntitle: Secret plan\n---\n")
+    File.objects.filter(pk=secret.pk).update(updated_at=timezone.now())
+    for i in range(13):
+        made = note(aaron, f"N{i:02d}.md", "---\ntitle: Note 12\n---\n" if i == 12 else "x")
+        File.objects.filter(pk=made.pk).update(updated_at=timezone.now() - datetime.timedelta(days=13 - i))
+    drawer = me.get("/").content.decode().split('id="sidebar"')[1].split("</nav>")[0]
+    assert "Note 12" in drawer and "N00" not in drawer and "Secret plan" not in drawer
+    assert drawer.index("Note 12") < drawer.index("N11")
+    assert 'class="nav-link more" href="/search/"' in drawer
+    newest = File.objects.get(owner=aaron, name="N12.md")
+    marked = me.get(f"/n/{newest.id}/").content.decode().split('id="sidebar"')[1]
+    assert f'href="/n/{newest.id}/" aria-current="page"' in marked
+
+    for i in range(13):
+        state = services.create_list(aaron, f"List {i:02d}")
+        File.objects.filter(pk=state.file.pk).update(updated_at=timezone.now() - datetime.timedelta(days=13 - i))
+    drawer = me.get("/").content.decode().split('id="sidebar"')[1].split("</nav>")[0]
+    assert "List 12" in drawer and "List 00" not in drawer
+    assert 'class="nav-link more" href="/lists/"' in drawer
+    main = me.get("/lists/").content.decode().split('id="main"')[1]
+    assert main.index("List 12") < main.index("List 00")
 
 
 def test_the_notes_tab_is_flat_newest_first(me, aaron):

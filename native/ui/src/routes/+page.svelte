@@ -5,7 +5,14 @@
   import Icon from '#lib/Icon.svelte';
   import ListView from '#lib/ListView.svelte';
   import Tree from '#lib/Tree.svelte';
-  import { TABS, tabOf, tabTree, type Tab } from '#lib/tabs.ts';
+  import {
+    TABS,
+    allRecent,
+    sidebarMore,
+    tabOf,
+    tabTree,
+    type Tab,
+  } from '#lib/tabs.ts';
   import { ftsQuery } from '#lib/list.ts';
   import {
     TODAY,
@@ -83,6 +90,8 @@
   let filter = $state('');
   // The drawer's tab: Notes, Lists or Shared, as in the web app.
   let tab = $state<Tab>('notes');
+  // Show more: the whole tab, newest edit first, in the main pane.
+  let browse = $state<Tab | null>(null);
   let conflictOnly = $state(false);
   let mode = $state<'source' | 'list'>('source');
   let backlinks = $state<Entry[]>([]);
@@ -122,11 +131,26 @@
         }
       : tabTree(entries, tab, filter),
   );
+  const more = $derived(!conflictOnly && sidebarMore(entries, tab, filter));
+  const browsed = $derived(browse ? allRecent(entries, browse) : []);
   /** Open the drawer on a tab (the bar's buttons, on a phone). */
   function showTab(next: Tab) {
     conflictOnly = false;
     tab = next;
     drawer = true;
+  }
+  /** The rest of this tab, as the empty search does: newest edit first. */
+  function showMore() {
+    browse = tab;
+    query = '';
+    switcher = false;
+    conflictOnly = false;
+    opening++;
+    note = null;
+    buffer = '';
+    backlinks = [];
+    loading = false;
+    drawer = false;
   }
   const folderOf = (path: string) => path.split('/').slice(0, -1);
   const homeTiles = $derived(pinTiles(homePins, entries, new Date()));
@@ -134,6 +158,7 @@
   const syncInfo = $derived(badge(syncState, status.queued, demo));
   /** Back to the home screen. Unsaved text stays in its draft. */
   function home() {
+    browse = null;
     query = '';
     opening++;
     note = null;
@@ -849,6 +874,9 @@
           expand={!!filter || conflictOnly}
           onopen={(entry) => void open(entry)}
         />
+        {#if more}<button class="nav-link more" onclick={showMore}
+            >Show more</button
+          >{/if}
       </div>
       <div class="nav-foot">
         <button class="nav-link" onclick={() => void sync()}
@@ -1025,6 +1053,32 @@
                     /><span class="name">{tile.title}</span></button
                   >{/each}
               </div>{/if}
+            {#if browse && !query.trim()}<section
+                class="section"
+                aria-label={browse === 'lists'
+                  ? 'All lists'
+                  : 'Recently changed'}
+              >
+                <span class="label"
+                  >{browse === 'lists' ? 'All lists' : 'Recently changed'}</span
+                >
+                <div class="card">
+                  {#each browsed as entry (entry.id)}<button
+                      class="row-link"
+                      onclick={() => void open(entry)}
+                      ><span class="badge {entry.kind === 'list' ? 'list' : ''}"
+                        ><Icon
+                          name={entry.kind === 'list' ? 'list' : 'note'}
+                          size="sm"
+                        /></span
+                      ><span class="text"
+                        ><span class="title"
+                          >{entry.title || entry.path.split('/').at(-1)}</span
+                        ><span class="meta">{entry.path}</span></span
+                      ></button
+                    >{/each}
+                </div>
+              </section>{/if}
           </main>
         </div>
         <nav class="bottombar narrow-only" aria-label="App">

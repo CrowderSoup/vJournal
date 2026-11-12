@@ -81,8 +81,9 @@ def test_browse_folders(me, vault):
 
 def test_search_and_tags(me, vault):
     page = me.get("/search/?tag=project").content.decode()
-    assert f"/n/{file('Plan.md').id}/" in page
-    assert f"/n/{file('Home.md').id}/" not in page
+    main = page.split('id="main"')[1]
+    assert f"/n/{file('Plan.md').id}/" in main
+    assert f"/n/{file('Home.md').id}/" not in main  # the drawer still lists it
     share_projects()
     page = me.get("/search/?q=plan&path=Shared/aaron/Projects").content.decode()
     assert f"/n/{file('Plan.md').id}/" in page

@@ -1,5 +1,5 @@
-"""What every signed-in page's frame needs: the drawer's lists. Computed
-only when a template reads it."""
+"""What every signed-in page's frame needs: the drawer's notes and lists.
+Computed only when a template reads it."""
 
 from __future__ import annotations
 
@@ -7,7 +7,14 @@ from dataclasses import dataclass
 from functools import cached_property
 
 from apps.files import permissions, sharing
-from apps.files.models import File
+from apps.files.models import File, NoteMeta
+from apps.files.notes import note_title
+from apps.files.paths import SHARED_ROOT
+from apps.web.titles import display_title
+
+# Recent notes and lists in the drawer. Twelve rows, plus the labels and the
+# footer, is as much as a phone shows without the drawer becoming a long list.
+SIDEBAR_CAP = 12
 
 
 @dataclass
@@ -30,9 +37,9 @@ class Shell:
 
     @cached_property
     def lists(self) -> list[NavItem]:
-        """Your lists, then lists shared with you (with whose they are)."""
+        """The lists touched most recently, yours and ones shared with you."""
         items = []
-        for entry in self._lists:
+        for entry in _recent(self._lists)[:SIDEBAR_CAP]:
             url = f"/l/{entry.file.id}/"
             shared = entry.role != permissions.OWNER
             items.append(
@@ -46,12 +53,54 @@ class Shell:
         return items
 
     @cached_property
+    def lists_more(self) -> bool:
+        return len(self._lists) > SIDEBAR_CAP
+
+    @cached_property
     def _notes(self) -> list[sharing.Entry]:
         return sharing.visible_files(self.user, kinds=(File.Kind.NOTE,))
 
     @cached_property
+    def _own_notes(self) -> list[sharing.Entry]:
+        """Your notes. A note in a shared folder lives under Shared."""
+        root = SHARED_ROOT + "/"
+        return [entry for entry in self._notes if entry.role == permissions.OWNER and not entry.path.startswith(root)]
+
+    @cached_property
+    def notes(self) -> list[NavItem]:
+        shown = _recent(self._own_notes)[:SIDEBAR_CAP]
+        titles = {}
+        if shown:
+            titles = dict(
+                NoteMeta.objects.filter(file_id__in=[entry.file.id for entry in shown]).values_list(
+                    "file_id", "frontmatter"
+                )
+            )
+        items = []
+        for entry in shown:
+            url = f"/n/{entry.file.id}/"
+            frontmatter = titles.get(entry.file.id) or {}
+            items.append(
+                NavItem(
+                    name=display_title(entry.path, note_title(entry.file, frontmatter)),
+                    url=url,
+                    current=self.request.path == url,
+                )
+            )
+        return items
+
+    @cached_property
+    def notes_more(self) -> bool:
+        return len(self._own_notes) > SIDEBAR_CAP
+
+    @cached_property
     def has_notes(self) -> bool:
         return bool(self._notes)
+
+
+def _recent(entries: list[sharing.Entry]) -> list[sharing.Entry]:
+    """Newest edit first. Opening a note doesn't count, only a saved change."""
+    return sorted(entries, key=lambda entry: entry.file.updated_at, reverse=True)
 
 
 def shell(request):

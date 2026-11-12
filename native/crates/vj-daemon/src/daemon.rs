@@ -226,6 +226,7 @@ async fn handle(engine: &mut Engine, call: &Call) -> Result<(Value, bool)> {
                     state: f.state.as_str().into(),
                     local: f.state != vj_index::State::MetadataOnly,
                     title: f.meta.title,
+                    modified_at: f.meta.modified_at,
                 })
                 .collect::<Vec<_>>(),
         )?,
