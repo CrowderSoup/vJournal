@@ -193,19 +193,52 @@ def test_the_drawer_and_the_bar_have_the_tabs_and_no_folders(me, aaron):
     assert 'href="/notes/" aria-label="Notes" aria-current="page"' in bar  # a note is on the Notes tab
 
 
-def test_the_drawer_caps_recent_notes_and_lists(me, aaron, avery):
+def drawer_panel(page: str, tab: str) -> str:
+    """One tab of the drawer, and whether it's the one showing."""
+    return page.split(f'id="panel-{tab}"')[1].split("</div>")[0]
+
+
+def test_the_drawer_has_notes_lists_and_shared_tabs(me, aaron, avery):
     sharing.create_folder(aaron, "Household", usernames=["avery"])
     secret = note(aaron, "Household/Secret.md", "---\ntitle: Secret plan\n---\n")
-    File.objects.filter(pk=secret.pk).update(updated_at=timezone.now())
+    theirs = services.create_list(avery, "Their list")
+    sharing.share(avery, theirs.file, "aaron", "edit")
+    mine = services.create_list(aaron, "Groceries")
+    plan = note(aaron, "Plan.md")
+
+    page = me.get("/").content.decode()
+    tabs = page.split('class="tabs drawer-tabs"')[1].split("</div>")[0]
+    assert 'href="/notes/"' in tabs and 'href="/lists/"' in tabs and 'href="/shared/"' in tabs
+    assert 'id="tab-notes" aria-controls="panel-notes" aria-selected="true"' in tabs  # home opens on Notes
+    notes_, lists_, shared_ = (drawer_panel(page, t) for t in ("notes", "lists", "shared"))
+    assert "Plan" in notes_ and "Secret plan" not in notes_
+    assert "Groceries" in lists_ and "Their list" not in lists_
+    assert "Secret plan" in shared_ and "Their list" in shared_ and ">avery<" in shared_
+    assert 'id="panel-lists" role="tabpanel" aria-labelledby="tab-lists" hidden' in page
+
+    # The drawer opens on the tab holding the page you're on.
+    def selected(url):
+        page = me.get(url).content.decode()
+        return page.split('aria-selected="true" data-drawer-tab="')[1].split('"')[0]
+
+    assert selected(f"/n/{plan.id}/") == "notes"
+    assert selected(f"/l/{mine.file.id}/") == "lists"
+    assert selected("/lists/") == "lists"
+    assert selected(f"/l/{theirs.file.id}/") == "shared"
+    assert selected(f"/n/{secret.id}/") == "shared"
+    assert selected("/shared/") == "shared"
+
+
+def test_the_drawer_caps_recent_notes_and_lists(me, aaron, avery):
     for i in range(13):
         made = note(aaron, f"N{i:02d}.md", "---\ntitle: Note 12\n---\n" if i == 12 else "x")
         File.objects.filter(pk=made.pk).update(updated_at=timezone.now() - datetime.timedelta(days=13 - i))
-    drawer = me.get("/").content.decode().split('id="sidebar"')[1].split("</nav>")[0]
-    assert "Note 12" in drawer and "N00" not in drawer and "Secret plan" not in drawer
-    assert drawer.index("Note 12") < drawer.index("N11")
-    assert 'class="nav-link more" href="/search/"' in drawer
+    notes_ = drawer_panel(me.get("/").content.decode(), "notes")
+    assert "Note 12" in notes_ and "N00" not in notes_
+    assert notes_.index("Note 12") < notes_.index("N11")
+    assert 'class="nav-link more" href="/search/"' in notes_
     newest = File.objects.get(owner=aaron, name="N12.md")
-    marked = me.get(f"/n/{newest.id}/").content.decode().split('id="sidebar"')[1]
+    marked = drawer_panel(me.get(f"/n/{newest.id}/").content.decode(), "notes")
     assert f'href="/n/{newest.id}/" aria-current="page"' in marked
 
     for i in range(12):
@@ -213,16 +246,16 @@ def test_the_drawer_caps_recent_notes_and_lists(me, aaron, avery):
         File.objects.filter(pk=state.file.pk).update(updated_at=timezone.now() - datetime.timedelta(days=13 - i))
     theirs = services.create_list(avery, "Their list")
     sharing.share(avery, theirs.file, "aaron", "edit")
-    drawer = me.get("/").content.decode().split('id="sidebar"')[1].split("</nav>")[0]
-    # Thirteen lists, but Show more opens your own, and there are only twelve.
-    assert "Their list" in drawer and "List 00" not in drawer
-    assert 'class="nav-link more" href="/lists/"' not in drawer
+    lists_ = drawer_panel(me.get("/").content.decode(), "lists")
+    # A list shared with you is on the Shared tab, so your twelve all fit.
+    assert "Their list" not in lists_ and "List 00" in lists_
+    assert "Show more" not in lists_
 
     state = services.create_list(aaron, "List 12")
     File.objects.filter(pk=state.file.pk).update(updated_at=timezone.now() - datetime.timedelta(days=1))
-    drawer = me.get("/").content.decode().split('id="sidebar"')[1].split("</nav>")[0]
-    assert "List 12" in drawer and "List 00" not in drawer
-    assert 'class="nav-link more" href="/lists/"' in drawer
+    lists_ = drawer_panel(me.get("/").content.decode(), "lists")
+    assert "List 12" in lists_ and "List 00" not in lists_
+    assert 'class="nav-link more" href="/lists/"' in lists_
     main = me.get("/lists/").content.decode().split('id="main"')[1]
     assert main.index("List 12") < main.index("List 00")
 

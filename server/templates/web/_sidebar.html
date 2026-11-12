@@ -9,28 +9,24 @@
     <input type="search" name="q" placeholder="Search" aria-label="{% if shell.has_notes %}Search notes and lists{% else %}Search lists{% endif %}" autocomplete="off" enterkeyhint="search">
   </form>
 
-  {% if shell.notes %}<div class="nav-group">
-    <span class="label">Notes</span>
-    {% for item in shell.notes %}
-      <a class="nav-link" href="{{ item.url }}"{% if item.current %} aria-current="page"{% endif %}>
-        <svg class="i sm"><use href="#i-note"/></svg>
-        <span class="name">{{ item.name }}</span>
-      </a>
-    {% endfor %}
-    {% if shell.notes_more %}<a class="nav-link more" href="{% url 'search' %}">Show more</a>{% endif %}
-  </div>{% endif %}
+  <div class="tabs drawer-tabs" role="tablist" aria-label="Show">
+    {% for id, label, url in shell.tabs %}<a role="tab" href="{{ url }}" id="tab-{{ id }}" aria-controls="panel-{{ id }}" aria-selected="{% if shell.tab == id %}true{% else %}false{% endif %}" data-drawer-tab="{{ id }}">{{ label }}</a>{% endfor %}
+  </div>
 
-  <div class="nav-group">
-    <span class="label">Lists</span>
-    {% for item in shell.lists %}
-      <a class="nav-link" href="{{ item.url }}"{% if item.current %} aria-current="page"{% endif %}>
-        <svg class="i sm teal"><use href="#i-list"/></svg>
-        <span class="name">{{ item.name }}</span>
-        {% if item.meta %}<span class="count">{{ item.meta }}</span>{% endif %}
-      </a>
-    {% endfor %}
+  <div class="nav-group" id="panel-notes" role="tabpanel" aria-labelledby="tab-notes"{% if shell.tab != "notes" %} hidden{% endif %}>
+    {% for item in shell.notes %}{% include "web/_nav_item.html" %}{% empty %}<p class="muted empty-tab">No notes yet.</p>{% endfor %}
+    {% if shell.notes_more %}<a class="nav-link more" href="{% url 'search' %}">Show more</a>{% endif %}
+  </div>
+
+  <div class="nav-group" id="panel-lists" role="tabpanel" aria-labelledby="tab-lists"{% if shell.tab != "lists" %} hidden{% endif %}>
+    {% for item in shell.lists %}{% include "web/_nav_item.html" %}{% endfor %}
     {% if shell.lists_more %}<a class="nav-link more" href="{% url 'lists' %}">Show more</a>{% endif %}
     <a class="nav-link" href="{% url 'new' %}#list"><svg class="i sm"><use href="#i-plus"/></svg><span class="name">New list</span></a>
+  </div>
+
+  <div class="nav-group" id="panel-shared" role="tabpanel" aria-labelledby="tab-shared"{% if shell.tab != "shared" %} hidden{% endif %}>
+    {% for item in shell.shared %}{% include "web/_nav_item.html" %}{% empty %}<p class="muted empty-tab">Nothing's shared with you yet.</p>{% endfor %}
+    {% if shell.shared_more %}<a class="nav-link more" href="{% url 'shared' %}">Show more</a>{% endif %}
   </div>
 
   <div class="nav-foot">
