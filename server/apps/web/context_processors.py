@@ -54,7 +54,10 @@ class Shell:
 
     @cached_property
     def lists_more(self) -> bool:
-        return len(self._lists) > SIDEBAR_CAP
+        """Show more opens the Lists tab, which has only your own lists, so
+        lists shared with you don't count toward it."""
+        own = [entry for entry in self._lists if entry.role == permissions.OWNER]
+        return len(own) > SIDEBAR_CAP
 
     @cached_property
     def _notes(self) -> list[sharing.Entry]:

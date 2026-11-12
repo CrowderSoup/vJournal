@@ -208,9 +208,18 @@ def test_the_drawer_caps_recent_notes_and_lists(me, aaron, avery):
     marked = me.get(f"/n/{newest.id}/").content.decode().split('id="sidebar"')[1]
     assert f'href="/n/{newest.id}/" aria-current="page"' in marked
 
-    for i in range(13):
+    for i in range(12):
         state = services.create_list(aaron, f"List {i:02d}")
         File.objects.filter(pk=state.file.pk).update(updated_at=timezone.now() - datetime.timedelta(days=13 - i))
+    theirs = services.create_list(avery, "Their list")
+    sharing.share(avery, theirs.file, "aaron", "edit")
+    drawer = me.get("/").content.decode().split('id="sidebar"')[1].split("</nav>")[0]
+    # Thirteen lists, but Show more opens your own, and there are only twelve.
+    assert "Their list" in drawer and "List 00" not in drawer
+    assert 'class="nav-link more" href="/lists/"' not in drawer
+
+    state = services.create_list(aaron, "List 12")
+    File.objects.filter(pk=state.file.pk).update(updated_at=timezone.now() - datetime.timedelta(days=1))
     drawer = me.get("/").content.decode().split('id="sidebar"')[1].split("</nav>")[0]
     assert "List 12" in drawer and "List 00" not in drawer
     assert 'class="nav-link more" href="/lists/"' in drawer
