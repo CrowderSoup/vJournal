@@ -151,7 +151,7 @@ def test_search_without_words_lists_notes_and_lists_most_recent_first(me, aaron)
     note(aaron, "New note.md", "#cooking hello")
     main = me.get("/search/").content.decode().split('id="main"')[1]
     assert main.index("New note") < main.index("Groceries") < main.index("Old note")
-    assert "List · 2 of 3 left · <time" in main and ">Today</time> · #cooking" in main
+    assert "List · 2 of 3 left · <time" in main and "Note · <time" in main and ">Today</time> · #cooking" in main
     assert "Recently changed" in main
 
     lists = me.get("/search/?type=lists").content.decode().split('id="main"')[1]

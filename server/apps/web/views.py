@@ -424,7 +424,7 @@ def _search_results(user, *, query: str, tag: str, folder: str, kind: str, chang
                 "title": e.file.name.removesuffix(".list"),
                 "owner": _owner_of(e),
                 "updated_at": e.file.updated_at,
-                "items": counts.get(e.file.id),
+                "counts": counts.get(e.file.id),
             }
             for e in lists
         ]

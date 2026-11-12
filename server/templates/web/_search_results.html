@@ -7,7 +7,7 @@
         <span class="badge{% if r.kind == 'list' %} list{% endif %}"><svg class="i sm"><use href="#i-{{ r.kind }}"/></svg></span>
         <span class="text">
           <span class="title">{{ r.title }}</span>
-          <span class="meta">{% if r.owner %}{{ r.owner }}'s {{ r.kind }}{% elif r.kind == "list" %}List{% else %}Note{% endif %}{% if r.items %} · {% if r.items.0 == r.items.1 %}{{ r.items.1 }} item{{ r.items.1|pluralize }}{% else %}{{ r.items.0 }} of {{ r.items.1 }} left{% endif %}{% endif %} · <time datetime="{{ r.updated_at|date:'c' }}">{{ r.updated_at|changed }}</time>{% for t in r.tags %} · #{{ t }}{% endfor %}</span>
+          <span class="meta">{% if r.owner %}{{ r.owner }}'s {{ r.kind }}{% elif r.kind == "list" %}List{% else %}Note{% endif %}{% if r.counts %} · {% if r.counts.0 == r.counts.1 %}{{ r.counts.1 }} item{{ r.counts.1|pluralize }}{% else %}{{ r.counts.0 }} of {{ r.counts.1 }} left{% endif %}{% endif %} · <time datetime="{{ r.updated_at|date:'c' }}">{{ r.updated_at|changed }}</time>{% for t in r.tags %} · #{{ t }}{% endfor %}</span>
           {% if r.snippet %}<span class="snippet">{{ r.snippet }}</span>{% endif %}
         </span>
       </a>
