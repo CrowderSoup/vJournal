@@ -15,7 +15,7 @@
 
   <div class="nav-group" id="panel-notes" role="tabpanel" aria-labelledby="tab-notes"{% if shell.tab != "notes" %} hidden{% endif %}>
     {% for item in shell.notes %}{% include "web/_nav_item.html" %}{% empty %}<p class="muted empty-tab">No notes yet.</p>{% endfor %}
-    {% if shell.notes_more %}<a class="nav-link more" href="{% url 'search' %}">Show more</a>{% endif %}
+    {% if shell.notes_more %}<a class="nav-link more" href="{% url 'search' %}?type=notes">Show more</a>{% endif %}
   </div>
 
   <div class="nav-group" id="panel-lists" role="tabpanel" aria-labelledby="tab-lists"{% if shell.tab != "lists" %} hidden{% endif %}>

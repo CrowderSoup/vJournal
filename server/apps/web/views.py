@@ -13,6 +13,7 @@ import difflib
 import re
 import urllib.parse
 import uuid
+from datetime import timedelta
 from html import unescape
 
 from django.contrib import messages
@@ -331,45 +332,142 @@ def share_page(request, kind, target_id):
 # --- search, notes (read-only) ---------------------------------------------------
 
 
+SEARCH_LIMIT = 50
+# The type, date and sort filters, as (value, label). The first is the default.
+SEARCH_TYPES = [("", "All"), ("notes", "Notes"), ("lists", "Lists")]
+SEARCH_CHANGED = [("", "Any time"), ("week", "This week"), ("month", "This month")]
+SEARCH_SORTS = [("", "Best match"), ("recent", "Recent")]
+_CHANGED_DAYS = {"week": 7, "month": 31}
+
+
 @login_required
 def search(request):
-    """One search over lists and notes: words, a #tag, a folder. Typing in
-    the box fetches just the results (static/web/app.js), so they update as
-    you type; without JavaScript it's a plain form."""
-    query = request.GET.get("q", "").strip()
-    tag = request.GET.get("tag", "").strip().lstrip("#")
-    folder = request.GET.get("path", "").strip().strip("/")
-    context = {"query": query, "tag": tag, "folder": folder, **_search_results(request.user, query, tag, folder)}
+    """One search over lists and notes: words, a #tag, a folder, a type and
+    how recently it changed. Typing in the box or picking a filter fetches
+    just the results (static/web/app.js), so they update as you go; without
+    JavaScript it's a plain form. An empty search lists everything, most
+    recently changed first: the drawer's Show more lands here."""
+    get = request.GET
+    params = {
+        "query": get.get("q", "").strip(),
+        "tag": get.get("tag", "").strip().lstrip("#"),
+        "folder": get.get("path", "").strip().strip("/"),
+        "kind": _choice(get.get("type"), SEARCH_TYPES),
+        "changed": _choice(get.get("changed"), SEARCH_CHANGED),
+        "sort": _choice(get.get("sort"), SEARCH_SORTS),
+    }
+    context = {**params, **_search_results(request.user, **params)}
     if request.headers.get("X-Requested-With") == FETCH_HEADER:
         html = render_to_string("web/_search_results.html", context, request=request)
         return JsonResponse({"html": html, "count": context["count"]})
+    context.update(
+        types=SEARCH_TYPES,
+        changes=SEARCH_CHANGED,
+        sorts=SEARCH_SORTS,
+        all_tags=_tag_counts(request.user),
+    )
+    if params["tag"] and notefmt.tag_key(params["tag"]) not in {t["key"] for t in context["all_tags"]}:
+        context["all_tags"].insert(0, {"key": notefmt.tag_key(params["tag"]), "name": params["tag"], "count": 0})
     return render(request, "web/search.html", context)
 
 
-def _search_results(user, query: str, tag: str, folder: str) -> dict:
-    lists = []
-    if query and not tag and not folder:
-        words = query.casefold().split()
-        for entry in sharing.visible_files(user):
-            if is_hidden(entry.path):
+def _choice(value, choices) -> str:
+    return value if value in {v for v, _ in choices} else ""
+
+
+def _search_results(user, *, query: str, tag: str, folder: str, kind: str, changed: str, sort: str) -> dict:
+    since = timezone.now() - timedelta(days=_CHANGED_DAYS[changed]) if changed else None
+    recent = sort == "recent" or not query
+    rows = []
+    if kind != "lists":
+        hits = note_search.search(
+            user,
+            query,
+            tags=[tag] if tag else (),
+            path=folder or None,
+            since=since,
+            order="recent" if recent else "relevance",
+            limit=SEARCH_LIMIT,
+        )
+        for hit in hits:
+            if is_hidden(hit.entry.path):
                 continue
+            rows.append(
+                {
+                    "kind": "note",
+                    "url": reverse("note", args=[hit.entry.file.id]),
+                    "title": display_title(hit.entry.path, hit.title),
+                    "owner": _owner_of(hit.entry),
+                    "updated_at": hit.entry.file.updated_at,
+                    "snippet": _snippet_html(hit.snippet),
+                    "tags": hit.tags[:3],
+                }
+            )
+    lists = []
+    if kind != "notes" and not tag:  # lists have no tags
+        words = query.casefold().split()
+        prefix = folder.casefold()
+        for entry in sharing.visible_files(user):
             name = entry.file.name.removesuffix(".list")
-            if all(w in name.casefold() for w in words):
-                lists.append(entry)
-    hits = note_search.search(user, query, tags=[tag] if tag else (), path=folder or None, limit=40)
-    notes = [
-        {
-            "id": hit.entry.file.id,
-            "title": display_title(hit.entry.path, hit.title),
-            "where": _where(hit.entry.path),
-            "snippet": _snippet_html(hit.snippet),
-            "tags": hit.tags[:3],
-        }
-        for hit in hits
-        if not is_hidden(hit.entry.path)
-    ]
-    recent = not (query or tag or folder)
-    return {"lists": lists, "notes": notes, "recent": recent, "count": len(lists) + len(notes)}
+            if is_hidden(entry.path) or not all(w in name.casefold() for w in words):
+                continue
+            if prefix and not entry.path.casefold().startswith(prefix + "/"):
+                continue
+            if since and entry.file.updated_at < since:
+                continue
+            lists.append(entry)
+        counts = _item_counts([e.file for e in lists])
+        lists = [
+            {
+                "kind": "list",
+                "url": reverse("list", args=[e.file.id]),
+                "title": e.file.name.removesuffix(".list"),
+                "owner": _owner_of(e),
+                "updated_at": e.file.updated_at,
+                "items": counts.get(e.file.id),
+            }
+            for e in lists
+        ]
+        lists.sort(key=lambda r: r["updated_at"], reverse=True)
+    # A list whose name has the words is likely what you're after, so lists
+    # lead when ranking by match. Recent mixes both by date.
+    results = lists + rows
+    if recent:
+        results.sort(key=lambda r: r["updated_at"], reverse=True)
+    results = results[:SEARCH_LIMIT]
+    filtered = bool(query or tag or folder or kind or changed)
+    return {"results": results, "recent": recent, "filtered": filtered, "count": len(results)}
+
+
+def _owner_of(entry) -> str:
+    return "" if entry.role == permissions.OWNER else entry.file.owner.username
+
+
+def _item_counts(files) -> dict:
+    """Each list's (items left to do, items), from its text."""
+    if not files:
+        return {}
+    counts = {}
+    for file, data in zip(files, get_store().get_many([f.storage_key for f in files]), strict=True):
+        try:
+            doc = listfmt.parse(data.decode("utf-8", errors="replace"))
+        except listfmt.ListFormatError:
+            continue
+        counts[file.id] = (sum(1 for item in doc.items if not item.checked), len(doc.items))
+    return counts
+
+
+def _tag_counts(user) -> list[dict]:
+    """Your tags, most used first, as the Tags page and the search filter
+    show them."""
+    ids = [e.file.id for e in sharing.visible_files(user, kinds=(File.Kind.NOTE,)) if not is_hidden(e.path)]
+    rows = (
+        Tag.objects.filter(file_id__in=ids)
+        .values("key")
+        .annotate(count=Count("file", distinct=True), name=Min("name"))
+        .order_by("-count", "key")
+    )
+    return list(rows)
 
 
 @login_required
@@ -450,14 +548,7 @@ def _shared_name(title: str, text: str) -> str:
 
 @login_required
 def tags(request):
-    ids = [e.file.id for e in sharing.visible_files(request.user, kinds=(File.Kind.NOTE,)) if not is_hidden(e.path)]
-    rows = (
-        Tag.objects.filter(file_id__in=ids)
-        .values("key")
-        .annotate(count=Count("file", distinct=True), name=Min("name"))
-        .order_by("-count", "key")
-    )
-    return render(request, "web/tags.html", {"tags": list(rows)})
+    return render(request, "web/tags.html", {"tags": _tag_counts(request.user)})
 
 
 NOTES_PAGE = 100
@@ -909,11 +1000,6 @@ def _without_title_heading(html: str, title: str):
     if m and unescape(strip_tags(m.group(1))).strip().casefold() == title.strip().casefold():
         return html[m.end() :]
     return html
-
-
-def _where(path: str) -> str:
-    folder = path.rpartition("/")[0]
-    return folder.replace("/", " / ") if folder else "Top level"
 
 
 def _outline(html: str) -> list[dict]:

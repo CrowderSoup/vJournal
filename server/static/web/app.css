@@ -294,6 +294,17 @@ html.kb .add-bar { bottom: 8px; }
 .crumbs a { color: var(--ink-soft); }
 mark { background: var(--mark); color: inherit; border-radius: 4px; padding: 0 2px; }
 .tags { display: flex; flex-wrap: wrap; gap: 6px; }
+/* Search filters: chips that are radio buttons (or a tag picker), one per row of choices. */
+.filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 2px 2px 8px; }
+.filters .group { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip.pick { position: relative; color: var(--ink-soft); background: var(--line-soft); cursor: pointer; padding: 6px 12px; }
+.chip.pick:has(input:checked), .chip.pick.on { color: var(--teal); background: var(--teal-soft); }
+.chip.pick input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; }
+.chip.pick:has(:focus-visible) { outline: 2px solid var(--teal); outline-offset: 2px; }
+.chip.pick.select { padding: 0; gap: 0; }
+.chip.pick select { appearance: none; border: 0; background: none; color: inherit; font: inherit; padding: 6px 30px 6px 12px; max-width: 14rem; cursor: pointer; text-overflow: ellipsis; }
+.chip.pick select:focus { outline: none; }
+.chip.pick.select .i { position: absolute; right: 9px; pointer-events: none; }
 .properties dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 8px 0 0; font-size: 0.92rem; }
 .properties dt { color: var(--ink-soft); }
 .properties dd { margin: 0; overflow-wrap: anywhere; }

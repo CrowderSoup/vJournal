@@ -1,6 +1,9 @@
+import datetime
+
 import pytest
 from django.core.management import call_command
 from django.db import connection
+from django.utils import timezone
 
 from apps.files import notefmt, notes, services, sharing
 from apps.files.models import File, Folder, Link, NoteMeta
@@ -210,3 +213,21 @@ def test_reindex_notes_all_writes_no_revisions(vault, capsys):
     call_command("reindex_notes", "--all")
     assert "re-indexed 4 of 4 notes" in capsys.readouterr().out
     assert {f.id: f.revision for f in File.objects.all()} == before
+
+
+def _age(file, days):
+    File.objects.filter(pk=file.pk).update(updated_at=timezone.now() - datetime.timedelta(days=days))
+
+
+def test_since_leaves_out_notes_changed_before_it(aaron):
+    _age(note(aaron, "Old.md", "x"), 10)
+    note(aaron, "New.md", "x")
+    assert paths(search(aaron, since=timezone.now() - datetime.timedelta(days=7))) == ["New.md"]
+
+
+@postgres_only
+def test_order_recent_sorts_matches_by_when_they_changed(aaron):
+    _age(note(aaron, "Kayak.md", "# Kayak\nkayak kayak kayak trip\n"), 5)
+    note(aaron, "Trip.md", "# Trip\nwent by kayak once\n")
+    assert paths(search(aaron, "kayak"))[0] == "Kayak.md"
+    assert paths(search(aaron, "kayak", order="recent")) == ["Trip.md", "Kayak.md"]
