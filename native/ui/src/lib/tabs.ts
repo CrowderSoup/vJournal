@@ -26,6 +26,12 @@ const matches = (entry: Entry, filter: string) =>
     .toLowerCase()
     .includes(filter.toLowerCase());
 
+/** A note or list whose name starts with "_" isn't listed: no tab, Show
+ * more or search shows it. Tools keep such files for themselves. It still
+ * opens by its link and syncs. The web app has the same rule. */
+export const isHidden = (entry: Entry) =>
+  entry.path.split('/').at(-1)!.startsWith('_');
+
 /** The tab a file belongs on. Your own shared folders are under
  * Shared/<you>/, so they're on Shared too. */
 export function tabOf(entry: Entry): Tab {
@@ -50,7 +56,8 @@ const byRecent = (a: Entry, b: Entry) =>
 function listed(entries: Entry[], tab: Tab, filter: string): Entry[] {
   const filtering = filter.trim().length > 0;
   return entries.filter((entry) => {
-    if (tabOf(entry) !== tab || !matches(entry, filter)) return false;
+    if (isHidden(entry) || tabOf(entry) !== tab || !matches(entry, filter))
+      return false;
     return tab !== 'notes' || filtering || entry.kind !== 'attachment';
   });
 }

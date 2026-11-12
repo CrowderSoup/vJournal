@@ -370,3 +370,23 @@ def test_a_folder_shared_to_view_has_no_add_or_share(client, aaron, avery, neste
 def test_someone_elses_folder_is_404(client, avery, nested):
     client.force_login(avery)
     assert client.get("/shared/?path=Shared/aaron/Projects").status_code == 404
+
+
+# --- hidden files -------------------------------------------------------------------
+
+
+def test_underscore_names_stay_out_of_what_the_app_lists(me, aaron):
+    """A tool's own notes and lists ("_agent state") open by link but aren't
+    listed: not in the drawer, the Notes or Lists page, search, or tags."""
+    hidden_note = note(aaron, "_agent state.md", "# Agent state\n\nsecret-ish #robots\n")
+    hidden_list = services.create_list(aaron, "_queue")
+    note(aaron, "Plan.md", "# Plan\n\nsecret-ish\n")
+    services.create_list(aaron, "Groceries")
+    for url in ("/", "/notes/", "/lists/", "/search/", "/search/?q=secret-ish", "/search/?q=queue", "/tags/"):
+        page = me.get(url).content.decode()
+        assert "Agent state" not in page and "_queue" not in page, url
+        assert "robots" not in page, url
+    assert "Plan" in me.get("/notes/").content.decode()
+    assert "Groceries" in me.get("/lists/").content.decode()
+    assert me.get(f"/n/{hidden_note.id}/").status_code == 200
+    assert me.get(f"/l/{hidden_list.file.id}/").status_code == 200
