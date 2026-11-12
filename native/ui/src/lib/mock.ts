@@ -1,4 +1,11 @@
-import type { Call, DaemonEvent, Entry, Note, Status } from './types';
+import type {
+  Call,
+  DaemonEvent,
+  Entry,
+  Note,
+  SearchHit,
+  Status,
+} from './types';
 type Demo = Entry & { content: string };
 const seeds: Demo[] = [
   {
@@ -74,6 +81,37 @@ const seeds: Demo[] = [
       '# Chores\n\nYour own shared folder: it lives under Shared/<you>/, like folders shared with you.\n',
   },
 ];
+/** What the daemon's index returns for a file: a snippet around the first
+ * term (U+0002/U+0003 around the match), its #tags, a list's items. */
+function mockHit(file: Demo, terms: string[]): SearchHit {
+  const body = file.local ? file.content : '';
+  const lower = body.toLowerCase();
+  const at = terms.length ? lower.indexOf(terms[0]) : -1;
+  let snippet = '';
+  if (at >= 0) {
+    const start = Math.max(0, at - 40);
+    const end = at + terms[0].length;
+    snippet =
+      (start ? '…' : '') +
+      body.slice(start, at) +
+      '\u0002' +
+      body.slice(at, end) +
+      '\u0003' +
+      body.slice(end, end + 60);
+  }
+  const tags = [...body.matchAll(/(?:^|\s)#([\w/-]+)/g)].map((m) => m[1]);
+  const hit: SearchHit = {
+    id: file.id,
+    title: file.title ?? file.path,
+    snippet,
+    tags,
+  };
+  if (file.kind === 'list') {
+    const items = [...body.matchAll(/^- \[( |x|X)\] /gm)];
+    hit.items = [items.filter((m) => m[1] === ' ').length, items.length];
+  }
+  return hit;
+}
 export function createMock() {
   const files = new Map(seeds.map((seed) => [seed.path, { ...seed }]));
   const listeners = new Set<(event: DaemonEvent) => void>();
@@ -192,7 +230,8 @@ export function createMock() {
             .replaceAll('"', '')
             .replaceAll('*', '')
             .split(/\s+AND\s+/i)
-            .map((word) => word.toLowerCase());
+            .map((word) => word.toLowerCase())
+            .filter(Boolean);
           result = [...files.values()]
             .filter((file) =>
               terms.every((term) =>
@@ -207,7 +246,7 @@ export function createMock() {
                   .includes(term),
               ),
             )
-            .map((file) => ({ id: file.id, title: file.title ?? file.path }));
+            .map((file) => mockHit(file, terms));
           break;
         }
         case 'backlinks':

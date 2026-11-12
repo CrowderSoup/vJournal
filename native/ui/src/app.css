@@ -687,6 +687,97 @@ textarea.input:focus {
   color: var(--danger);
   background: var(--danger-soft);
 }
+/* Search filters: chips that act as radio buttons, and a tag picker. */
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin: 0 2px 4px;
+}
+.filters .group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.chip.pick {
+  position: relative;
+  border: 0;
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 650;
+  padding: 6px 12px;
+  color: var(--ink-soft);
+  background: var(--line-soft);
+  cursor: pointer;
+}
+.chip.pick[aria-checked='true'],
+.chip.pick.on {
+  color: var(--teal);
+  background: var(--teal-soft);
+}
+.chip.pick:focus-visible,
+.chip.pick:has(:focus-visible) {
+  outline: 2px solid var(--teal);
+  outline-offset: 2px;
+}
+.chip.pick.select {
+  padding: 0;
+  gap: 0;
+}
+.chip.pick select {
+  appearance: none;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  padding: 6px 30px 6px 12px;
+  max-width: 14rem;
+  cursor: pointer;
+  text-overflow: ellipsis;
+}
+.chip.pick select:focus {
+  outline: none;
+}
+.chip.pick.select svg {
+  position: absolute;
+  right: 9px;
+  pointer-events: none;
+}
+button.chip.copper {
+  border: 0;
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+.search-results {
+  width: 100%;
+}
+.row-link .snippet {
+  font-size: 0.88rem;
+  color: var(--ink-soft);
+  margin-top: 2px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+mark {
+  background: var(--mark);
+  color: inherit;
+  border-radius: 4px;
+  padding: 0 2px;
+}
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
 .live-dot {
   width: 8px;
   height: 8px;

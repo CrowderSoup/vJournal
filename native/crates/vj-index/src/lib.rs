@@ -3,7 +3,23 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use vj_model::{note, path, pins, FileMeta};
+use vj_model::{list, note, path, pins, FileMeta};
+
+/// Where a search snippet's match starts and ends. Control characters, not
+/// markup, so whoever shows the snippet escapes the note's text as text.
+pub const MARK_START: char = '\u{2}';
+pub const MARK_END: char = '\u{3}';
+/// What one search result shows besides its file: a snippet around the
+/// matches, as the note's text with its line breaks (empty for an empty query), the file's tags, and for a list its
+/// items as (left to do, all).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hit {
+    pub id: String,
+    pub title: String,
+    pub snippet: String,
+    pub tags: Vec<String>,
+    pub items: Option<(u32, u32)>,
+}
 
 #[derive(Serialize, Deserialize)]
 struct StoredPins {
@@ -370,6 +386,49 @@ impl Index {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(result)
     }
+    /// Results for the search view. An empty query is every file, in no
+    /// particular order (the caller sorts by when they changed); otherwise
+    /// FTS5 matches, best first, up to `limit`.
+    pub fn search_hits(&self, query: &str, limit: usize) -> Result<Vec<Hit>> {
+        let marks = format!("snippet(search,2,'{MARK_START}','{MARK_END}','…',14)");
+        let kind = "json_extract(f.meta,'$.kind')";
+        let typed = !query.trim().is_empty();
+        let sql = if typed {
+            format!("SELECT search.id,search.title,{marks},CASE WHEN {kind}='list' THEN search.body END FROM search JOIN files f ON f.id=search.id WHERE search MATCH ?1 ORDER BY rank LIMIT ?2")
+        } else {
+            format!("SELECT search.id,search.title,'',CASE WHEN {kind}='list' THEN search.body END FROM search JOIN files f ON f.id=search.id")
+        };
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = if typed {
+            stmt.query_map(params![query, limit as i64], hit_row)?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        } else {
+            stmt.query_map([], hit_row)?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let mut tags = self
+            .conn
+            .prepare("SELECT tag FROM tags WHERE source=? ORDER BY tag")?;
+        rows.into_iter()
+            .map(|(id, title, snippet, body)| {
+                let tags = tags
+                    .query_map([&id], |r| r.get(0))?
+                    .collect::<rusqlite::Result<Vec<String>>>()?;
+                let items = body.and_then(|body| {
+                    let list = list::List::parse_with_missing_ids(&body, true).ok()?;
+                    let left = list.items.iter().filter(|i| !i.checked).count();
+                    Some((left as u32, list.items.len() as u32))
+                });
+                Ok(Hit {
+                    id,
+                    title,
+                    snippet,
+                    tags,
+                    items,
+                })
+            })
+            .collect()
+    }
     pub fn backlinks(&self, target: &str) -> Result<Vec<String>> {
         let mut stmt = self
             .conn
@@ -402,6 +461,11 @@ impl Index {
             .optional()?
             .unwrap_or(0))
     }
+}
+/// id, title, snippet, and a list's text (None for anything else).
+type HitRow = (String, String, String, Option<String>);
+fn hit_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<HitRow> {
+    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
 }
 #[cfg(test)]
 mod tests {
@@ -463,6 +527,37 @@ mod tests {
         assert_eq!(db.backlinks("World").unwrap(), [f.meta.id.to_string()]);
         db.remove(&f.meta.id.to_string()).unwrap();
         assert!(db.search("searchable").unwrap().is_empty());
+    }
+    #[test]
+    fn search_hits_have_snippets_tags_and_list_items() {
+        let mut db = Index::memory().unwrap();
+        let note = file("A.md");
+        db.save(&note).unwrap();
+        let mut groceries = file("Groceries.list");
+        groceries.meta.kind = Kind::List;
+        db.save_with_working(
+            &groceries,
+            b"---\ntype: list\ntitle: Groceries\n---\n- [ ] Milk ^aaaaaa\n- [x] Eggs ^bbbbbb\n- [ ] Rice ^cccccc\n",
+        )
+        .unwrap();
+
+        let hits = db.search_hits("searchable", 10).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, note.meta.id.to_string());
+        assert!(hits[0]
+            .snippet
+            .contains(&format!("A {MARK_START}searchable{MARK_END} body")));
+        assert_eq!(hits[0].tags, ["tag"]);
+        assert_eq!(hits[0].items, None);
+
+        let list = &db.search_hits("milk", 10).unwrap()[0];
+        assert_eq!(list.id, groceries.meta.id.to_string());
+        assert_eq!(list.items, Some((2, 3)));
+
+        // Nothing typed: everything, without snippets.
+        let all = db.search_hits("", 10).unwrap();
+        assert_eq!(all.len(), 2);
+        assert!(all.iter().all(|h| h.snippet.is_empty()));
     }
     #[test]
     fn collision() {

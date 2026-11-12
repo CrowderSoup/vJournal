@@ -32,6 +32,12 @@ export interface Conflict {
 export interface SearchHit {
   id: string;
   title: string;
+  /** Text around the matches, each between U+0002 and U+0003. Empty when
+   * nothing was typed. Absent from a daemon older than the results view. */
+  snippet?: string;
+  tags?: string[];
+  /** A list's items: [left to do, all]. */
+  items?: [number, number];
 }
 export type DaemonEvent =
   | { type: 'file_changed'; path: string }
