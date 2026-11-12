@@ -1,4 +1,6 @@
-/* Everything a vJournal app shares: fonts, tokens, the editor's look. */
+/* Everything a vJournal app shares: fonts, tokens, the editor's look, and the
+   components both apps draw with. */
 @import "./fonts.css";
 @import "./tokens.css";
 @import "./editor.css";
+@import "./components.css";

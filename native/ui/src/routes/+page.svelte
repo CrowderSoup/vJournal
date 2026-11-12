@@ -1425,9 +1425,6 @@
     margin-top: 0;
     gap: 0;
   }
-  .home.searching .searchbox {
-    min-height: 48px;
-  }
   .home.searching .search-results {
     margin-top: 10px;
   }
