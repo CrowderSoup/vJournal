@@ -214,18 +214,52 @@ def test_dry_run_writes_nothing(aaron, vault):
     assert not File.objects.exists() and not Folder.objects.exists()
 
 
-def test_lists_are_never_touched(aaron, vault):
+def test_a_list_already_in_vjournal_is_never_touched(aaron, vault):
     groceries = services.create_list(aaron, "Groceries")
     write(vault, "Groceries.list", b"---\ntype: list\ntitle: Other\n---\n")
 
     report = import_folder(vault, aaron)
 
-    assert ("Groceries.list", "a .list file (lists live in vJournal)") in report.skipped
+    # The incoming list is a different one, so it gets a number.
+    assert "Groceries.list -> Groceries 2.list" in report.renamed
     groceries.file.refresh_from_db()
     assert (groceries.file.deleted_at, groceries.file.revision) == (None, 1)
     assert "title: Groceries" in get_store().get(groceries.file.storage_key).decode()
     # And the imported notes don't show up where lists do.
-    assert [e.path for e in sharing.visible_files(aaron)] == ["Groceries.list"]
+    assert [e.path for e in sharing.visible_files(aaron)] == ["Groceries 2.list", "Groceries.list"]
+
+
+LIST_MD = b"---\ntype: list\ntitle: Packing\n---\n- [ ] Tent ^a1b2c3\n## Clothes\n- [x] Socks ^d4e5f6\n"
+
+
+def test_markdown_lists_come_in_as_lists(aaron, tmp_path):
+    root = tmp_path / "Export"
+    write(root, "Packing.md", LIST_MD)
+    write(root, "Trips/Hand made.md", b"---\ntype: list\ntitle: Hand made\n---\n- [ ] Rope\n")
+    write(root, "Not a list.md", b"---\ntype: list\n---\nJust prose about lists.\n")
+    write(root, "Trip.md", b"Bring the [[Packing]] list and [[Trips/Hand made]].\n")
+
+    report = import_folder(root, aaron)
+
+    packing = File.objects.get(owner=aaron, name="Packing.list")
+    assert packing.kind == File.Kind.LIST and packing.folder is None
+    assert get_store().get(packing.storage_key) == LIST_MD  # ids and bytes kept
+    state = services.get_list(aaron, packing.id)
+    assert [(i.text, i.checked, i.id) for i in state.doc.items] == [("Tent", False, "a1b2c3"), ("Socks", True, "d4e5f6")]
+    # A hand-written list gets item ids, and moves to the top level.
+    hand = File.objects.get(owner=aaron, name="Hand made.list")
+    assert hand.folder is None
+    assert services.get_list(aaron, hand.id).doc.items[0].id
+    # Prose that only says it's a list stays a note.
+    assert File.objects.get(owner=aaron, name="Not a list.md").kind == File.Kind.NOTE
+    # Links to lists keep working: a list that left its folder is linked by name.
+    trip = File.objects.get(owner=aaron, name="Trip.md")
+    assert get_store().get(trip.storage_key) == b"Bring the [[Packing]] list and [[Hand made]].\n"
+    assert "Packing.md" in report.created and not report.skipped
+
+    # Safe to run twice, hand-written lists included.
+    again = import_folder(root, aaron)
+    assert (again.created, again.unchanged) == ([], 4)
 
 
 def test_a_path_taken_by_a_list_is_skipped(aaron, vault):

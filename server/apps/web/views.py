@@ -30,7 +30,7 @@ from django.utils.html import escape, strip_tags
 from django.utils.safestring import mark_safe
 from django.views.decorators.http import require_POST
 
-from apps.files import daily, editing, exporting, item_notes, listfmt, notefmt, permissions, pins, reading, services, sharing
+from apps.files import daily, editing, exporting, importing, uploads, item_notes, listfmt, notefmt, permissions, pins, reading, services, sharing
 from apps.files import search as note_search
 from apps.files.models import File, Folder, NoteMeta, Share, Tag
 from apps.files.notes import content_type_for, note_title
@@ -305,6 +305,61 @@ def _export_response(owner):
     )
     response["Cache-Control"] = "private, no-store"
     return response
+
+
+@login_required
+def import_page(request):
+    """Bring notes in from a zip: a vJournal export, or an Obsidian vault
+    zipped up. Uploading shows what would happen (a dry run); nothing is
+    written until you confirm."""
+    if request.method != "POST":
+        return render(request, "web/import.html", {})
+    upload = request.FILES.get("zip")
+    if upload is None:
+        return render(request, "web/import.html", {"error": "Choose a zip file to import."}, status=400)
+    if upload.size > uploads.MAX_UPLOAD_BYTES:
+        error = f"That file is bigger than {uploads.MAX_UPLOAD_BYTES // 1024 // 1024} MB."
+        return render(request, "web/import.html", {"error": error}, status=400)
+    token = uploads.keep(request.user, upload)
+    try:
+        report = importing.import_zip(uploads.path_for(request.user, token), request.user, dry_run=True)
+    except importing.CantImport as exc:
+        uploads.discard(request.user, token)
+        return render(request, "web/import.html", {"error": str(exc)}, status=400)
+    return render(request, "web/import.html", {"preview": _import_report(report), "token": token, "upload_name": upload.name})
+
+
+@login_required
+@require_POST
+def import_confirm(request):
+    token = request.POST.get("token", "")
+    path = uploads.path_for(request.user, token)
+    if path is None:
+        messages.error(request, "That upload has expired. Upload the zip again.")
+        return redirect("import")
+    try:
+        report = importing.import_zip(path, request.user)
+    except importing.CantImport as exc:
+        messages.error(request, str(exc))
+        return redirect("import")
+    finally:
+        uploads.discard(request.user, token)
+    done = _import_report(report)
+    messages.success(
+        request,
+        f"Imported {done['created']} file{'s' if done['created'] != 1 else ''}."
+        + (f" {done['unchanged']} were already here." if done["unchanged"] else ""),
+    )
+    return redirect("notes")
+
+
+def _import_report(report: importing.Report) -> dict:
+    return {
+        "created": len(report.created),
+        "unchanged": report.unchanged,
+        "renamed": report.renamed,
+        "skipped": report.skipped,
+    }
 
 
 @login_required
