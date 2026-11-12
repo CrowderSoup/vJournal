@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { allRecent, sidebarMore, tabOf, tabTree } from './tabs';
+import { allRecent, isHidden, sidebarMore, tabOf, tabTree } from './tabs';
 import type { Entry } from './types';
 
 const entry = (
@@ -99,5 +99,29 @@ describe('tabs', () => {
       'Notes/Deep plan.md',
     ]);
     expect(tabTree(entries, 'shared', 'nothing').children).toEqual([]);
+  });
+
+  it('leaves out notes and lists whose names start with an underscore', () => {
+    const withHidden = [
+      ...entries,
+      entry('Notes/_agent state.md', 'note', 'owner', 99),
+      entry('Lists/_queue.list', 'list', 'owner', 99),
+      entry('Shared/alex/Trips/_scratch.md', 'note', 'edit'),
+      entry('Notes/not_hidden.md', 'note'),
+    ];
+    expect(isHidden(withHidden[8])).toBe(true);
+    expect(isHidden(withHidden[11])).toBe(false);
+    const notes = tabTree(withHidden, 'notes').files.map((e) => e.path);
+    expect(notes).not.toContain('Notes/_agent state.md');
+    expect(notes).toContain('Notes/not_hidden.md');
+    expect(tabTree(withHidden, 'lists').files.map((e) => e.path)).toEqual([
+      'Lists/Groceries.list',
+    ]);
+    expect(tabTree(withHidden, 'notes', 'agent').files).toEqual([]);
+    expect(allRecent(withHidden, 'lists')).toHaveLength(1);
+    const alex = tabTree(withHidden, 'shared').children[0];
+    expect(alex.children[0].files.map((e) => e.path)).toEqual([
+      'Shared/alex/Trips/Packing.list',
+    ]);
   });
 });

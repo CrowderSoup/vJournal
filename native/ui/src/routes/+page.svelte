@@ -8,6 +8,7 @@
   import {
     TABS,
     allRecent,
+    isHidden,
     sidebarMore,
     tabOf,
     tabTree,
@@ -506,7 +507,7 @@
     if (!active) return;
     if (!text.trim()) {
       hits = entries
-        .filter((entry) => entry.kind !== 'attachment')
+        .filter((entry) => entry.kind !== 'attachment' && !isHidden(entry))
         .slice(0, 30);
       return;
     }
@@ -522,6 +523,7 @@
               .filter(
                 (entry) =>
                   entry.kind !== 'attachment' &&
+                  !isHidden(entry) &&
                   (ids.has(entry.id) ||
                     (entry.title + ' ' + entry.path)
                       .toLowerCase()

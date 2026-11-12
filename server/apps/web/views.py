@@ -39,7 +39,7 @@ from apps.files.storage import get_store, revision_key
 from . import markdown
 from .context_processors import Shell
 from .titles import DATED as _DATED
-from .titles import display_title
+from .titles import display_title, is_hidden
 
 FETCH_HEADER = "fetch"  # X-Requested-With from static/web/app.js
 
@@ -131,7 +131,7 @@ def toggle_pin(request, file_id):
 def lists_index(request):
     """The Lists tab: your lists, most recently edited first. Lists shared
     with you are under Shared."""
-    own = [e for e in sharing.visible_files(request.user) if e.role == permissions.OWNER]
+    own = [e for e in sharing.visible_files(request.user) if e.role == permissions.OWNER and not is_hidden(e.path)]
     own.sort(key=lambda e: e.file.updated_at, reverse=True)
     return render(request, "web/lists.html", {"own": own})
 
@@ -351,6 +351,8 @@ def _search_results(user, query: str, tag: str, folder: str) -> dict:
     if query and not tag and not folder:
         words = query.casefold().split()
         for entry in sharing.visible_files(user):
+            if is_hidden(entry.path):
+                continue
             name = entry.file.name.removesuffix(".list")
             if all(w in name.casefold() for w in words):
                 lists.append(entry)
@@ -364,6 +366,7 @@ def _search_results(user, query: str, tag: str, folder: str) -> dict:
             "tags": hit.tags[:3],
         }
         for hit in hits
+        if not is_hidden(hit.entry.path)
     ]
     recent = not (query or tag or folder)
     return {"lists": lists, "notes": notes, "recent": recent, "count": len(lists) + len(notes)}
@@ -447,7 +450,7 @@ def _shared_name(title: str, text: str) -> str:
 
 @login_required
 def tags(request):
-    ids = [e.file.id for e in sharing.visible_files(request.user, kinds=(File.Kind.NOTE,))]
+    ids = [e.file.id for e in sharing.visible_files(request.user, kinds=(File.Kind.NOTE,)) if not is_hidden(e.path)]
     rows = (
         Tag.objects.filter(file_id__in=ids)
         .values("key")
@@ -473,7 +476,7 @@ def notes_home(request):
     own = [
         e
         for e in sharing.visible_files(request.user, kinds=(File.Kind.NOTE, File.Kind.ATTACHMENT))
-        if e.role == permissions.OWNER
+        if e.role == permissions.OWNER and not is_hidden(e.path)
     ]
     own.sort(key=lambda e: e.file.updated_at, reverse=True)
     try:
@@ -521,7 +524,7 @@ def shared(request):
     entries = sharing.visible_files(user, kinds=(File.Kind.LIST, File.Kind.NOTE, File.Kind.ATTACHMENT))
     people: dict[str, dict[str, int]] = {}
     for entry in entries:
-        if entry.role != permissions.OWNER:
+        if entry.role != permissions.OWNER and not is_hidden(entry.path):
             c = people.setdefault(entry.file.owner.username, {"list": 0, "note": 0, "attachment": 0})
             c[entry.file.kind] += 1
     for _, path in sharing.addable_folders(user):
@@ -571,7 +574,7 @@ def _folder_page(request, folder: str):
             counts.setdefault(path[len(prefix) :].split("/", 1)[0], {"list": 0, "note": 0})
     lists_here, notes_here = [], []
     for entry in entries:
-        if not entry.path.startswith(prefix):
+        if not entry.path.startswith(prefix) or is_hidden(entry.path):
             continue
         rest = entry.path[len(prefix) :]
         if "/" in rest:

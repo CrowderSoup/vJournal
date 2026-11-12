@@ -10,7 +10,7 @@ from apps.files import permissions, sharing
 from apps.files.models import File, NoteMeta
 from apps.files.notes import note_title
 from apps.files.paths import SHARED_ROOT
-from apps.web.titles import display_title
+from apps.web.titles import display_title, is_hidden
 
 # Recent notes and lists in the drawer. Twelve rows, plus the tabs and the
 # footer, is as much as a phone shows without the drawer becoming a long list.
@@ -43,11 +43,11 @@ class Shell:
 
     @cached_property
     def _lists(self) -> list[sharing.Entry]:
-        return sharing.visible_files(self.user)
+        return [e for e in sharing.visible_files(self.user) if not is_hidden(e.path)]
 
     @cached_property
     def _notes(self) -> list[sharing.Entry]:
-        return sharing.visible_files(self.user, kinds=(File.Kind.NOTE,))
+        return [e for e in sharing.visible_files(self.user, kinds=(File.Kind.NOTE,)) if not is_hidden(e.path)]
 
     @cached_property
     def _own_lists(self) -> list[sharing.Entry]:
