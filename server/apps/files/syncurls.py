@@ -10,6 +10,7 @@ urlpatterns = [
     path("api/files/<uuid:file_id>", syncapi.file),
     path("api/files/<uuid:file_id>/revisions/<int:number>", syncapi.revision),
     path("api/files/<uuid:file_id>/tags", syncapi.file_tags),
+    path("api/files/<uuid:file_id>/related", syncapi.related),
     path("api/devices", syncapi.devices),
     path("api/pins", syncapi.pin_list),
     path("api/devices/<uuid:device_id>", syncapi.device),

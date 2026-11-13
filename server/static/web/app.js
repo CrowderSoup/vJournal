@@ -853,3 +853,45 @@ window.addEventListener("vjournal:problem", (event) => {
   line.textContent = event.detail;
   box.append(line);
 });
+
+// --- a note's side panel ------------------------------------------------------------
+// Closed until asked for (the panel button, or Escape to close). Notes
+// like this one come from the server when it first opens: that asks the
+// embedding model, so it isn't done for every page.
+(() => {
+  const panel = document.querySelector("[data-side-panel]");
+  const toggle = document.querySelector("[data-panel-toggle]");
+  if (!panel || !toggle) return;
+  document.body.classList.add("panelled");
+  toggle.hidden = false;
+  let asked = false;
+  const set = (open) => {
+    panel.classList.toggle("open", open);
+    toggle.setAttribute("aria-expanded", String(open));
+    if (open && !asked) {
+      asked = true;
+      fetch(panel.dataset.relatedUrl, { headers: { Accept: "application/json" } })
+        .then((r) => (r.ok ? r.json() : { similar: [] }))
+        .then(({ similar }) => {
+          if (!similar.length) return;
+          const list = panel.querySelector("[data-related-list]");
+          for (const note of similar) {
+            const a = document.createElement("a");
+            a.className = "row-link";
+            a.href = note.url;
+            a.innerHTML = '<span class="badge"><svg class="i sm"><use href="#i-note"/></svg></span><span class="text"><span class="title"></span></span>';
+            a.querySelector(".title").textContent = note.title;
+            list.append(a);
+          }
+          panel.querySelector("[data-related]").hidden = false;
+        })
+        .catch(() => {});
+    }
+    if (open) panel.querySelector("[data-panel-close]")?.focus();
+  };
+  toggle.addEventListener("click", () => set(!panel.classList.contains("open")));
+  panel.querySelector("[data-panel-close]")?.addEventListener("click", () => { set(false); toggle.focus(); });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && panel.classList.contains("open")) { set(false); toggle.focus(); }
+  });
+})();

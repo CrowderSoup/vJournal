@@ -6,6 +6,18 @@ use serde::{de::DeserializeOwned, Serialize};
 use std::{sync::Arc, time::Duration};
 use thiserror::Error;
 use url::Url;
+
+/// `GET api/files/{id}/related`.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct Related {
+    pub files: Vec<RelatedFile>,
+}
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct RelatedFile {
+    pub id: String,
+    pub path: String,
+    pub title: String,
+}
 use vj_model::{
     pins::HomePins, ChangeBatch, Device, DeviceAck, DeviceCode, DeviceState, Document, FileMeta,
     Snapshot, Token, WriteRequest,
@@ -308,6 +320,15 @@ impl Client {
                     .json(&Body { add, remove }),
             )
             .await?,
+        )
+        .await
+    }
+    /// Notes close in meaning to this note, closest first
+    /// (`GET api/files/{id}/related`): the server has the embeddings.
+    pub async fn related(&self, id: &str) -> Result<Related, ApiError> {
+        Self::decode(
+            self.send(self.request(Method::GET, &format!("api/files/{id}/related"))?)
+                .await?,
         )
         .await
     }

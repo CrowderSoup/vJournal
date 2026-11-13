@@ -660,3 +660,8 @@ dialog.sheet::before {
 .notice p {
   margin: 0;
 }
+
+/* The editor's toolbar sticks under the note's own sticky top bar. */
+.main .editor-live {
+  --toolbar-top: 60px;
+}

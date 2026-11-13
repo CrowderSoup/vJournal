@@ -42,3 +42,28 @@
 .editor-live .cm-table { border-collapse: collapse; font-family: var(--font-ui); font-size: 0.92rem; margin: 0.4em 0 0.8em; }
 .editor-live .cm-table th, .editor-live .cm-table td { border: 1px solid var(--line); padding: 6px 10px; text-align: left; }
 .editor-live .cm-table th { background: var(--paper-2); }
+
+/* The formatting toolbar (@vjournal/editor's toolbar.ts). CodeMirror keeps
+   it stuck to the top of the note while you scroll; --toolbar-top is how
+   far down that is, under a host's own sticky bar. */
+.editor-live .cm-panels { background: transparent; border: 0; z-index: 3; }
+.editor-live .cm-panels-top { top: var(--toolbar-top, 0px) !important; border-bottom: 0; }
+.editor-live .cm-toolbar {
+  display: flex; gap: 2px; padding: 6px; overflow-x: auto; scrollbar-width: none;
+  background: color-mix(in srgb, var(--card) 92%, transparent); backdrop-filter: blur(8px);
+  border-bottom: 1px solid var(--line-soft);
+}
+.editor-live .cm-tool {
+  flex: none; display: grid; place-items: center; width: 40px; height: 40px;
+  border: 0; border-radius: 10px; background: transparent; color: var(--ink-soft); cursor: pointer;
+}
+.editor-live .cm-tool:hover, .editor-live .cm-tool:focus-visible { background: var(--line-soft); color: var(--ink); outline: 0; }
+/* A phone: just above the keyboard, and only while typing. */
+@media (pointer: coarse) {
+  .editor-live .cm-panels-top {
+    position: fixed !important; top: auto !important; left: 0; right: 0; bottom: var(--keyboard, 0px);
+    display: none; z-index: 30;
+  }
+  .editor-live .cm-editor.cm-typing .cm-panels-top { display: block; }
+  .editor-live .cm-toolbar { justify-content: space-between; border-top: 1px solid var(--line); border-bottom: 0; padding: 4px 8px; }
+}

@@ -15,6 +15,7 @@ import {
   toggleBold,
   toggleCode,
   toggleItalic,
+  toolbar,
 } from "@vjournal/editor";
 
 const theme = EditorView.theme({
@@ -112,6 +113,7 @@ function extensions(textarea, { readonly = false, inline = false } = {}) {
     journalMarkdown(),
     livePreview({ remoteImages: true }),
     hostedEditor(host(textarea)),
+    toolbar(),
     history(),
     drawSelection(),
     dropCursor(),

@@ -22,6 +22,8 @@ export {
   type NoteHost,
   type OpenLink,
 } from './host';
+export { TOOLS, toolbar } from './toolbar';
+export { cycleHeading, insertLink, toggleBullet, toggleTask } from './keys';
 export { frontmatterEnd, journalMarkdown } from './markdown';
 export {
   buildDecorations,

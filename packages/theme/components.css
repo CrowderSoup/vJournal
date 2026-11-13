@@ -483,3 +483,79 @@ img.file-preview {
     padding: 44px 52px 52px;
   }
 }
+
+/* A note's side panel: what links to it, what it links to, its
+   properties and notes like it. It slides in from the right, closed until
+   asked for; without JavaScript the web shows it under the note. */
+.side-panel {
+  display: grid;
+  gap: 22px;
+  align-content: start;
+  min-width: 0;
+}
+.side-panel-head {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.side-panel-head h2 {
+  margin: 0;
+  font-size: 1.05rem;
+}
+.panelled .side-panel-head {
+  display: flex;
+}
+.panelled .side-panel {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 40;
+  width: min(380px, 92vw);
+  overflow-y: auto;
+  padding: 16px 16px calc(24px + env(safe-area-inset-bottom, 0px));
+  background: var(--paper-2);
+  border-left: 1px solid var(--line);
+  box-shadow: var(--shadow-lg);
+  transform: translateX(100%);
+  visibility: hidden;
+  transition:
+    transform 0.2s ease,
+    visibility 0.2s;
+}
+.panelled .side-panel.open {
+  transform: none;
+  visibility: visible;
+}
+.side-block {
+  display: grid;
+  gap: 8px;
+}
+.side-block > .label {
+  margin: 0;
+  padding: 0 4px;
+}
+.props {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px 12px;
+  margin: 0;
+  padding: 12px 14px;
+}
+.props dt {
+  color: var(--ink-soft);
+  font-weight: 650;
+}
+.props dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Typing in a note on a phone: the formatting toolbar takes the bottom of
+   the screen, above the keyboard, so the app's own bar steps aside. */
+@media (pointer: coarse) {
+  body:has(.cm-editor.cm-typing) .bottombar {
+    display: none;
+  }
+}

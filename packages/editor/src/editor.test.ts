@@ -382,3 +382,37 @@ test('an image is a label unless the host asks for remote images', () => {
   assert.equal(shown.remote, true);
   assert.equal(shown.src, 'https://example.com/cat.png');
 });
+
+test('the toolbar turns lines into headings, bullets and checkboxes, and back', async () => {
+  const { cycleHeading, toggleBullet, toggleTask, insertLink } =
+    await import('./keys');
+  const run = (cmd: StateCommand, doc: string, from = 0, to = from) => {
+    let state = EditorState.create({
+      doc,
+      selection: EditorSelection.range(from, to),
+    });
+    cmd({
+      state,
+      dispatch: (tr: Transaction) => {
+        state = tr.state;
+      },
+    });
+    return state;
+  };
+  const text = (cmd: StateCommand, doc: string, from = 0, to = from) =>
+    run(cmd, doc, from, to).doc.toString();
+  assert.equal(text(cycleHeading, 'Plan'), '# Plan');
+  assert.equal(text(cycleHeading, '# Plan'), '## Plan');
+  assert.equal(text(cycleHeading, '### Plan'), 'Plan');
+  assert.equal(text(cycleHeading, '- [ ] Plan'), '# Plan');
+  assert.equal(text(toggleBullet, 'a\nb', 0, 3), '- a\n- b');
+  assert.equal(text(toggleBullet, '- a'), 'a');
+  assert.equal(text(toggleBullet, '  - [x] a'), '  - a');
+  assert.equal(text(toggleTask, 'milk'), '- [ ] milk');
+  assert.equal(text(toggleTask, '- milk'), '- [ ] milk');
+  assert.equal(text(toggleTask, '- [x] milk'), 'milk');
+  assert.equal(text(insertLink, 'see Plan', 4, 8), 'see [[Plan]]');
+  const empty = run(insertLink, 'see ', 4);
+  assert.equal(empty.doc.toString(), 'see [[]]');
+  assert.equal(empty.selection.main.head, 6);
+});

@@ -258,3 +258,13 @@ def test_a_file_has_a_page_with_its_tags_and_the_notes_its_in(me, client, avery,
     assert "Home base" not in page and "#travel" not in page and 'name="add"' not in page
     assert client.post(f"/f/{pic.id}/", {"add": "x"}).status_code == 403
     assert me.get(f"/f/{file('Home.md').id}/").status_code == 404
+
+
+def test_the_side_panel_asks_for_similar_notes(me, vault, monkeypatch):
+    from apps.files import semantic
+
+    plan = file("Plan.md")
+    monkeypatch.setattr(semantic, "similar", lambda f, ids, limit=5: [plan.id] if plan.id in ids else [])
+    found = me.get(f"/n/{file('Home.md').id}/related").json()
+    assert found == {"similar": [{"title": "Plan", "url": f"/n/{plan.id}/"}]}
+    assert me.get(f"/n/{file('pic.png').id}/related").status_code == 404

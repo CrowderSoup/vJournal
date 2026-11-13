@@ -37,6 +37,7 @@ urlpatterns = [
     path("n/<uuid:file_id>/", views.note_detail, name="note"),
     path("n/<uuid:file_id>/edit", views.note_edit, name="note-edit"),
     path("n/<uuid:file_id>/link", views.note_link, name="note-link"),
+    path("n/<uuid:file_id>/related", views.note_related, name="note-related"),
     path("n/<uuid:file_id>/preview", views.note_preview, name="note-preview"),
     path("n/<uuid:file_id>/move", views.note_move, name="note-move"),
     path("n/<uuid:file_id>/delete", views.note_delete, name="note-delete"),

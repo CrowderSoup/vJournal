@@ -5,16 +5,13 @@
     <a class="round" href="{{ back_url }}" data-back aria-label="Back"><svg class="i"><use href="#i-back"/></svg></a>
     <span class="title muted" style="font-weight:600">{% if crumbs %}{{ crumbs|last|first }}{% else %}Notes{% endif %}</span>
     {% if can_edit %}<a class="round" href="{% url 'note-edit' entry.file.id %}" data-edit aria-label="Edit" accesskey="e"><svg class="i"><use href="#i-edit"/></svg></a><button class="btn" type="submit" form="editor" data-save disabled hidden>Saved</button>{% endif %}
+    <button class="round" type="button" data-panel-toggle aria-controls="side-panel" aria-expanded="false" aria-label="Links, properties and notes like this" hidden><svg class="i"><use href="#i-panel"/></svg></button>
     <details class="sheet">
       <summary class="round" aria-label="About this note"><svg class="i"><use href="#i-more"/></svg></summary>
       <div class="sheet-panel" role="dialog" aria-label="About this note">
         {% if outline %}
           <p class="sheet-title">On this page</p>
           <nav class="outline">{% for h in outline %}<a class="depth-{{ h.depth }}" href="#{{ h.id }}" data-close-sheet>{{ h.text }}</a>{% endfor %}</nav>
-        {% endif %}
-        {% if properties %}
-          <p class="sheet-title">Properties</p>
-          <dl class="props">{% for key, value in properties %}<dt>{{ key }}</dt><dd>{{ value|default:"—" }}</dd>{% endfor %}</dl>
         {% endif %}
         <div class="sheet-actions">
           <form method="post" action="{% url 'toggle-pin' entry.file.id %}">{% csrf_token %}<button class="btn quiet{% if pinned %} pinned{% endif %}" type="submit"><svg class="i"><use href="#i-pin"/></svg>{% if pinned %}Unpin from home{% else %}Pin to home{% endif %}</button></form>
@@ -59,8 +56,12 @@
       {% include "web/_note_editor.html" %}
     </article>
 
-    <aside class="rail" aria-label="Links">
-      <section class="rail-block">
+    <aside class="rail side-panel" id="side-panel" aria-label="About this note" data-side-panel data-related-url="{% url 'note-related' entry.file.id %}">
+      <div class="side-panel-head">
+        <h2>About this note</h2>
+        <button class="round" type="button" data-panel-close aria-label="Close"><svg class="i"><use href="#i-close"/></svg></button>
+      </div>
+      <section class="side-block">
         <h2 class="label">Linked from {% if backlinks.backlinks %}{{ backlinks.backlinks|length }}{% if backlinks.more %}+{% endif %} note{{ backlinks.backlinks|length|pluralize }}{% endif %}</h2>
         {% if backlinks.backlinks %}
           <div class="card">{% for source in backlinks.backlinks %}
@@ -76,9 +77,19 @@
         {% endif %}
       </section>
       {% if links_out %}
-        <section class="rail-block">
+        <section class="side-block">
           <h2 class="label">Links to</h2>
           <div class="tags">{% for link in links_out %}<a class="chip plain" href="{% url 'note' link.id %}">{{ link.title }}</a>{% endfor %}</div>
+        </section>
+      {% endif %}
+      <section class="side-block" data-related hidden>
+        <h2 class="label">Like this</h2>
+        <div class="card" data-related-list></div>
+      </section>
+      {% if properties %}
+        <section class="side-block">
+          <h2 class="label">Properties</h2>
+          <dl class="props card">{% for key, value in properties %}<dt>{{ key }}</dt><dd>{{ value|default:"—" }}</dd>{% endfor %}</dl>
         </section>
       {% endif %}
     </aside>

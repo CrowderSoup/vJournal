@@ -45,7 +45,7 @@
   --gutter: 16px;
   --bar-h: 64px;
   --bar-gap: calc(24px + env(safe-area-inset-bottom, 0px));
-  --content: 44rem;
+  --content: 52rem;
 }
 
 @media (prefers-color-scheme: dark) {

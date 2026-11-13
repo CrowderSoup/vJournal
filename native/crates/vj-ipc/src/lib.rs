@@ -68,6 +68,11 @@ pub enum Call {
         #[serde(default)]
         remove: Vec<String>,
     },
+    /// Notes close in meaning to this note, from the server (it has the
+    /// embeddings): `[{id, path, title}]`. 503 when it can't be reached.
+    Related {
+        path: String,
+    },
     /// A free place for a new attachment named `name` ("Notes/beach 2.jpg"
     /// when "beach.jpg" is taken, here or on the server), and where that is
     /// on this computer. For the app shell, which writes the file there.
