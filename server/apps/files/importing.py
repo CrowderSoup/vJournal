@@ -28,8 +28,12 @@ layout (Daily/2026/11/10.md) is named by its date (2026-11-10.md).
 Links in the imported notes that meant a renamed file are rewritten to its
 new name, so they keep working.
 
+A name with characters vJournal doesn't allow (Obsidian allows ? and ")
+loses them: "What is the open web?.md" comes in as "What is the open
+web.md", and links to it are rewritten.
+
 Left alone: .obsidian/, .trash/, and anything else starting with a dot;
-symlinks; and names vJournal can't store (see models.validate_name).
+symlinks; and names vJournal can't store even cleaned up (see models.validate_name).
 """
 
 from __future__ import annotations
@@ -44,7 +48,7 @@ from django.core.exceptions import ValidationError
 
 from . import flatten, listfmt, names, notefmt, notes
 from .models import File, Folder, Revision, validate_name
-from .normalize import RELINK_OP, retarget
+from .normalize import RELINK_OP, clean_name, retarget
 from .services import LIST_SUFFIX, sha256
 from .storage import get_store, revision_key
 from .syncjournal import sync_atomic
@@ -145,7 +149,18 @@ def _target(path: str) -> tuple[str, str]:
     if root and (m := _OLD_DAILY.match(path.removeprefix(root + "/"))) and path.startswith(root + "/"):
         return root, f"{m[1]}-{m[2]}-{m[3]}.md"
     folder_path, _, name = path.rpartition("/")
-    return folder_path, name
+    folder_path = "/".join(_usable_name(part) or part for part in folder_path.split("/")) if folder_path else ""
+    return folder_path, _usable_name(name) or name
+
+
+def _usable_name(name: str) -> str | None:
+    """`name`, or a version vJournal can store when other apps allow what
+    vJournal doesn't ("What is the open web?.md" -> "What is the open
+    web.md"), or None if there's none."""
+    if not _bad_name(name):
+        return name
+    cleaned = clean_name("".join(c for c in name if ord(c) >= 32))
+    return cleaned if not _bad_name(cleaned) else None
 
 
 def _as_list(path: str, data: bytes) -> bytes | None:
@@ -171,7 +186,7 @@ def _import_list(owner, path, data, full, live, report, imported, mtimes, *, dry
     written by hand finds it."""
     source = sha256(full.read_bytes())
     stem, _ = names.split(path.rsplit("/", 1)[-1])
-    name = stem + LIST_SUFFIX
+    name = _usable_name(stem + LIST_SUFFIX) or stem + LIST_SUFFIX
     if _already_there(live, name, data, kinds=(File.Kind.LIST,), source=source):
         report.unchanged += 1
         return
@@ -281,7 +296,7 @@ def _scan(root: Path) -> tuple[dict[str, Path], list[tuple[str, str]]]:
             if name.startswith("."):
                 continue  # .obsidian, .trash, .git, ...
             rel = f"{rel_dir}/{name}" if rel_dir else name
-            if why := ("a symlink" if (here / name).is_symlink() else _bad_name(name)):
+            if why := ("a symlink" if (here / name).is_symlink() else _unusable(name)):
                 skipped.append((rel, why))
                 continue
             keep.append(name)
@@ -296,11 +311,16 @@ def _scan(root: Path) -> tuple[dict[str, Path], list[tuple[str, str]]]:
                 skipped.append((rel, "a symlink"))
             elif not full.is_file():
                 skipped.append((rel, "not a regular file"))
-            elif why := _bad_name(name):
+            elif why := _unusable(name):
                 skipped.append((rel, why))
             else:
                 files[rel] = full
     return files, skipped
+
+
+def _unusable(name: str) -> str | None:
+    """Why a file or folder can't come in under any name, or None."""
+    return _bad_name(name) if _usable_name(name) is None else None
 
 
 def _bad_name(name: str) -> str | None:

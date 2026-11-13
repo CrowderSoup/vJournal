@@ -83,7 +83,7 @@ def plan(owner, renames: dict[str, str] | None = None) -> Report:
     for folder in sorted(folders, key=lambda f: paths[f.pk]):
         if _BANNED.search(folder.name):
             siblings = {f.name.lower() for f in folders if f.parent_id == folder.parent_id and f.pk != folder.pk}
-            name = _numbered(_clean(folder.name), siblings)
+            name = _numbered(clean_name(folder.name), siblings)
             report.folders.append(FolderRename(folder=folder, old_path=paths[folder.pk], name=name))
 
     files = sorted(
@@ -105,7 +105,7 @@ def plan(owner, renames: dict[str, str] | None = None) -> Report:
             folder, name = daily_folder, f"{m[1]}-{m[2]}-{m[3]}.md"
             why.append("daily note named by its date")
         if _BANNED.search(name):
-            name = _clean(name)
+            name = clean_name(name)
             why.append("characters names can't have")
         return folder, name, why
 
@@ -203,7 +203,9 @@ def retarget(text: str, found: list) -> str:
     return text
 
 
-def _clean(name: str) -> str:
+def clean_name(name: str) -> str:
+    """A name vJournal can store: ": " and "|" become " - ", other characters
+    it doesn't allow go, and an empty stem is "Untitled"."""
     stem, suffix = names.split(name)
     stem = re.sub(r"\s*[:|]\s*", " - ", stem)
     stem = re.sub(r"\s+", " ", _BANNED.sub("", stem)).strip(" -")
