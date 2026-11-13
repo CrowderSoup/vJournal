@@ -371,3 +371,25 @@ def test_the_command(aaron, vault):
         call_command("import_notes", str(vault), owner="nobody", stdout=out, stderr=err)
     with pytest.raises(CommandError, match="isn't a folder"):
         call_command("import_notes", str(vault / "nope"), owner="aaron", stdout=out, stderr=err)
+
+
+def test_names_other_apps_allow_are_cleaned_and_linked(aaron, tmp_path):
+    root = tmp_path / "Vault"
+    write(root, "Posts/What is the open web?.md", b"# Open web\n")
+    write(root, "Q3: plans/Goals.md", b"# Goals\n")
+    write(root, "Index.md", b'See [[What is the open web?]] and [[Posts/What is the open web?|this]].\n')
+
+    report = import_folder(root, aaron)
+
+    assert not report.skipped
+    assert "Posts/What is the open web?.md -> Posts/What is the open web.md" in report.renamed
+    names = set(File.objects.filter(owner=aaron).values_list("name", flat=True))
+    assert names == {"What is the open web.md", "Goals.md", "Index.md"}
+    goals = File.objects.get(owner=aaron, name="Goals.md")
+    assert Tag.objects.filter(file=goals, name="q3-plans").exists()
+    index = File.objects.get(owner=aaron, name="Index.md")
+    text = get_store().get(index.storage_key).decode()
+    assert text == "See [[What is the open web]] and [[What is the open web|this]].\n"
+    assert not Link.objects.filter(source=index, target=None).exists()
+    # And it's still safe to run twice.
+    assert import_folder(root, aaron).created == []
