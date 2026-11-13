@@ -900,6 +900,11 @@ def note_detail(request, file_id):
             "path_without_md": entry.path.removesuffix(".md"),
             "from_list": _from_list(request.user, file),
             "pinned": pins.is_pinned(request.user, file.id),
+            # The page is the editor (app.js mounts it over the rendered
+            # note), read-only for readers, as in the native app.
+            "text": text,
+            "revision": file.revision,
+            "title_in_text": _opens_with_title(text, title),
         },
     )
 
@@ -927,7 +932,7 @@ def note_edit(request, file_id):
         except ValueError:
             base = -1
         try:
-            editing.update_note(request.user, file.id, text, base_revision=base)
+            state = editing.update_note(request.user, file.id, text, base_revision=base)
         except services.Conflict as exc:
             file.refresh_from_db()
             theirs = get_store().get(file.storage_key).decode("utf-8", errors="replace")
@@ -947,7 +952,10 @@ def note_edit(request, file_id):
         # The note page edits in place. A redirect would push /edit onto
         # history, and Back would return to the editor.
         if request.headers.get("X-Requested-With") == FETCH_HEADER:
-            return HttpResponse(status=204)
+            # The note page keeps editing: it needs the revision it now holds.
+            saved = HttpResponse(status=204)
+            saved["X-Revision"] = str(state.revision)
+            return saved
         return redirect("note", file_id=file.id)
     text = get_store().get(file.storage_key).decode("utf-8", errors="replace")
     return _editor_page(request, entry, text, file.revision)
@@ -1106,6 +1114,18 @@ def _editable_note(request, file_id) -> sharing.Entry:
         raise Http404
     role = permissions.file_role(request.user, file)
     return sharing.Entry(file=file, path=display_path(request.user, file), role=role)
+
+
+_FIRST_HEADING = re.compile(r"\A\s*#[ \t]+(.*?)[ \t#]*$", re.MULTILINE)
+
+
+def _opens_with_title(text: str, title: str) -> bool:
+    """Whether the note's text starts with "# <its title>", so the page
+    shouldn't show the title again above the editor. The native app's
+    opensWithTitle does the same."""
+    body = text[notefmt.split_frontmatter(text)[1] :]
+    m = _FIRST_HEADING.match(body)
+    return bool(m) and m.group(1).strip().casefold() == title.strip().casefold()
 
 
 def _without_title_heading(html: str, title: str):

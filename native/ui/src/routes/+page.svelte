@@ -8,6 +8,7 @@
   import { TABS, sidebarMore, tabOf, tabTree, type Tab } from '#lib/tabs.ts';
   import { ftsQuery } from '#lib/list.ts';
   import { noteHost } from '#lib/host.ts';
+  import { opensWithTitle } from '#lib/title.ts';
   import {
     CHANGES,
     KINDS,
@@ -1085,7 +1086,8 @@
             {#if folderOf(note.path).length}<p class="crumbs">
                 {folderOf(note.path).join(' / ')}
               </p>{/if}
-            <h1>{title}</h1>
+            <!-- The note opens with its title as a heading: don't show it twice. -->
+            {#if !opensWithTitle(note.content, title)}<h1>{title}</h1>{/if}
             <div class="tags">
               {#if current?.kind === 'list'}<span class="chip"
                   ><Icon name="list" size="sm" />List</span

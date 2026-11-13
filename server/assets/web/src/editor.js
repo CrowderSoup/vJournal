@@ -81,8 +81,16 @@ function host(textarea) {
   };
 }
 
-function extensions(textarea) {
+// On the note page the editor sits in the paper, which has its own padding.
+const bare = EditorView.theme({
+  ".cm-content": { padding: "4px 0 48px", minHeight: "40vh" },
+});
+
+function extensions(textarea, { readonly = false, inline = false } = {}) {
   return [
+    ...(inline ? [bare] : []),
+    EditorState.readOnly.of(readonly),
+    EditorView.editable.of(!readonly),
     journalMarkdown(),
     livePreview({ remoteImages: true }),
     hostedEditor(host(textarea)),
@@ -118,7 +126,9 @@ function extensions(textarea) {
   ];
 }
 
-export function mount(textarea) {
+// options.readonly: someone who can only read the note (links still open).
+// options.inline: on the note page, inside its paper.
+export function mount(textarea, options = {}) {
   const host = document.createElement("div");
   host.className = "editor-live";
   textarea.before(host);
@@ -126,7 +136,7 @@ export function mount(textarea) {
   try {
     view = new EditorView({
       parent: host,
-      state: EditorState.create({ doc: textarea.value, extensions: extensions(textarea) }),
+      state: EditorState.create({ doc: textarea.value, extensions: extensions(textarea, options) }),
     });
   } catch (error) {
     host.remove();

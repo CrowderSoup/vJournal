@@ -190,3 +190,39 @@ def test_the_editor_only_resolves_what_the_reader_can_open(client, avery, vault)
     assert client.get(url, {"to": "Home"}).status_code == 404  # not shared with avery
     assert client.get(url, {"to": "Deep/Inner"}).json()["kind"] == "note"
     assert client.get(f"/n/{file('Home.md').id}/link", {"to": "Plan"}).status_code == 404
+
+
+def test_the_note_page_is_the_editor(me, vault):
+    home = file("Home.md")
+    page = me.get(f"/n/{home.id}/").content.decode()
+    assert 'data-inline' in page and "data-readonly" not in page
+    assert f'name="base_revision" value="{home.revision}"' in page
+    assert "Go to [[Plan]]. ![[pic.png]]" in page  # the text, for the editor
+    assert 'data-save' in page
+    # A save from the page says which revision the note is at now.
+    saved = me.post(
+        f"/n/{home.id}/edit",
+        {"text": "new", "base_revision": home.revision},
+        headers={"X-Requested-With": "fetch"},
+    )
+    assert saved.status_code == 204
+    assert saved["X-Revision"] == str(home.revision + 1)
+
+
+def test_a_reader_gets_the_editor_read_only(client, avery, vault):
+    sharing.share(vault, Folder.objects.get(owner=vault, name="Projects", parent=None), "avery", "read")
+    client.force_login(avery)
+    page = client.get(f"/n/{file('Plan.md').id}/").content.decode()
+    assert "data-readonly" in page and "data-save" not in page
+    assert "base_revision" not in page
+
+
+def test_the_title_isnt_shown_twice_over_the_editor():
+    from apps.web.views import _opens_with_title
+
+    assert _opens_with_title("# Trip notes\n\nText", "Trip notes")
+    assert _opens_with_title("\n# trip NOTES ##\n", "Trip notes")
+    assert _opens_with_title("---\ntags: [a]\n---\n# Plan\n", "Plan")
+    assert not _opens_with_title("Text\n# Plan", "Plan")
+    assert not _opens_with_title("## Plan", "Plan")
+    assert not _opens_with_title("# Plans", "Plan")

@@ -4,7 +4,7 @@
   <div class="topbar">
     <a class="round" href="{{ back_url }}" data-back aria-label="Back"><svg class="i"><use href="#i-back"/></svg></a>
     <span class="title muted" style="font-weight:600">{% if crumbs %}{{ crumbs|last|first }}{% else %}Notes{% endif %}</span>
-    {% if can_edit %}<a class="round" href="{% url 'note-edit' entry.file.id %}" data-edit aria-label="Edit" accesskey="e"><svg class="i"><use href="#i-edit"/></svg></a>{% endif %}
+    {% if can_edit %}<a class="round" href="{% url 'note-edit' entry.file.id %}" data-edit aria-label="Edit" accesskey="e"><svg class="i"><use href="#i-edit"/></svg></a><button class="btn" type="submit" form="editor" data-save disabled hidden>Saved</button>{% endif %}
     <details class="sheet">
       <summary class="round" aria-label="About this note"><svg class="i"><use href="#i-more"/></svg></summary>
       <div class="sheet-panel" role="dialog" aria-label="About this note">
@@ -48,14 +48,15 @@
       <header class="note-head">
         {% if from_list %}<a class="from-list" href="{% url 'list' from_list.id %}"><svg class="i"><use href="#i-list"/></svg><span>{{ from_list.title }}{% if from_list.item %} · {{ from_list.item }}{% endif %}</span></a>{% endif %}
         {% if crumbs %}<p class="crumbs" style="padding:0">{% for crumb, url in crumbs %}{% if not forloop.first %} / {% endif %}<a href="{{ url }}">{{ crumb }}</a>{% endfor %}</p>{% endif %}
-        <h1>{{ title }}</h1>
+        <h1{% if title_in_text %} data-title-in-text{% endif %}>{{ title }}</h1>
         <div class="tags">
           {% for name in tags %}<a class="tag" href="{% url 'search' %}?tag={{ name|urlencode }}">#{{ name }}</a>{% endfor %}
           <span class="chip plain"><time datetime="{{ entry.file.updated_at|date:'c' }}">Edited {{ entry.file.updated_at|date:"M j, Y" }}</time></span>
           {% if entry.role == "read" %}<span class="chip copper">Read-only · {{ entry.file.owner.username }}'s</span>{% elif entry.role == "edit" %}<span class="chip copper">{{ entry.file.owner.username }}'s</span>{% endif %}
         </div>
       </header>
-      <div class="note">{{ html|safe }}</div>
+      <div class="note" data-rendered>{{ html|safe }}</div>
+      {% include "web/_note_editor.html" %}
     </article>
 
     <aside class="rail" aria-label="Links">

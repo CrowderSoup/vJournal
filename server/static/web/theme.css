@@ -637,5 +637,55 @@ button.chip {
   border-radius: 6px;
   padding: 1px 6px;
 }
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 48px;
+  padding: 0 18px;
+  border-radius: 14px;
+  border: 1px solid transparent;
+  background: var(--teal);
+  color: var(--on-teal);
+  font: inherit;
+  font-weight: 700;
+  text-decoration: none;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.btn:hover:not(:disabled) {
+  background: var(--teal-strong);
+}
+.btn:disabled {
+  background: var(--line-soft);
+  color: var(--ink-subtle);
+  cursor: default;
+}
+.btn.quiet {
+  background: var(--card);
+  color: var(--ink);
+  border-color: var(--line);
+}
+.btn.quiet:hover:not(:disabled) {
+  background: var(--card);
+  border-color: var(--teal);
+  color: var(--teal);
+}
+.btn.danger {
+  background: var(--card);
+  color: var(--danger);
+  border-color: var(--line);
+}
+.btn.danger:hover:not(:disabled) {
+  background: var(--danger-soft);
+}
+.btn.solid-danger {
+  background: var(--danger);
+  color: var(--card);
+}
+.btn.wide {
+  width: 100%;
+}
 
 /* ../../../packages/theme/theme.css */

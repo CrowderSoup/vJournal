@@ -187,7 +187,7 @@ button.chip {
   cursor: pointer;
 }
 .chip.pick:has(input:checked),
-.chip.pick[aria-checked='true'],
+.chip.pick[aria-checked="true"],
 .chip.pick.on {
   color: var(--teal);
   background: var(--teal-soft);
@@ -254,8 +254,8 @@ button.chip {
   color: var(--teal);
 }
 /* A toggle that's on, like the pin on a pinned note. */
-.round[aria-pressed='true'],
-.round[aria-pressed='true']:hover {
+.round[aria-pressed="true"],
+.round[aria-pressed="true"]:hover {
   background: var(--teal);
   color: var(--on-teal);
 }
@@ -290,7 +290,7 @@ button.chip {
   cursor: text;
 }
 .searchbox input,
-.searchbox input[type='search'] {
+.searchbox input[type="search"] {
   appearance: none;
   flex: 1;
   min-width: 0;
@@ -308,8 +308,8 @@ button.chip {
 }
 .searchbox input:focus,
 .searchbox input:focus-visible,
-.searchbox input[type='search']:focus,
-.searchbox input[type='search']:focus-visible {
+.searchbox input[type="search"]:focus,
+.searchbox input[type="search"]:focus-visible {
   outline: 0;
   border: 0;
   box-shadow: none;
@@ -347,4 +347,56 @@ button.chip {
   border: 1px solid var(--line);
   border-radius: 6px;
   padding: 1px 6px;
+}
+
+/* Buttons. A disabled one (Saved) steps back. */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 48px;
+  padding: 0 18px;
+  border-radius: 14px;
+  border: 1px solid transparent;
+  background: var(--teal);
+  color: var(--on-teal);
+  font: inherit;
+  font-weight: 700;
+  text-decoration: none;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.btn:hover:not(:disabled) {
+  background: var(--teal-strong);
+}
+.btn:disabled {
+  background: var(--line-soft);
+  color: var(--ink-subtle);
+  cursor: default;
+}
+.btn.quiet {
+  background: var(--card);
+  color: var(--ink);
+  border-color: var(--line);
+}
+.btn.quiet:hover:not(:disabled) {
+  background: var(--card);
+  border-color: var(--teal);
+  color: var(--teal);
+}
+.btn.danger {
+  background: var(--card);
+  color: var(--danger);
+  border-color: var(--line);
+}
+.btn.danger:hover:not(:disabled) {
+  background: var(--danger-soft);
+}
+.btn.solid-danger {
+  background: var(--danger);
+  color: var(--card);
+}
+.btn.wide {
+  width: 100%;
 }

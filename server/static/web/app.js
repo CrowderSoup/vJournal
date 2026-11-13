@@ -427,12 +427,14 @@
 })();
 
 // --- editing a note ------------------------------------------------------------
-// Without this script the editor is a textarea that posts, at /edit. With it,
-// Edit on the note page swaps the editor in where you already are, so Back
-// still leaves the note. A direct visit to /edit (no JavaScript, or a new
-// tab) still posts, and a save replaces that history entry with the note.
-// editor.js, loaded with the form, draws the markdown as you type. The
-// textarea stays in the form and is what gets saved.
+// The note page is the editor, as in the native app: the server renders the
+// note, and this mounts the live editor over it (form[data-inline]), read-only
+// for readers. Save shows once something changed, and saving keeps you where
+// you are. Without this script the page is the rendered note, and Edit is a
+// textarea that posts, at /edit. A direct visit to /edit (a new tab, or a
+// conflict) still works that way, and a save replaces that history entry with
+// the note. editor.js draws the markdown as you type. The textarea stays in
+// the form and is what gets saved.
 let editorLoader = null;
 function loadEditor(src) {
   if (window.vjournalEditor) return Promise.resolve(window.vjournalEditor);
@@ -458,7 +460,9 @@ function loadEditor(src) {
   //   editing --saved--> (the note reloads)
   // A direct visit to /edit is standalone: there's no note to go back to, so
   // Cancel follows its link. body.editing is set exactly when not viewing or opening.
-  let mode = document.querySelector("body.editing form[data-editor]") ? "standalone" : "viewing";
+  let mode = document.querySelector("body.editing form[data-editor]")
+    ? "standalone"
+    : document.querySelector("form[data-inline]") ? "inline" : "viewing";
   const enter = (next) => {
     mode = next;
     document.body.classList.toggle("editing", next === "editing" || next === "standalone");
@@ -493,8 +497,11 @@ function loadEditor(src) {
     const tabs = document.querySelector("[data-tabs]");
     const draftNote = document.querySelector("[data-draft-note]");
     const key = `vjournal:draft:${form.dataset.editor}`;
-    const revision = form.dataset.revision;
-    const serverText = text.value;
+    let revision = form.dataset.revision;
+    let serverText = text.value;
+    const inline = form.hasAttribute("data-inline");
+    const readonly = form.hasAttribute("data-readonly");
+    const saveButton = inline ? document.querySelector("[data-save]") : null;
     const conflict = form.hasAttribute("data-conflict");
     const baseInput = form.querySelector("[name=base_revision]");
     const draftText = draftNote?.querySelector("[data-draft-text]");
@@ -505,6 +512,27 @@ function loadEditor(src) {
     // On a conflict, what's saved is their version. Everywhere else it's the
     // text the editor opened with.
     const savedText = () => conflict ? (document.querySelector("[data-theirs]")?.textContent ?? serverText) : serverText;
+
+    // Swap the rendered note for the live editor once it has mounted.
+    const showEditor = () => {
+      if (!inline) return;
+      form.hidden = false;
+      document.querySelector("[data-rendered]")?.setAttribute("hidden", "");
+      // The note opens with its title as a heading: don't show it twice.
+      document.querySelector("[data-title-in-text]")?.setAttribute("hidden", "");
+      document.querySelector("[data-edit]")?.setAttribute("hidden", "");
+      if (saveButton) saveButton.hidden = false;
+    };
+    if (readonly) {
+      loadEditor(form.dataset.editorScript).then((api) => {
+        if (signal.aborted) return;
+        try { live = api.mount(text, { readonly: true, inline: true }); } catch (_) { return; }
+        showEditor();
+        live.placeEnd(); // off the title, which would show its #
+      }).catch(() => {});
+      signal.addEventListener("abort", () => { live?.destroy(); live = null; });
+      return;
+    }
 
     const store = {
       get() { try { return JSON.parse(localStorage.getItem(key) || "null"); } catch (_) { return null; } },
@@ -535,12 +563,21 @@ function loadEditor(src) {
     }
     let timer;
     const flush = () => { clearTimeout(timer); remember(); };
+    let saving = false;
+    // Save, Saving… or Saved, as in the native app.
+    const showDirty = () => {
+      if (!saveButton) return;
+      const dirty = norm(text.value) !== norm(serverText) || String(baseInput?.value) !== String(revision);
+      saveButton.disabled = saving || !dirty;
+      saveButton.textContent = saving ? "Saving…" : dirty ? "Save" : "Saved";
+    };
     document.querySelector("[data-discard-draft]")?.addEventListener("click", () => {
       text.value = serverText;
       live?.setValue(serverText);
       if (baseInput) baseInput.value = revision;
       store.clear();
       draftNote.hidden = true;
+      showDirty();
       if (live) live.focusEnd(); else text.focus();
     }, { signal });
     document.querySelector("[data-keep-theirs]")?.addEventListener("click", (event) => {
@@ -560,6 +597,7 @@ function loadEditor(src) {
     text.addEventListener("input", () => {
       clearTimeout(timer);
       timer = setTimeout(remember, 400);
+      showDirty();
     }, { signal });
     // A phone can kill a hidden tab before the pause above has run.
     document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flush(); }, { signal });
@@ -572,9 +610,12 @@ function loadEditor(src) {
     };
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
+      if (inline && saving) return;
       submitting = true;
       live?.flush();
       flush();
+      saving = true;
+      showDirty();
       let resp;
       try {
         resp = await fetch(form.action, {
@@ -588,7 +629,21 @@ function loadEditor(src) {
       } catch (err) {
         if (err.name === "AbortError") return;
         submitting = false;
+        saving = false;
         form.submit(); // the request never landed; a normal post still works
+        return;
+      }
+      saving = false;
+      if (resp.status === 204 && inline && resp.headers.get("X-Revision")) {
+        // Saved: keep editing, from the revision the server now holds.
+        submitting = false;
+        revision = resp.headers.get("X-Revision");
+        form.dataset.revision = revision;
+        if (baseInput) baseInput.value = revision;
+        serverText = text.value;
+        store.clear();
+        if (draftNote) draftNote.hidden = true;
+        showDirty();
         return;
       }
       if (resp.status === 204) { showSavedNote(); return; }
@@ -597,7 +652,9 @@ function loadEditor(src) {
         if (html.includes("data-editor")) {
           submitting = false;
           main.innerHTML = html;
-          enter(mode); // still editing, or standalone: refresh body.editing
+          // From the note page: compare on the editor page's terms. Cancel
+          // then reloads the note.
+          enter(mode === "inline" ? "standalone" : mode); // refresh body.editing
           const title = main.querySelector("[data-editor-title]")?.getAttribute("data-editor-title");
           if (title) document.title = title;
           window.scrollTo(0, 0);
@@ -642,8 +699,15 @@ function loadEditor(src) {
     // phone, don't throw the keyboard up until they tap. Wait for the live
     // editor so the keyboard doesn't open on the textarea and then move.
     const coarse = matchMedia("(pointer: coarse)").matches;
+    // The note page opens to read: the cursor goes in on a tap, or straight
+    // away for a note just made (?edit=1).
+    const wantsFocus = !inline || new URLSearchParams(location.search).get("edit") === "1";
     const focusWriting = () => {
       if (signal.aborted) return;
+      showEditor();
+      showDirty();
+      // Off the title, which would show its # while the cursor is in it.
+      if (!wantsFocus) { live?.placeEnd(); return; }
       if (coarse) {
         live?.placeEnd();
         return;
@@ -657,12 +721,13 @@ function loadEditor(src) {
     if (form.dataset.editorScript) {
       loadEditor(form.dataset.editorScript).then((api) => {
         if (signal.aborted) return;
-        try { live = api.mount(text); }
+        try { live = api.mount(text, { inline }); }
         catch (_) { live = null; }
+        if (!live && inline) return; // keep the rendered note; Edit still works
         if (signal.aborted) { live?.destroy(); live = null; return; }
         focusWriting();
-      }).catch(() => focusWriting());
-    } else focusWriting();
+      }).catch(() => { if (!inline) focusWriting(); });
+    } else if (!inline) focusWriting();
     signal.addEventListener("abort", () => { live?.destroy(); live = null; });
 
     if (!tabs || !preview) return;
@@ -720,17 +785,23 @@ function loadEditor(src) {
   // Edit stays on this page. The link still goes to /edit without this script.
   document.addEventListener("click", (event) => {
     const link = event.target.closest("[data-edit]");
-    if (!link || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+    if (!link || mode !== "viewing" || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
     event.preventDefault();
     openEditor(link.href);
   });
 
   if (mode === "standalone") mountEditor(document.querySelector("form[data-editor]"));
+  if (mode === "inline") {
+    mountEditor(document.querySelector("form[data-inline]"));
+    // A new note lands on ?edit=1 (focused above). Drop the query, so a
+    // reload doesn't bring the keyboard up again.
+    if (new URLSearchParams(location.search).get("edit") === "1") history.replaceState(null, "", location.pathname);
+  }
 
   // A new note lands on ?edit=1. Drop the query before opening, so Back from
   // the note returns to where it was created, not to the editor.
   const editLink = document.querySelector("[data-edit]");
-  if (editLink && new URLSearchParams(location.search).get("edit") === "1") {
+  if (mode === "viewing" && editLink && new URLSearchParams(location.search).get("edit") === "1") {
     history.replaceState(null, "", location.pathname);
     openEditor(editLink.href);
   }
