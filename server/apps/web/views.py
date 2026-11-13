@@ -28,7 +28,7 @@ from django.urls import reverse
 from django.utils import timezone
 from django.utils.html import escape, strip_tags
 from django.utils.safestring import mark_safe
-from django.views.decorators.http import require_POST
+from django.views.decorators.http import require_GET, require_POST
 
 from apps.files import daily, editing, exporting, importing, uploads, item_notes, listfmt, notefmt, permissions, pins, reading, services, sharing
 from apps.files import search as note_search
@@ -951,6 +951,31 @@ def note_edit(request, file_id):
         return redirect("note", file_id=file.id)
     text = get_store().get(file.storage_key).decode("utf-8", errors="replace")
     return _editor_page(request, entry, text, file.revision)
+
+
+@login_required
+@require_GET
+def note_link(request, file_id):
+    """Where a link in this note goes, for the editor: {"url", "kind",
+    "image"}, resolved the way the note page resolves it, for whoever is
+    reading. 404 when it names nothing they can open."""
+    vault = reading.Vault.for_user(request.user)
+    entry = vault.entries.get(file_id)
+    if entry is None or entry.file.kind != File.Kind.NOTE:
+        raise Http404
+    target, _, subpath = request.GET.get("to", "").strip().partition("#")
+    linker = markdown.Linker.for_entries(vault.entries.values(), entry)
+    # [[#Heading]] is this note.
+    file = linker.resolve(target) if target else entry.file
+    if file is None:
+        raise Http404
+    return JsonResponse(
+        {
+            "url": linker.url(file, subpath),
+            "kind": file.kind,
+            "image": file.kind == File.Kind.ATTACHMENT and markdown.is_image(file),
+        }
+    )
 
 
 @login_required

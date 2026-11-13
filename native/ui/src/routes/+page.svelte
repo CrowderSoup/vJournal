@@ -7,6 +7,7 @@
   import Tree from '#lib/Tree.svelte';
   import { TABS, sidebarMore, tabOf, tabTree, type Tab } from '#lib/tabs.ts';
   import { ftsQuery } from '#lib/list.ts';
+  import { noteHost } from '#lib/host.ts';
   import {
     CHANGES,
     KINDS,
@@ -43,6 +44,8 @@
     setUnsaved,
     request,
     subscribe,
+    openExternal,
+    vaultImageUrl,
     type EmbeddedInfo,
     type LoginStep,
   } from '#lib/backend.ts';
@@ -254,6 +257,28 @@
       if (content === note.content) delete drafts[note.path];
       else drafts[note.path] = { note, buffer: content };
     }
+  }
+  /** Links and images in the open note, from this computer's vault. */
+  function hostFor(path: string) {
+    return noteHost({
+      source: path,
+      paths: () => entries.map((entry) => entry.path),
+      imageSrc: (image) => vaultImageUrl(connectedVault, image),
+      openPath: (target) => {
+        const entry = entries.find((e) => e.path === target);
+        if (entry) void open(entry);
+      },
+      search: (text) => {
+        home();
+        query = text;
+      },
+      showTag: (tag) => {
+        home();
+        browse = 'notes';
+        filters = { ...NO_FILTERS, tag };
+      },
+      openExternal,
+    });
   }
   async function open(entry: Entry, focus = false) {
     if (entry.kind === 'attachment') return;
@@ -1097,6 +1122,7 @@
                 readonly={note.readonly}
                 autofocus={focusEditor}
                 {entries}
+                host={hostFor(note.path)}
                 onchange={edit}
                 onsave={() => void save()}
               />{/if}{/key}

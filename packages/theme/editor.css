@@ -36,7 +36,9 @@
 .editor-live .cm-bullet.cm-num { color: var(--ink-soft); padding-right: 0.35em; }
 .editor-live .cm-hr { border: 0; border-top: 1px solid var(--line); margin: 1.1em 0; }
 .editor-live .cm-props { font-family: var(--font-ui); font-size: 0.78rem; font-weight: 700; letter-spacing: 0.07em; text-transform: uppercase; color: var(--ink-subtle); padding: 2px 0 8px; cursor: pointer; }
-.editor-live .cm-img { max-width: 100%; height: auto; border-radius: 12px; }
+.editor-live .cm-img { max-width: 100%; height: auto; border-radius: 12px; vertical-align: top; }
+/* A link opens on click when the cursor isn't in it (editor/host.ts). */
+.editor-live .cm-link, .editor-live .cm-wikilink, .editor-live .cm-embed, .editor-live .cm-tag, .editor-live .cm-img { cursor: pointer; }
 .editor-live .cm-table { border-collapse: collapse; font-family: var(--font-ui); font-size: 0.92rem; margin: 0.4em 0 0.8em; }
 .editor-live .cm-table th, .editor-live .cm-table td { border: 1px solid var(--line); padding: 6px 10px; text-align: left; }
 .editor-live .cm-table th { background: var(--paper-2); }

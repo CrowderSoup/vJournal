@@ -7,6 +7,7 @@ import { drawSelection, dropCursor, EditorView, keymap, placeholder } from "@cod
 
 import {
   continueList,
+  hostedEditor,
   indentList,
   journalMarkdown,
   livePreview,
@@ -41,10 +42,50 @@ const theme = EditorView.theme({
   ".cm-placeholder": { color: "var(--ink-subtle)", fontFamily: "var(--font-ui)" },
 });
 
+// Links and images in the note, resolved by the server the way the note
+// page resolves them (data-link-url is /n/<id>/link).
+function host(textarea) {
+  const form = textarea.form;
+  const base = form?.dataset.linkUrl;
+  if (!base) return {};
+  const lookUp = (target) =>
+    fetch(`${base}?to=${encodeURIComponent(target)}`, { headers: { Accept: "application/json" } })
+      .then((response) => (response.ok ? response.json() : null))
+      .catch(() => null);
+  const go = (url, newTab) => {
+    if (newTab) window.open(url, "_blank", "noopener");
+    else window.location.assign(url);
+  };
+  const search = form.dataset.searchUrl || "/search/";
+  return {
+    async imageUrl(target) {
+      const found = await lookUp(target);
+      return found && found.image ? found.url : null;
+    },
+    openLink(link) {
+      if (link.kind === "url") {
+        // Another site opens beside the note, not in place of it.
+        if (/^https?:/i.test(link.target)) window.open(link.target, "_blank", "noopener");
+        else window.location.assign(link.target);
+        return;
+      }
+      if (link.kind === "tag") {
+        go(`${search}?tag=${encodeURIComponent(link.target)}`, link.newTab);
+        return;
+      }
+      // A link to nothing yet searches for its name.
+      lookUp(link.target).then((found) =>
+        go(found ? found.url : `${search}?q=${encodeURIComponent(link.target.split("#")[0])}`, link.newTab),
+      );
+    },
+  };
+}
+
 function extensions(textarea) {
   return [
     journalMarkdown(),
     livePreview({ remoteImages: true }),
+    hostedEditor(host(textarea)),
     history(),
     drawSelection(),
     dropCursor(),

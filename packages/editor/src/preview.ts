@@ -2,8 +2,9 @@
 // draw it the way it will read: headings larger, bold actually bold.
 // The marks (** , #, -) stay visible while the cursor is in them, and
 // step aside when it leaves, the way Obsidian's editor does.
-// Images are a label unless the host asks for them (`remoteImages`): the
-// native app loads nothing from the network, the web app shows them.
+// An image in the vault (![[photo.png]]) shows when the app says where its
+// bytes are (host.ts); one on the web (http) only if the app asks for
+// `remoteImages`: the native app loads nothing from the network.
 
 import { syntaxTree } from '@codemirror/language';
 import {
@@ -21,6 +22,7 @@ import {
   type DecorationSet,
 } from '@codemirror/view';
 import type { SyntaxNode, SyntaxNodeRef } from '@lezer/common';
+import { isImageName, noteHost, wikiParts, type NoteHost } from './host';
 
 const HEADING = /^(?:ATX|Setext)Heading([1-6])$/;
 const INLINE: Record<string, string> = {
@@ -139,11 +141,33 @@ export const remoteImages = Facet.define<boolean, boolean>({
   combine: (values) => values.some(Boolean),
 });
 
+type ImageUrl = NonNullable<NoteHost['imageUrl']>;
+
+// Each host's answers, so redrawing a line doesn't ask again.
+const imageUrls = new WeakMap<ImageUrl, Map<string, Promise<string | null>>>();
+
+function lookUp(imageUrl: ImageUrl, target: string) {
+  let known = imageUrls.get(imageUrl);
+  if (!known) imageUrls.set(imageUrl, (known = new Map()));
+  let url = known.get(target);
+  if (!url) {
+    url = Promise.resolve()
+      .then(() => imageUrl(target))
+      .catch(() => null);
+    known.set(target, url);
+  }
+  return url;
+}
+
 export class ImageWidget extends WidgetType {
   constructor(
     readonly src: string,
     readonly alt: string,
     readonly remote = false,
+    // From the host: where a vault image's bytes are.
+    readonly imageUrl: ImageUrl | null = null,
+    // ![[photo.png|300]] sets the width.
+    readonly width: number | null = null,
   ) {
     super();
   }
@@ -151,18 +175,37 @@ export class ImageWidget extends WidgetType {
     return (
       other.src === this.src &&
       other.alt === this.alt &&
-      other.remote === this.remote
+      other.remote === this.remote &&
+      other.imageUrl === this.imageUrl &&
+      other.width === this.width
     );
   }
-  toDOM() {
-    if (this.remote && /^https?:\/\//.test(this.src)) {
-      const img = document.createElement('img');
-      img.className = 'cm-img';
-      img.src = this.src;
-      img.alt = this.alt || '';
-      img.loading = 'lazy';
-      return img;
-    }
+  image(src: string, view?: EditorView) {
+    const img = document.createElement('img');
+    img.className = 'cm-img';
+    img.src = src;
+    img.alt = this.alt || '';
+    img.loading = 'lazy';
+    if (this.width) img.width = this.width;
+    // Its height isn't known until it loads: measure again so the lines
+    // under it are where the editor thinks they are.
+    if (view) img.addEventListener('load', () => view.requestMeasure());
+    return img;
+  }
+  toDOM(view?: EditorView) {
+    if (/^https?:\/\//.test(this.src))
+      return this.remote ? this.image(this.src, view) : this.chip();
+    if (!this.imageUrl || !this.src) return this.chip();
+    // A vault image: its name until the host says where it is.
+    const box = document.createElement('span');
+    box.className = 'cm-image';
+    box.append(this.chip());
+    void lookUp(this.imageUrl, this.src).then((url) => {
+      if (url) box.replaceChildren(this.image(url, view));
+    });
+    return box;
+  }
+  chip() {
     const chip = document.createElement('span');
     chip.className = 'cm-embed';
     chip.textContent = this.alt || this.src || 'image';
@@ -272,6 +315,16 @@ function readTable(node: SyntaxNode, doc: Text) {
     rows.push(cells);
   }
   return { rows, aligns };
+}
+
+// ![](My%20photo.png) names "My photo.png" in the vault.
+function localPath(src: string) {
+  if (/^[a-z][a-z0-9+.-]*:/i.test(src)) return src;
+  try {
+    return decodeURIComponent(src);
+  } catch {
+    return src;
+  }
 }
 
 function imageParts(raw: string) {
@@ -555,6 +608,23 @@ function decorate(node: SyntaxNodeRef, b: Builder): boolean | void {
     }
     const inner = b.text(open.to, close.from);
     const pipe = pipeIndex(inner);
+    const imageUrl = state.facet(noteHost).imageUrl;
+    if (!on && embed && imageUrl) {
+      const { target, alias } = wikiParts(inner);
+      if (isImageName(target)) {
+        const size = SIZE.test(alias) ? parseInt(alias, 10) : null;
+        b.replace(node.from, node.to, {
+          widget: new ImageWidget(
+            target.split('#')[0],
+            size || !alias ? target : alias,
+            false,
+            imageUrl,
+            size,
+          ),
+        });
+        return false;
+      }
+    }
     if (on) {
       b.mark(open.from, open.to, 'cm-formatting');
       b.mark(close.from, close.to, 'cm-formatting');
@@ -611,7 +681,12 @@ function decorate(node: SyntaxNodeRef, b: Builder): boolean | void {
     if (!active(state, node.from, node.to)) {
       const { alt, src } = imageParts(b.text(node.from, node.to));
       b.replace(node.from, node.to, {
-        widget: new ImageWidget(src, alt, state.facet(remoteImages)),
+        widget: new ImageWidget(
+          localPath(src),
+          alt,
+          state.facet(remoteImages),
+          state.facet(noteHost).imageUrl ?? null,
+        ),
       });
     } else {
       for (let child = node.node.firstChild; child; child = child.nextSibling) {

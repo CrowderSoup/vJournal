@@ -15,6 +15,15 @@ The hosts own the view and saving. The CSS for the `cm-*` classes is
 `livePreview({ remoteImages: true })` fetches and shows http(s) images; without
 it an image is a label, because the native app loads nothing from the network.
 
+`hostedEditor(host)` (`src/host.ts`) is what the editor asks of the app:
+
+- `imageUrl(target)`: a URL for an image in the vault, for `![[photo.png]]` and
+  `![](photo.png)`. The web app asks the server (`/n/<id>/link`); the native
+  app resolves the name itself (`native/ui/src/lib/links.ts`, held to the
+  server's resolver by fixtures) and loads the bytes over `vjfile:`.
+- `openLink(link)`: a click on a wikilink, a link, or a tag. It opens unless
+  the cursor is in that link, so a link can still be edited.
+
 ```sh
 npm ci                                 # once, at the repository root
 npm -w @vjournal/editor test

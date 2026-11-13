@@ -169,3 +169,24 @@ def test_long_snippets_never_cut_a_mark_in_half():
     assert snippet.endswith("…")
     assert snippet.count("<mark>") == snippet.count("</mark>")
     assert "<m…" not in snippet and "<mark…" not in snippet
+
+
+def test_the_editor_resolves_a_link_the_way_the_page_does(me, vault):
+    url = f"/n/{file('Home.md').id}/link"
+    found = me.get(url, {"to": "Plan#Next steps"}).json()
+    assert found == {"url": f"/n/{file('Plan.md').id}/#next-steps", "kind": "note", "image": False}
+    found = me.get(url, {"to": "pic.png"}).json()
+    assert found == {"url": f"/a/{file('pic.png').id}", "kind": "attachment", "image": True}
+    assert me.get(url, {"to": "page.html"}).json()["image"] is False
+    assert me.get(url, {"to": "#Hi"}).json()["url"] == f"/n/{file('Home.md').id}/#hi"
+    assert me.get(url, {"to": "Nowhere"}).status_code == 404
+    assert me.post(url, {"to": "Plan"}).status_code == 405
+
+
+def test_the_editor_only_resolves_what_the_reader_can_open(client, avery, vault):
+    sharing.share(vault, Folder.objects.get(owner=vault, name="Projects", parent=None), "avery", "read")
+    client.force_login(avery)
+    url = f"/n/{file('Plan.md').id}/link"
+    assert client.get(url, {"to": "Home"}).status_code == 404  # not shared with avery
+    assert client.get(url, {"to": "Deep/Inner"}).json()["kind"] == "note"
+    assert client.get(f"/n/{file('Home.md').id}/link", {"to": "Plan"}).status_code == 404
