@@ -90,18 +90,7 @@ html.kb .bottombar { display: none; }
 
 /* --- controls --------------------------------------------------------------- */
 
-.btn {
-  display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 48px; padding: 0 18px;
-  border-radius: 14px; border: 1px solid transparent; background: var(--teal); color: var(--on-teal);
-  font-weight: 700; text-decoration: none; cursor: pointer; white-space: nowrap;
-}
-.btn:hover { background: var(--teal-strong); }
-.btn.quiet { background: var(--card); color: var(--ink); border-color: var(--line); }
-.btn.quiet:hover { border-color: var(--teal); color: var(--teal); }
-.btn.danger { background: var(--card); color: var(--danger); border-color: var(--line); }
-.btn.danger:hover { background: var(--danger-soft); }
-.btn.solid-danger { background: var(--danger); color: var(--card); }
-.btn.wide { width: 100%; }
+/* .btn is shared: packages/theme/components.css. */
 .pill {
   display: inline-flex; align-items: center; justify-content: center; gap: 10px; min-height: 52px; padding: 0 16px; min-width: 0; border-radius: 16px;
   border: 1px solid var(--line); background: var(--glass); color: var(--ink); font-weight: 650; text-decoration: none; cursor: pointer;
@@ -329,6 +318,9 @@ textarea.editor.editor-source {
 }
 /* The editor's own look is the shared theme's (packages/theme/editor.css). */
 .editor-live { min-height: calc(100dvh - 150px); }
+/* On the note page the editor is the note: it fills the paper rather than
+   drawing a card inside it. */
+.paper .note-editor .editor-live { min-height: 40vh; border: 0; border-radius: 0; background: transparent; box-shadow: none; overflow: visible; }
 .tabs { display: inline-flex; gap: 4px; margin: 0 0 12px 4px; padding: 4px; border-radius: 14px; background: var(--line-soft); }
 .tabs button { min-height: 36px; padding: 0 16px; border: 0; border-radius: 10px; background: transparent; color: var(--ink-soft); font: inherit; font-weight: 650; cursor: pointer; }
 .tabs button[aria-selected=true] { background: var(--card); color: var(--ink); box-shadow: var(--shadow-sm); }

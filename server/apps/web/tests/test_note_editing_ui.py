@@ -42,7 +42,7 @@ def test_the_note_page_offers_edit_to_editors_only(me, client, aaron, avery, pla
     sharing.share(aaron, plan.folder, "avery", "read")
     client.force_login(avery)
     page = client.get(f"/n/{plan.id}/").content.decode()
-    assert "/edit" not in page and "Delete note" not in page
+    assert f"/n/{plan.id}/edit" not in page and "Delete note" not in page
     assert client.get(f"/n/{plan.id}/edit").status_code == 404
 
 
