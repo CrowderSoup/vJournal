@@ -156,7 +156,7 @@ async fn dispatch(engine: &mut Engine, ipc: &Server, request: vj_ipc::Incoming) 
         return false;
     }
     let lazy_read = match &request.call {
-        Call::ReadNote { path } => engine
+        Call::ReadNote { path } | Call::AttachmentPath { path } => engine
             .index
             .by_path(path)
             .ok()
@@ -170,7 +170,7 @@ async fn dispatch(engine: &mut Engine, ipc: &Server, request: vj_ipc::Incoming) 
                 Call::WriteNote { path, .. } | Call::Download { path } | Call::Evict { path } => {
                     ipc.emit(Event::FileChanged { path: path.clone() })
                 }
-                Call::ReadNote { path } if lazy_read => {
+                Call::ReadNote { path } | Call::AttachmentPath { path } if lazy_read => {
                     ipc.emit(Event::FileChanged { path: path.clone() })
                 }
                 _ => {}
@@ -285,6 +285,24 @@ async fn handle(engine: &mut Engine, call: &Call) -> Result<(Value, bool)> {
                 engine.download(path).await?;
             }
             serde_json::to_value(read_note(engine, path)?)?
+        }
+        Call::AttachmentPath { path } => {
+            let path = path::normalize(path).map_err(|_| RpcError::new(422, "invalid path"))?;
+            if kind_for_path(&path) != Some(Kind::Attachment) {
+                return Err(RpcError::new(422, "not an attachment").into());
+            }
+            match engine.index.by_path(&path)? {
+                None => return Err(RpcError::new(404, "attachment not found").into()),
+                Some(f) if f.state == vj_index::State::MetadataOnly => {
+                    engine.download(&path).await?;
+                }
+                Some(_) => {}
+            }
+            let full = engine.vault.resolve(&path)?;
+            if !full.is_file() {
+                return Err(RpcError::new(404, "attachment not found").into());
+            }
+            serde_json::to_value(full)?
         }
         Call::WriteNote {
             path,
@@ -588,5 +606,22 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.downcast_ref::<RpcError>().unwrap().code, 409);
         assert!(e.vault.read("N.md").unwrap().is_none());
+    }
+    #[tokio::test]
+    async fn attachment_path_is_for_the_shell_and_only_for_attachments() {
+        let (dir, mut e) = engine();
+        e.vault.write("Trips/beach.png", b"\x89PNG").unwrap();
+        e.scan().unwrap();
+        let code =
+            |r: Result<(Value, bool)>| r.unwrap_err().downcast_ref::<RpcError>().unwrap().code;
+        let call = |path: &str| Call::AttachmentPath { path: path.into() };
+        let (value, _) = handle(&mut e, &call("Trips/beach.png")).await.unwrap();
+        let found: std::path::PathBuf = serde_json::from_value(value).unwrap();
+        assert_eq!(std::fs::read(&found).unwrap(), b"\x89PNG");
+        assert!(found.starts_with(dir.path()));
+        assert_eq!(code(handle(&mut e, &call("Trips/missing.png")).await), 404);
+        write(&mut e, "N.md", "note", None).await.unwrap();
+        assert_eq!(code(handle(&mut e, &call("N.md")).await), 422);
+        assert_eq!(code(handle(&mut e, &call("../outside.png")).await), 422);
     }
 }

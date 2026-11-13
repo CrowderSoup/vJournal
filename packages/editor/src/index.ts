@@ -11,6 +11,16 @@ export {
   toggleCode,
   toggleItalic,
 } from './keys';
+export {
+  hostedEditor,
+  isImageName,
+  linkTarget,
+  noteHost,
+  wikiParts,
+  type LinkKind,
+  type NoteHost,
+  type OpenLink,
+} from './host';
 export { frontmatterEnd, journalMarkdown } from './markdown';
 export {
   buildDecorations,

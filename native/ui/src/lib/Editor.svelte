@@ -17,6 +17,7 @@
   } from '@codemirror/autocomplete';
   import {
     continueList,
+    hostedEditor,
     indentList,
     journalMarkdown,
     livePreview,
@@ -24,6 +25,7 @@
     toggleBold,
     toggleCode,
     toggleItalic,
+    type NoteHost,
   } from '@vjournal/editor';
   import { wikiCandidates } from './list';
   import type { Entry } from './types';
@@ -32,6 +34,7 @@
     readonly = false,
     autofocus = false,
     entries,
+    host = {},
     onchange,
     onsave,
   }: {
@@ -39,10 +42,12 @@
     readonly?: boolean;
     autofocus?: boolean;
     entries: Entry[];
+    // Links and images (host.ts). Read once, when the editor opens.
+    host?: NoteHost;
     onchange: (value: string) => void;
     onsave: () => void;
   } = $props();
-  let host: HTMLDivElement;
+  let box: HTMLDivElement;
   let view = $state.raw<EditorView>();
   let applying = false;
   const permissions = new Compartment();
@@ -87,12 +92,13 @@
   });
   onMount(() => {
     view = new EditorView({
-      parent: host,
+      parent: box,
       state: EditorState.create({
         doc: value,
         extensions: [
           journalMarkdown(),
           livePreview(),
+          hostedEditor(host),
           history(),
           drawSelection(),
           dropCursor(),
@@ -169,4 +175,4 @@
   });
 </script>
 
-<div class="editor-live" bind:this={host}></div>
+<div class="editor-live" bind:this={box}></div>

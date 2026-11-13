@@ -58,6 +58,12 @@ pub enum Call {
     ReadNote {
         path: String,
     },
+    /// Where an attachment's bytes are on this computer, downloading it
+    /// first if only its metadata is here. For the app shell, which serves
+    /// images to the editor; the webview never sees file paths.
+    AttachmentPath {
+        path: String,
+    },
     /// None means create-only. Existing notes require their exact last-read hash.
     WriteNote {
         path: String,

@@ -2,3 +2,5 @@ node_modules
 .svelte-kit
 build
 coverage
+# Written by server/scripts/link_fixtures.py
+src/lib/server-link-fixtures.json

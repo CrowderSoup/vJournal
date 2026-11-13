@@ -1,4 +1,5 @@
 mod embedded;
+mod images;
 #[cfg(desktop)]
 mod tray;
 
@@ -57,6 +58,10 @@ async fn rpc(
     if matches!(call, Call::Subscribe) {
         return Err(failure(422, "Use the subscription command"));
     }
+    // File paths stay out of the webview: images load through vjfile:.
+    if matches!(call, Call::AttachmentPath { .. }) {
+        return Err(failure(403, "Not available to the app window"));
+    }
     client(&window, &vault)?
         .request(call)
         .await
@@ -102,6 +107,26 @@ async fn unsubscribe(id: String, state: State<'_, Subscriptions>) -> Result<(), 
     }
     Ok(())
 }
+/// A web link from a note, in the browser. Only web and mail links: the
+/// webview can't ask the computer to open anything else.
+#[tauri::command]
+fn open_link(window: WebviewWindow, url: String) -> Result<(), Failure> {
+    use tauri_plugin_opener::OpenerExt;
+    if window.label() != "main" {
+        return Err(failure(403, "Unsupported window"));
+    }
+    let lower = url.to_ascii_lowercase();
+    if !(lower.starts_with("https://")
+        || lower.starts_with("http://")
+        || lower.starts_with("mailto:"))
+    {
+        return Err(failure(422, "Only web and mail links open from a note"));
+    }
+    window
+        .opener()
+        .open_url(url, None::<&str>)
+        .map_err(|_| failure(503, "Couldn't open the link"))
+}
 /// Passed when launched at login: start in the tray, without the window.
 #[cfg(desktop)]
 const HIDDEN: &str = "--hidden";
@@ -123,6 +148,7 @@ pub fn run() {
         .manage(tray::Tray::default());
     builder
         .plugin(tauri_plugin_opener::init())
+        .register_asynchronous_uri_scheme_protocol(images::SCHEME, images::handle)
         .manage(Subscriptions::default())
         .manage(embedded::Embedded::default())
         .setup(|app| {
@@ -142,6 +168,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             rpc,
+            open_link,
             subscribe,
             unsubscribe,
             embedded::embedded_info,

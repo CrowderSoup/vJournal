@@ -96,3 +96,18 @@ export async function onQuitRequested(
 export function quitApp() {
   void invoke('quit_app').catch(() => {});
 }
+
+/** A web or mail link from a note, in the browser. */
+export function openExternal(url: string) {
+  if (native()) void invoke('open_link', { url }).catch(() => {});
+  else window.open(url, '_blank', 'noopener');
+}
+/** Where the webview loads a vault image from (src-tauri/src/images.rs).
+ * Windows and Android webviews reach custom schemes over http. */
+export function vaultImageUrl(vault: string, path: string): string | null {
+  if (!native() || !vault) return null;
+  const base = /Windows|Android/.test(navigator.userAgent)
+    ? 'http://vjfile.localhost/'
+    : 'vjfile://localhost/';
+  return `${base}?${new URLSearchParams({ vault, path })}`;
+}

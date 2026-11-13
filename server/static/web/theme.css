@@ -288,6 +288,14 @@
   max-width: 100%;
   height: auto;
   border-radius: 12px;
+  vertical-align: top;
+}
+.editor-live .cm-link,
+.editor-live .cm-wikilink,
+.editor-live .cm-embed,
+.editor-live .cm-tag,
+.editor-live .cm-img {
+  cursor: pointer;
 }
 .editor-live .cm-table {
   border-collapse: collapse;
