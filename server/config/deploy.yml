@@ -7,7 +7,7 @@
 # The image is built on the droplet (builder.remote): it's amd64, and the
 # laptops that deploy are arm64.
 service: vjournal
-# Kamal prefixes registry.server, so no ghcr.io/ here.
+# Kamal prefixes registry.server, so no host here.
 image: crowdersoup/vjournal
 
 servers:
@@ -33,7 +33,7 @@ builder:
   remote: ssh://deploy@64.23.247.60
 
 registry:
-  server: ghcr.io
+  server: git.crowdersoup.com
   username: crowdersoup
   password:
     - KAMAL_REGISTRY_PASSWORD
