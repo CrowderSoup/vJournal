@@ -286,6 +286,42 @@ async fn handle(engine: &mut Engine, call: &Call) -> Result<(Value, bool)> {
             }
             serde_json::to_value(read_note(engine, path)?)?
         }
+        Call::FileTags { path, add, remove } => {
+            let path = path::normalize(path).map_err(|_| RpcError::new(422, "invalid path"))?;
+            let file = engine
+                .index
+                .by_path(&path)?
+                .ok_or_else(|| RpcError::new(404, "file not found"))?;
+            if file.meta.kind != Kind::Attachment {
+                return Err(RpcError::new(422, "a note's tags are in its text").into());
+            }
+            let meta = if add.is_empty() && remove.is_empty() {
+                file.meta
+            } else {
+                engine.tag_file(&path, add, remove).await.map_err(|error| {
+                    match error.downcast_ref::<ApiError>() {
+                        Some(ApiError::Status(s)) if s.as_u16() == 403 => {
+                            RpcError::new(403, "it's shared with you read-only")
+                        }
+                        Some(ApiError::Status(s)) if s.as_u16() == 422 => {
+                            RpcError::new(422, "that isn't a tag")
+                        }
+                        _ => RpcError::new(503, "tagging needs a connection to the server"),
+                    }
+                })?
+            };
+            let own: Vec<String> = meta.tags;
+            let from_notes = engine
+                .index
+                .inherited_tags(&meta.id.to_string())?
+                .into_iter()
+                .filter(|t| !own.iter().any(|o| o.to_lowercase() == t.to_lowercase()))
+                .collect();
+            serde_json::to_value(vj_ipc::FileTags {
+                tags: own,
+                from_notes,
+            })?
+        }
         Call::AttachmentPath { path } => {
             let path = path::normalize(path).map_err(|_| RpcError::new(422, "invalid path"))?;
             if kind_for_path(&path) != Some(Kind::Attachment) {
@@ -599,6 +635,7 @@ mod tests {
             modified_at: 0,
             role: vj_model::Role::Owner,
             deleted: false,
+            tags: Vec::new(),
         };
         e.index.save_metadata(&meta).unwrap();
         let error = write(&mut e, "N.md", "must not create over remote", None)
@@ -623,5 +660,28 @@ mod tests {
         write(&mut e, "N.md", "note", None).await.unwrap();
         assert_eq!(code(handle(&mut e, &call("N.md")).await), 422);
         assert_eq!(code(handle(&mut e, &call("../outside.png")).await), 422);
+    }
+    #[tokio::test]
+    async fn file_tags_are_its_own_and_its_notes() {
+        let (_dir, mut e) = engine();
+        e.vault.write("beach.png", b"\x89PNG").unwrap();
+        e.scan().unwrap();
+        let mut pic = e.index.by_path("beach.png").unwrap().unwrap();
+        pic.meta.tags = vec!["Summer".into()];
+        e.index.save(&pic).unwrap();
+        write(&mut e, "Trip.md", "#travel #summer ![[beach.png]]", None)
+            .await
+            .unwrap();
+        let call = |path: &str| Call::FileTags {
+            path: path.into(),
+            add: vec![],
+            remove: vec![],
+        };
+        let (value, _) = handle(&mut e, &call("beach.png")).await.unwrap();
+        let tags: vj_ipc::FileTags = serde_json::from_value(value).unwrap();
+        assert_eq!(tags.tags, vec!["Summer".to_string()]);
+        assert_eq!(tags.from_notes, vec!["travel".to_string()]);
+        let error = handle(&mut e, &call("Trip.md")).await.unwrap_err();
+        assert_eq!(error.downcast_ref::<RpcError>().unwrap().code, 422);
     }
 }

@@ -28,7 +28,7 @@ from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from oauth2_provider.models import get_access_token_model, get_refresh_token_model
 
-from . import editing, events, item_notes, listfmt, names, notes, permissions, pins
+from . import editing, events, item_notes, listfmt, names, notes, permissions, pins, tags
 from .models import (
     ChangeLog,
     File,
@@ -433,6 +433,33 @@ def file(request, user, file_id):
         transaction.on_commit(lambda: events.publish(file_key, number), robust=True)
         reconcile(clock)
         return JsonResponse(_document(user, current))
+
+
+@api
+def file_tags(request, user, file_id):
+    """PATCH {"add": [...], "remove": [...]}: an attachment's stored tags
+    (apps.files.tags). Adds and removes, not a whole list, so two devices
+    tagging at once both land. Returns the file's FileMeta, tags included;
+    other devices get it as an update in the change feed."""
+    if request.method != "PATCH":
+        return HttpResponseNotAllowed(["PATCH"])
+    body = _json(request)
+    add, remove = body.get("add", []), body.get("remove", [])
+    if not all(isinstance(v, list) and len(v) <= 100 and all(isinstance(t, str) for t in v) for v in (add, remove)):
+        raise ApiProblem(400, "add and remove are lists of tag names")
+    file = _visible(user, file_id)
+    if file.deleted_at is not None:
+        raise ApiProblem(410, "deleted")
+    if file.kind != File.Kind.ATTACHMENT:
+        raise ApiProblem(422, "only attachments have stored tags; a note's are in its text")
+    if not permissions.can_edit(user, file):
+        raise PermissionDenied
+    if add:
+        tags.add(file, add)
+    if remove:
+        tags.remove(file, remove)
+    file.refresh_from_db()
+    return JsonResponse(metadata(user, file))
 
 
 @api

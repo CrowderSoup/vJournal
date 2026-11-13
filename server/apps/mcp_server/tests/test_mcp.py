@@ -13,7 +13,7 @@ TOOLS = {
     "remove_item", "clear_checked", "delete_list", "restore_list", "share", "unshare", "list_shared",
     "create_shared_folder", "search", "read_note", "backlinks", "create_note", "append_to_note",
     "append_to_daily", "update_note", "move_note", "delete_note", "restore_note", "list_templates",
-    "note_for_item", "export_notes",
+    "note_for_item", "export_notes", "tag_file",
 }
 
 
@@ -484,3 +484,21 @@ def test_export_notes_gives_a_link_to_your_own_files(aaron, avery, connect):
     assert resp.status_code == 200
     zf = zipfile.ZipFile(io.BytesIO(b"".join(resp.streaming_content)))
     assert sorted(zf.namelist()) == ["Groceries.md", "Plan.md"]
+
+
+
+def test_tag_file_tags_images_and_search_finds_them(aaron, connect):
+    from apps.files import tags as file_tags
+
+    pic = notes.create_file(aaron, None, "beach.jpg", b"\xff\xd8", author=aaron, ops=[{"op": "import"}])
+    notes.create_file(aaron, None, "Trip.md", b"# Trip\n#travel\n![[beach.jpg]]\n", author=aaron, ops=[{"op": "import"}])
+    notes.resolve_links(aaron)
+    c = connect(aaron)
+    result = c.call("tag_file", file="beach.jpg", add=["Summer", "#photos"])
+    assert result == {"path": "beach.jpg", "tags": ["photos", "Summer"], "from_notes": ["travel"]}
+    assert c.call("tag_file", file=str(pic.id), remove=["photos"])["tags"] == ["Summer"]
+    assert file_tags.stored(pic) == ["Summer"]
+    found = c.call("search", tags=["summer"])["results"]
+    assert [(r["path"], r["kind"]) for r in found] == [("beach.jpg", "attachment")]
+    with pytest.raises(McpError, match="not a file"):
+        c.call("tag_file", file="Trip", add=["x"])

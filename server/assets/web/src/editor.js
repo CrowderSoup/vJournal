@@ -75,7 +75,7 @@ function host(textarea) {
       }
       // A link to nothing yet searches for its name.
       lookUp(link.target).then((found) =>
-        go(found ? found.url : `${search}?q=${encodeURIComponent(link.target.split("#")[0])}`, link.newTab),
+        go(found ? found.page || found.url : `${search}?q=${encodeURIComponent(link.target.split("#")[0])}`, link.newTab),
       );
     },
   };

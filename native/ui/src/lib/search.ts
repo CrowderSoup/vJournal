@@ -4,7 +4,7 @@
 import { isHidden, tabOf } from './tabs';
 import type { Entry, SearchHit } from './types';
 
-export type Kind = '' | 'notes' | 'lists';
+export type Kind = '' | 'notes' | 'lists' | 'files';
 export type Changed = '' | 'week' | 'month';
 export type Sort = '' | 'recent';
 export interface Filters {
@@ -27,6 +27,7 @@ export const KINDS: [Kind, string][] = [
   ['', 'All'],
   ['notes', 'Notes'],
   ['lists', 'Lists'],
+  ['files', 'Files'],
 ];
 export const CHANGES: [Changed, string][] = [
   ['', 'Any time'],
@@ -61,7 +62,8 @@ const tagMatches = (tags: string[], want: string) => {
 
 /** The results for `text`: the daemon's hits, best first, then files whose
  * title or path has the text but whose body isn't indexed yet (metadata
- * only). Nothing typed means every note and list, newest edit first. */
+ * only). Nothing typed means every note, list and file (images, PDFs),
+ * newest edit first, as on the web. */
 export function results(
   entries: Entry[],
   hits: SearchHit[],
@@ -74,7 +76,7 @@ export function results(
   const since = filters.changed ? now - DAYS[filters.changed] * DAY : null;
   const rows = entries
     .filter((entry) => {
-      if (entry.kind === 'attachment' || isHidden(entry)) return false;
+      if (isHidden(entry)) return false;
       if (
         typed &&
         !found.has(entry.id) &&
@@ -83,6 +85,7 @@ export function results(
         return false;
       if (filters.kind === 'notes' && entry.kind !== 'note') return false;
       if (filters.kind === 'lists' && entry.kind !== 'list') return false;
+      if (filters.kind === 'files' && entry.kind !== 'attachment') return false;
       if (filters.shared && tabOf(entry) !== 'shared') return false;
       if (since !== null && (entry.modified_at ?? 0) < since) return false;
       if (
@@ -163,13 +166,16 @@ export function changedLabel(ms: number | undefined, now: number): string {
  * changed, and up to three tags. */
 export function metaLine(row: Result, now: number): string {
   const { entry } = row;
-  const what = entry.kind === 'list' ? 'list' : 'note';
+  const what =
+    entry.kind === 'list'
+      ? 'list'
+      : entry.kind === 'attachment'
+        ? 'file'
+        : 'note';
   const parts = [
     entry.role !== 'owner'
       ? `${entry.path.split('/')[1]}'s ${what}`
-      : what === 'list'
-        ? 'List'
-        : 'Note',
+      : what[0].toUpperCase() + what.slice(1),
   ];
   if (row.items) parts.push(itemsLabel(row.items));
   const when = changedLabel(entry.modified_at, now);
@@ -205,4 +211,13 @@ export function plainSnippet(snippet: string): string {
 export function itemsLabel([left, all]: [number, number]): string {
   if (left === all) return `${all} ${all === 1 ? 'item' : 'items'}`;
   return `${left} of ${all} left`;
+}
+
+/** The icon for a file: an image, a list, a note, or any other file. */
+export function kindIcon(entry: { kind: string; path: string }): string {
+  if (entry.kind === 'list') return 'list';
+  if (entry.kind !== 'attachment') return 'note';
+  return /\.(png|jpe?g|gif|webp|avif|bmp|svg|heic)$/i.test(entry.path)
+    ? 'image'
+    : 'file';
 }

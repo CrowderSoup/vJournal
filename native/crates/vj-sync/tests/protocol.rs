@@ -1290,3 +1290,60 @@ async fn home_pins_come_from_the_server_and_pins_set_here_go_back() {
     e.sync_once().await.unwrap();
     assert_eq!(e.index.home_pins().unwrap(), (vec![], false));
 }
+#[tokio::test]
+async fn attachment_tags_come_with_the_feed_and_go_up_on_their_own() {
+    let h = Harness::new().await;
+    let pic = h.server.seed("beach.png", Kind::Attachment, b"\x89PNG");
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    e.sync_once().await.unwrap();
+    let path = e
+        .index
+        .get(&pic.meta.id.to_string())
+        .unwrap()
+        .unwrap()
+        .meta
+        .path;
+    // Tagged on the web: the app learns it at the same revision.
+    h.server.set_tags(pic.meta.id, &["trip"]);
+    e.sync_once().await.unwrap();
+    let local = e.index.by_path(&path).unwrap().unwrap();
+    assert_eq!(local.meta.tags, vec!["trip".to_string()]);
+    assert_eq!(local.meta.revision, 1);
+    // Tagged in the app: straight to the server, and kept locally.
+    let meta = e
+        .tag_file(&path, &["Summer".into()], &["trip".into()])
+        .await
+        .unwrap();
+    assert_eq!(meta.tags, vec!["Summer".to_string()]);
+    assert_eq!(
+        h.server.document(pic.meta.id).meta.tags,
+        vec!["Summer".to_string()]
+    );
+    e.sync_once().await.unwrap();
+    assert_eq!(
+        e.index.by_path(&path).unwrap().unwrap().meta.tags,
+        vec!["Summer".to_string()]
+    );
+    // A note's tags are in its text.
+    h.server.seed("N.md", Kind::Note, b"#x");
+    e.sync_once().await.unwrap();
+    let note = e
+        .index
+        .get(
+            &h.server
+                .documents()
+                .iter()
+                .find(|d| d.meta.kind == Kind::Note)
+                .unwrap()
+                .meta
+                .id
+                .to_string(),
+        )
+        .unwrap()
+        .unwrap();
+    assert!(e
+        .tag_file(&note.meta.path, &["a".into()], &[])
+        .await
+        .is_err());
+}

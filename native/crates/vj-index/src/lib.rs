@@ -247,12 +247,25 @@ impl Index {
             .and_then(|v| v.as_str())
             .or(file.meta.title.as_deref())
             .unwrap_or(&file.meta.path);
-        let body = if file.meta.kind == vj_model::Kind::Attachment {
-            ""
+        let attachment = file.meta.kind == vj_model::Kind::Attachment;
+        // An attachment has no text: its stored tags are what search finds
+        // besides its name.
+        let tag_words = file
+            .meta
+            .tags
+            .iter()
+            .map(|t| format!("#{t} {}", t.replace('/', " ")))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let body = if attachment {
+            tag_words.as_str()
         } else {
             raw.as_ref()
         };
-        let refs = note::references(body);
+        let mut refs = note::references(if attachment { "" } else { body });
+        if attachment {
+            refs.tags = file.meta.tags.iter().cloned().collect();
+        }
         let id = file.meta.id.to_string();
         let tx = self.conn.transaction()?;
         tx.execute("INSERT INTO files VALUES (?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(id) DO UPDATE SET path=excluded.path,path_key=excluded.path_key,meta=excluded.meta,base_path=excluded.base_path,base_content=excluded.base_content,local_hash=excluded.local_hash,state=excluded.state",
@@ -411,9 +424,14 @@ impl Index {
             .prepare("SELECT tag FROM tags WHERE source=? ORDER BY tag")?;
         rows.into_iter()
             .map(|(id, title, snippet, body)| {
-                let tags = tags
+                let mut tags = tags
                     .query_map([&id], |r| r.get(0))?
                     .collect::<rusqlite::Result<Vec<String>>>()?;
+                for tag in self.inherited_tags(&id)? {
+                    if !tags.iter().any(|t| t.to_lowercase() == tag.to_lowercase()) {
+                        tags.push(tag);
+                    }
+                }
                 let items = body.and_then(|body| {
                     let list = list::List::parse_with_missing_ids(&body, true).ok()?;
                     let left = list.items.iter().filter(|i| !i.checked).count();
@@ -428,6 +446,39 @@ impl Index {
                 })
             })
             .collect()
+    }
+    /// The tags an attachment gets from the notes that link to or embed it,
+    /// as on the server (apps.files.tags.inherited): a photo in a #trip note
+    /// is a #trip photo. Links are stored as written, so they're matched by
+    /// path or name, which is unique per person. Empty for anything else.
+    pub fn inherited_tags(&self, id: &str) -> Result<Vec<String>> {
+        let path: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT path FROM files WHERE id=? AND json_extract(meta,'$.kind')='attachment'",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(path) = path else {
+            return Ok(Vec::new());
+        };
+        let name = path.rsplit('/').next().unwrap_or(&path).to_lowercase();
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT t.tag FROM links l JOIN tags t ON t.source=l.source JOIN files s ON s.id=l.source \
+             WHERE json_extract(s.meta,'$.kind')='note' AND json_extract(s.meta,'$.deleted')=0 \
+             AND (lower(l.target)=?1 OR lower(l.target)=?2 OR ?1 LIKE '%/' || lower(l.target)) ORDER BY t.tag",
+        )?;
+        let mut out: Vec<String> = Vec::new();
+        for tag in stmt.query_map(params![path.to_lowercase(), name], |r| {
+            r.get::<_, String>(0)
+        })? {
+            let tag = tag?;
+            if !out.iter().any(|t| t.to_lowercase() == tag.to_lowercase()) {
+                out.push(tag);
+            }
+        }
+        Ok(out)
     }
     pub fn backlinks(&self, target: &str) -> Result<Vec<String>> {
         let mut stmt = self
@@ -485,6 +536,7 @@ mod tests {
                 modified_at: 1,
                 role: Role::Write,
                 deleted: false,
+                tags: Vec::new(),
             },
             base_path: p.into(),
             local_hash: hash(&content),
@@ -714,5 +766,35 @@ mod tests {
         assert_eq!(fk_errors, 0);
         db.remove(&f.meta.id.to_string()).unwrap();
         assert!(db.backlinks("World").unwrap().is_empty());
+    }
+    #[test]
+    fn attachments_have_stored_tags_and_the_tags_of_notes_linking_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut idx = Index::open(dir.path().join("db")).unwrap();
+        let mut pic = file("Photos/beach.jpg");
+        pic.meta.kind = Kind::Attachment;
+        pic.meta.tags = vec!["Summer".into()];
+        idx.save_metadata(&pic.meta).unwrap();
+        let mut trip = file("Trip.md");
+        trip.base_content = b"# Trip\n#travel\n![[beach.jpg]]\n".to_vec();
+        idx.save(&trip).unwrap();
+        let mut other = file("Other.md");
+        other.base_content = b"#private [[elsewhere.jpg]]".to_vec();
+        idx.save(&other).unwrap();
+        let id = pic.meta.id.to_string();
+        assert_eq!(idx.inherited_tags(&id).unwrap(), vec!["travel".to_string()]);
+        let hits = idx.search_hits("", 100).unwrap();
+        let hit = hits.iter().find(|h| h.id == id).unwrap();
+        assert_eq!(hit.tags, vec!["Summer".to_string(), "travel".to_string()]);
+        // Its stored tags are searchable words.
+        assert!(idx
+            .search_hits("summer", 10)
+            .unwrap()
+            .iter()
+            .any(|h| h.id == id));
+        assert!(idx
+            .inherited_tags(&trip.meta.id.to_string())
+            .unwrap()
+            .is_empty());
     }
 }

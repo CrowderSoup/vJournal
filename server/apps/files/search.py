@@ -1,8 +1,13 @@
 """Searching notes: full text, tags, and path, over what the person can open.
 
 Search sees exactly what apps.files.sharing.visible_files does: your own
-notes, and notes others share with you (under Shared/<owner>/). Lists and
-attachments aren't searched, and deleted notes never show up.
+notes and files, and those others share with you (under Shared/<owner>/).
+Lists aren't searched, and deleted files never show up.
+
+Files (images, PDFs) are found by their name and their tags: the ones
+stored on them, and the ones of the notes that embed them (apps.files.tags),
+so a photo in a #trip note turns up under #trip. Their contents aren't
+searched yet.
 
 - query: words, matched with English stemming ("running" finds "run").
   Web-search syntax works: "exact phrase", -excluded, or. Title and
@@ -44,6 +49,7 @@ from django.db import connection
 from django.db.models import Exists, F, OuterRef, Q
 
 from . import notefmt, semantic, sharing
+from . import tags as file_tags
 from .models import File, NoteMeta, Tag
 from .notes import SEARCH_CONFIG, note_title
 from .storage import get_store
@@ -86,6 +92,7 @@ class Hit:
         file = self.entry.file
         return {
             "id": str(file.id),
+            "kind": file.kind,
             "path": self.entry.path,
             "title": self.title,
             "tags": self.tags,
@@ -113,16 +120,23 @@ def search(
     since=None,
     order: str = "relevance",
     limit: int = 10,
+    files: bool = True,
 ) -> list[Hit]:
+    """Notes, and files unless `files` is False."""
     limit = max(1, min(int(limit), MAX_LIMIT))
     query = (query or "").strip()
-    entries = {e.file.id: e for e in sharing.visible_files(user, kinds=(File.Kind.NOTE,))}
+    kinds = (File.Kind.NOTE, File.Kind.ATTACHMENT) if files else (File.Kind.NOTE,)
+    entries = {e.file.id: e for e in sharing.visible_files(user, kinds=kinds)}
     if path and (folder := path.strip().strip("/").casefold()):
         entries = {
             k: e for k, e in entries.items() if e.path.casefold() == folder or e.path.casefold().startswith(folder + "/")
         }
+    readable_notes = {k for k, e in entries.items() if e.file.kind == File.Kind.NOTE}
+    found_files = _files(entries, readable_notes, query, tags, since)
+    entries_tags = {file_id: names for file_id, names, _ in found_files}
+    file_ids = [file_id for file_id, _, _ in found_files]
 
-    metas = NoteMeta.objects.filter(file_id__in=entries.keys())
+    metas = NoteMeta.objects.filter(file_id__in=readable_notes)
     for tag in tags or ():
         key = notefmt.tag_key(tag.strip().lstrip("#"))
         if key:
@@ -141,33 +155,66 @@ def search(
         worded = set(keyword)
         if not _EXACT.search(query):
             closest = semantic.closest(metas.values("file_id"), query, CANDIDATES)
-        ranked_ids = _fuse(keyword, list(closest))
-        found = metas.select_related("file").only("file_id", "frontmatter", "file__updated_at").in_bulk(ranked_ids)
-        rows = [found[file_id] for file_id in ranked_ids]
-        if order == "recent":
-            rows.sort(key=lambda m: m.file.updated_at, reverse=True)
-        rows = rows[:limit]
+        ranked_ids = _fuse(keyword, list(closest), file_ids)
+        frontmatters = dict(metas.filter(file_id__in=ranked_ids).values_list("file_id", "frontmatter"))
+        ids = ranked_ids
     else:
         for word in query.split():
             metas = metas.filter(file__name__icontains=word)
-        rows = list(metas.order_by("-file__updated_at").only("file_id", "frontmatter")[:limit])
+        frontmatters = dict(metas.order_by("-file__updated_at").values_list("file_id", "frontmatter")[:limit])
+        ids = list(frontmatters) + file_ids
+        order = "recent"
+    if order == "recent":
+        ids = sorted(ids, key=lambda i: entries[i].file.updated_at, reverse=True)
+    ids = ids[:limit]
 
     tag_names: dict = {}
-    for file_id, name in Tag.objects.filter(file_id__in=[m.file_id for m in rows]).values_list("file_id", "name"):
+    notes_shown = [i for i in ids if i in frontmatters]
+    for file_id, name in Tag.objects.filter(file_id__in=notes_shown).values_list("file_id", "name"):
         tag_names.setdefault(file_id, []).append(name)
+    tag_names.update(entries_tags)
 
-    texts = get_store().get_many([entries[m.file_id].file.storage_key for m in rows]) if query else []
+    texts = dict(zip(notes_shown, get_store().get_many([entries[i].file.storage_key for i in notes_shown]))) if query else {}
     hits = []
-    for i, meta in enumerate(rows):
-        entry = entries[meta.file_id]
+    for file_id in ids:
+        entry = entries[file_id]
+        if file_id not in frontmatters:  # a file: its name is its title
+            hits.append(Hit(entry, entry.file.name, tag_names.get(file_id, []), ""))
+            continue
         if not query:
             snippet = ""
-        elif meta.file_id in closest and meta.file_id not in worded:
-            snippet = _passage(texts[i], closest[meta.file_id], entry.file.revision) or _snippet(texts[i], query, False)
+        elif file_id in closest and file_id not in worded:
+            snippet = _passage(texts[file_id], closest[file_id], entry.file.revision) or _snippet(texts[file_id], query, False)
         else:
-            snippet = _snippet(texts[i], query, full_text)
-        hits.append(Hit(entry, note_title(entry.file, meta.frontmatter), tag_names.get(meta.file_id, []), snippet))
+            snippet = _snippet(texts[file_id], query, full_text)
+        hits.append(Hit(entry, note_title(entry.file, frontmatters[file_id]), tag_names.get(file_id, []), snippet))
     return hits
+
+
+def _files(entries, readable_notes, query: str, tags, since) -> list[tuple]:
+    """The files (not notes) that match: [(id, tag names, updated_at)], most
+    recently changed first. Every word must be in the name or a tag; every
+    tag filter must match one of its tags, nested ones included."""
+    candidates = [e for e in entries.values() if e.file.kind == File.Kind.ATTACHMENT]
+    if since is not None:
+        candidates = [e for e in candidates if e.file.updated_at >= since]
+    if not candidates:
+        return []
+    names = file_tags.file_tags([e.file.id for e in candidates], readable_notes)
+    wanted = [k for k in (notefmt.tag_key(t.strip().lstrip("#")) for t in tags or ()) if k]
+    words = [w.casefold() for w in query.split() if not w.startswith("-") and w.strip('"')]
+    out = []
+    for entry in candidates:
+        own = names.get(entry.file.id, [])
+        keys = [notefmt.tag_key(n) for n in own]
+        if any(not any(k == key or k.startswith(key + "/") for k in keys) for key in wanted):
+            continue
+        haystack = [entry.file.name.casefold(), *keys]
+        if any(not any(w.strip('"') in h for h in haystack) for w in words):
+            continue
+        out.append((entry.file.id, own, entry.file.updated_at))
+    out.sort(key=lambda row: row[2], reverse=True)
+    return out
 
 
 def _snippet(data: bytes, query: str, full_text: bool) -> str:

@@ -38,7 +38,7 @@ const entries = [
   entry('c', 'Lists/Pack.list', 2),
   entry('d', 'Shared/alex/Plans.md', 1, { role: 'read' }),
   entry('e', 'Notes/_agent.md', 0),
-  entry('f', 'Notes/pic.png', 0, { kind: 'attachment' }),
+  entry('f', 'Notes/pic.png', 5, { kind: 'attachment' }),
 ];
 const hits: SearchHit[] = [
   {
@@ -53,7 +53,7 @@ const hits: SearchHit[] = [
 const ids = (rows: { entry: Entry }[]) => rows.map((row) => row.entry.id);
 
 describe('search results', () => {
-  it('keeps the match order, then title matches, and leaves out hidden files and attachments', () => {
+  it('keeps the match order, then title matches, and leaves out hidden files', () => {
     const rows = results(entries, hits.slice(0, 2), 'pack', NO_FILTERS, NOW);
     // "Packing" isn't a hit but its title has the words (metadata only).
     expect(ids(rows)).toEqual(['a', 'c', 'b']);
@@ -64,6 +64,7 @@ describe('search results', () => {
       'b',
       'd',
       'c',
+      'f',
       'a',
     ]);
   });
@@ -84,7 +85,8 @@ describe('search results', () => {
     expect(run({ kind: 'notes' })).toEqual(['b', 'd', 'a']);
     expect(run({ tag: 'trip' })).toEqual(['b', 'a']);
     expect(run({ tag: 'Outdoors' })).toEqual(['a']); // a parent tag finds its nested tags
-    expect(run({ changed: 'week' })).toEqual(['b', 'd', 'c']);
+    expect(run({ kind: 'files' })).toEqual(['f']);
+    expect(run({ changed: 'week' })).toEqual(['b', 'd', 'c', 'f']);
     expect(run({ shared: true })).toEqual(['d']);
   });
   it('offers the tags it found, most used first', () => {

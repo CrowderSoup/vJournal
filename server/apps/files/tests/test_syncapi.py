@@ -764,3 +764,36 @@ def test_renaming_a_list_keeps_the_notes_on_its_items(owner):
     note.refresh_from_db()
     assert get_store().get(note.storage_key).decode() == '---\nlist: "[[Beach]]"\n---\n'
     assert note.item_list_id == state.file.id
+
+
+def test_attachment_tags_sync_and_are_edited_by_add_and_remove(owner, reader):
+    c = authenticated(owner)
+    pic = uuid.uuid4()
+    created = write(c, pic, path="Notes/beach.png", text=b"\x89PNG", kind="attachment")
+    assert created.status_code == 200
+    # Untagged: no tags key, so untagged files' images don't change.
+    assert "tags" not in created.json()["meta"]
+    cursor = c.get("/api/sync/snapshot").json()["cursor"]
+
+    patch = lambda client, body, file=pic: client.patch(  # noqa: E731
+        f"/api/files/{file}/tags", json.dumps(body), content_type="application/json"
+    )
+    meta = patch(c, {"add": ["Trip", "beach"]}).json()
+    assert meta["tags"] == ["beach", "Trip"] and meta["revision"] == 1
+    meta = patch(c, {"add": ["trip"], "remove": ["beach"]}).json()
+    assert meta["tags"] == ["Trip"]
+    # Other devices see it as an update at the same revision.
+    feed = c.get(f"/api/sync/changes?cursor={cursor}&limit=100").json()["changes"]
+    assert [(ch["op"], ch["file"].get("tags")) for ch in feed] == [("update", ["beach", "Trip"]), ("update", ["Trip"])]
+    assert c.get("/api/sync/snapshot").json()["files"][0]["tags"] == ["Trip"]
+    assert patch(c, {"remove": ["trip"]}).json().get("tags") is None
+
+    # Notes keep their tags in their text; readers can't tag; bad bodies.
+    n = editing.create_note(owner, "N.md", "#x")
+    assert patch(c, {"add": ["a"]}, n.file.id).status_code == 422
+    assert patch(c, {"add": ["not a tag!"]}).status_code == 422
+    assert patch(c, {"add": "a"}).status_code == 400
+    assert c.get(f"/api/files/{pic}/tags").status_code == 405
+    Share.objects.create(file=File.objects.get(pk=pic), user=reader, role="read")
+    assert patch(authenticated(reader), {"add": ["a"]}).status_code == 403
+    assert patch(c, {"add": ["a"]}, uuid.uuid4()).status_code == 404

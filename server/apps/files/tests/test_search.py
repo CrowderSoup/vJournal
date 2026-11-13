@@ -53,7 +53,7 @@ def vault(aaron):
 
 
 def test_no_query_lists_notes_newest_first(vault):
-    hits = search(vault)
+    hits = search(vault, files=False)
     assert paths(hits)[0] == "Gerald.md"
     assert set(paths(hits)) == {
         "Home.md",
@@ -99,7 +99,11 @@ def test_notes_shared_with_you_show_up_under_shared(vault, avery):
     projects = Folder.objects.get(owner=vault, name="Projects")
     sharing.share(vault, projects, "avery", "read")
     hits = search(avery)
-    assert sorted(paths(hits)) == ["Shared/aaron/Projects/Gerald.md", "Shared/aaron/Projects/vJournal spec.md"]
+    assert sorted(paths(hits)) == [
+        "Shared/aaron/Projects/Gerald.md",
+        "Shared/aaron/Projects/diagram.png",
+        "Shared/aaron/Projects/vJournal spec.md",
+    ]
     assert {h.entry.role for h in hits} == {"read"}
     assert paths(search(avery, path="Shared/aaron/Projects", tags=["project/vjournal"])) == [
         "Shared/aaron/Projects/vJournal spec.md"
@@ -109,7 +113,7 @@ def test_notes_shared_with_you_show_up_under_shared(vault, avery):
 def test_limit_is_clamped(vault):
     assert len(search(vault, limit=2)) == 2
     assert len(search(vault, limit=0)) == 1
-    assert len(search(vault, limit=10_000)) == 4
+    assert len(search(vault, limit=10_000)) == 5  # four notes and a picture
 
 
 def test_visible_files_works_out_deep_paths_in_a_few_queries(vault, avery, django_assert_max_num_queries):
@@ -231,3 +235,45 @@ def test_order_recent_sorts_matches_by_when_they_changed(aaron):
     note(aaron, "Trip.md", "# Trip\nwent by kayak once\n")
     assert paths(search(aaron, "kayak"))[0] == "Kayak.md"
     assert paths(search(aaron, "kayak", order="recent")) == ["Trip.md", "Kayak.md"]
+
+
+# --- files beside notes ------------------------------------------------------------
+
+
+def test_files_are_found_by_name_and_by_tags_stored_or_from_notes(vault, avery):
+    from apps.files import tags as file_tags
+
+    diagram = File.objects.get(name="diagram.png")
+    photo = note(vault, "beach.jpg", "\xff\xd8 jpeg")
+    note(vault, "Trip.md", "# Trip\n#travel/summer\n![[beach.jpg]]\n")
+    notes.resolve_links(vault)
+    file_tags.add(diagram, ["architecture"])
+
+    def found(**kw):
+        return {h.entry.path: h for h in search(vault, **kw)}
+
+    assert "diagram.png" in found(query="diagram")
+    assert "diagram.png" in found(query="architecture")
+    assert found(tags=["architecture"]).keys() == {"diagram.png"}
+    # The photo is a #travel photo because the Trip note embeds it.
+    hits = found(tags=["travel"])
+    assert hits.keys() == {"Trip.md", "beach.jpg"}
+    assert hits["beach.jpg"].tags == ["travel/summer"] and hits["beach.jpg"].title == "beach.jpg"
+    assert hits["beach.jpg"].as_dict()["kind"] == "attachment"
+    assert "beach.jpg" in found(query="travel")
+    assert "beach.jpg" not in found(files=False)
+    # Shared alone, the photo doesn't take tags from a note avery can't open.
+    sharing.share(vault, photo, "avery", "read")
+    shared = {h.entry.path: h for h in search(avery)}
+    assert shared["Shared/aaron/beach.jpg"].tags == []
+    assert not search(avery, tags=["travel"])
+
+
+@postgres_only
+def test_files_rank_beside_notes_found_by_words(vault):
+    from apps.files import tags as file_tags
+
+    file_tags.add(File.objects.get(name="diagram.png"), ["vjournal"])
+    found = paths(search(vault, "vjournal"))
+    assert "vJournal spec.md" in found and "diagram.png" in found
+    assert paths(search(vault, "vjournal", order="recent"))[0] == "diagram.png"
