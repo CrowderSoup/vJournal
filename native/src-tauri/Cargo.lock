@@ -5051,6 +5051,7 @@ dependencies = [
  "tokio",
  "vj-daemon",
  "vj-ipc",
+ "vj-model",
 ]
 
 [[package]]

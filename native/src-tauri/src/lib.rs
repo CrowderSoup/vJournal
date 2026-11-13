@@ -1,3 +1,4 @@
+mod attach;
 mod embedded;
 mod images;
 #[cfg(desktop)]
@@ -39,7 +40,7 @@ fn public_error(error: anyhow::Error) -> Failure {
     // Never stringify private endpoint structs, capabilities or arbitrary I/O buffers.
     failure(503, "Sync engine unavailable or request failed. Reconnect (on a computer, start vj sync --daemon); keep unsaved buffers.")
 }
-fn client(window: &WebviewWindow, vault: &str) -> Result<Client, Failure> {
+pub(crate) fn client(window: &WebviewWindow, vault: &str) -> Result<Client, Failure> {
     if window.label() != "main" {
         return Err(failure(403, "Unsupported window"));
     }
@@ -59,7 +60,10 @@ async fn rpc(
         return Err(failure(422, "Use the subscription command"));
     }
     // File paths stay out of the webview: images load through vjfile:.
-    if matches!(call, Call::AttachmentPath { .. }) {
+    if matches!(
+        call,
+        Call::AttachmentPath { .. } | Call::NewAttachment { .. }
+    ) {
         return Err(failure(403, "Not available to the app window"));
     }
     client(&window, &vault)?
@@ -169,6 +173,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             rpc,
             open_link,
+            attach::add_attachment,
             subscribe,
             unsubscribe,
             embedded::embedded_info,

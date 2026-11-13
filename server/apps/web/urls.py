@@ -9,6 +9,7 @@ urlpatterns = [
     path("search/", views.search, name="search"),
     path("today", views.today, name="today"),
     path("add", views.receive, name="receive"),
+    path("add/share", views.receive_share, name="receive-share"),
     path("tags/", views.tags, name="tags"),
     path("pins/", views.pins_page, name="pins"),
     path("pin/<uuid:file_id>", views.toggle_pin, name="toggle-pin"),
@@ -42,4 +43,5 @@ urlpatterns = [
     path("n/<uuid:file_id>/restore", views.restore_note, name="restore-note"),
     path("a/<uuid:file_id>", views.attachment, name="attachment"),
     path("f/<uuid:file_id>/", views.file_page, name="file"),
+    path("files/new", views.upload, name="upload"),
 ]

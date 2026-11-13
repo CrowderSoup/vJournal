@@ -28,9 +28,10 @@ from django.urls import reverse
 from django.utils import timezone
 from django.utils.html import escape, strip_tags
 from django.utils.safestring import mark_safe
+from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 
-from apps.files import daily, editing, exporting, importing, uploads, item_notes, listfmt, notefmt, permissions, pins, reading, services, sharing
+from apps.files import attaching, daily, editing, exporting, importing, uploads, item_notes, listfmt, notefmt, permissions, pins, reading, services, sharing
 from apps.files import search as note_search
 from apps.files import tags as file_tags
 from apps.files.models import File, Folder, Link, NoteMeta, Share, Tag
@@ -38,7 +39,7 @@ from apps.files.notes import content_type_for, note_title
 from apps.files.paths import PathNotFound, display_path, folder_tag, in_share, resolve_folder
 from apps.files.storage import get_store, revision_key
 
-from . import markdown
+from . import markdown, pwa
 from .context_processors import Shell
 from .titles import DATED as _DATED
 from .titles import display_title, is_hidden
@@ -596,9 +597,35 @@ def receive(request):
     return _receive_page(request, text, _shared_name(title, text))
 
 
+@csrf_exempt
+def receive_share(request):
+    """The share sheet's POST, when the service worker didn't take it (the
+    app was just installed, or the worker was updating). Without a CSRF
+    token it saves nothing: text goes on to /add, and files are asked for
+    again."""
+    query = {k: request.POST.get(k, "") for k in ("title", "text", "url") if request.POST.get(k)}
+    if request.FILES:
+        query["lost"] = "1"
+    return redirect(reverse("receive") + ("?" + urllib.parse.urlencode(query) if query else ""))
+
+
 def _receive_page(request, text: str, name: str, *, status=200):
     lists = [e for e in sharing.visible_files(request.user) if e.role != permissions.READ]
-    return render(request, "web/receive.html", {"text": text, "name": name, "lists": lists}, status=status)
+    return render(
+        request,
+        "web/receive.html",
+        {
+            "text": text,
+            "name": name,
+            "lists": lists,
+            "shared": request.GET.get("shared", "").isdigit(),
+            # Files with only a title: the title names them, there's no text.
+            "shared_text": bool(request.GET.get("text") or request.GET.get("url")),
+            "lost": request.GET.get("lost") == "1",
+            "accept": ",".join(pwa.SHARED_TYPES),
+        },
+        status=status,
+    )
 
 
 def _receive_save(request):
@@ -1073,6 +1100,71 @@ def restore_note(request, file_id):
         return redirect("deleted")
     messages.success(request, "Note restored.")
     return redirect("note", file_id=state.file.id)
+
+
+@login_required
+@require_POST
+def upload(request):
+    """Add photos or files (apps.files.attaching): from the share sheet's
+    page (/add), or from a note, where the editor embeds them. Fields:
+    `files` (one or more), and `note` (an id) or `where=today` to embed
+    them there. From the editor (fetch) the answer is JSON: each file's
+    name, its ![[embed]] and its page."""
+    uploads = request.FILES.getlist("files")
+    fetch = request.headers.get("X-Requested-With") == FETCH_HEADER
+    note = None
+    if note_id := request.POST.get("note"):
+        try:
+            note = File.objects.filter(pk=note_id, kind=File.Kind.NOTE, deleted_at__isnull=True).first()
+        except ValidationError:
+            note = None
+        if note is None or not permissions.can_edit(request.user, note):
+            raise Http404
+    today = request.POST.get("where") == "today"
+    added, problems = [], []
+    if request.POST.get("where") == "note" and uploads and note is None:
+        # The share page's "Save as a new note": a note holding them.
+        name = request.POST.get("name", "").strip() or f"Shared {timezone.localtime():%Y-%m-%d %H%M}"
+        try:
+            note = editing.create_note(request.user, name, "").file
+        except ValidationError as exc:
+            problems.append(_message(exc))
+            uploads = []
+    if not uploads:
+        problems.append("Choose a photo or a file first.")
+    for upload in uploads[:20]:
+        if upload.size > attaching.MAX_BYTES:
+            problems.append(f"{upload.name}: bigger than {attaching.MAX_BYTES // 1024 // 1024} MB.")
+            continue
+        try:
+            # Embedding goes after each file, so the order is the order chosen.
+            file, target = attaching.attach(request.user, upload.name, upload.read(), note=note, today=today)
+        except ValidationError as exc:
+            problems.append(f"{upload.name}: {_message(exc)}")
+            continue
+        note = target if target is not None else note
+        today = False if target is not None else today
+        added.append(file)
+    if fetch:
+        return JsonResponse(
+            {
+                "files": [
+                    {"name": f.name, "embed": attaching.embed(f), "page": reverse("file", args=[f.id]), "url": reverse("attachment", args=[f.id])}
+                    for f in added
+                ],
+                "problems": problems,
+            },
+            status=200 if added or not problems else 400,
+        )
+    for problem in problems:
+        messages.error(request, problem)
+    if added:
+        messages.success(request, f"Added {len(added)} file{'s' if len(added) != 1 else ''}.")
+    if note is not None and added:
+        return redirect("note", file_id=note.id)
+    if len(added) == 1:
+        return redirect("file", file_id=added[0].id)
+    return redirect("notes" if added else "receive")
 
 
 @login_required

@@ -31,11 +31,24 @@ def text_of(file):
 
 def test_manifest_offers_the_share_target(client, db):
     manifest = client.get("/manifest.webmanifest").json()
-    assert manifest["share_target"] == {
-        "action": "/add",
-        "method": "GET",
-        "params": {"title": "title", "text": "text", "url": "url"},
-    }
+    target = manifest["share_target"]
+    assert target["action"] == "/add/share" and target["method"] == "POST"
+    assert target["enctype"] == "multipart/form-data"
+    assert target["params"]["text"] == "text"
+    assert target["params"]["files"][0]["name"] == "files"
+    assert "image/jpeg" in target["params"]["files"][0]["accept"]
+    assert "/add/share" in client.get("/sw.js").content.decode()
+
+
+def test_a_share_the_worker_missed_saves_nothing(me, aaron):
+    from django.core.files.uploadedfile import SimpleUploadedFile
+
+    # No CSRF token, no service worker: text goes on to /add, files are asked again.
+    resp = me.post("/add/share", {"text": "hello", "files": [SimpleUploadedFile("a.jpg", b"\xff\xd8\xff")]})
+    assert resp.status_code == 302 and resp["Location"] == "/add?text=hello&lost=1"
+    assert not File.objects.filter(owner=aaron).exists()
+    page = me.get(resp["Location"]).content.decode()
+    assert "didn't come through" in page and 'name="files"' in page
 
 
 def test_sharing_needs_a_sign_in(client, db):
@@ -117,3 +130,25 @@ def test_assetlinks_names_the_app(client, db, settings):
     [link] = client.get("/.well-known/assetlinks.json").json()
     assert link["relation"] == ["delegate_permission/common.handle_all_urls"]
     assert link["target"] == {"namespace": "android_app", "package_name": "com.crowdersoup.vjournal", "sha256_cert_fingerprints": ["AB:CD"]}
+
+
+def test_the_share_page_takes_shared_files(me):
+    page = me.get("/add?shared=2").content.decode()
+    assert 'action="/files/new"' in page and "data-share-files" in page
+    assert 'name="text"' not in page  # nothing but files was shared
+    page = me.get("/add?shared=1&text=look").content.decode()
+    assert 'name="text"' in page
+    page = me.get("/add?shared=1&title=Sunset").content.decode()
+    assert 'name="text"' not in page and 'value="Sunset"' in page  # the new note's name
+
+
+def test_shared_files_can_make_a_new_note(me, aaron):
+    from pathlib import Path
+
+    from django.core.files.uploadedfile import SimpleUploadedFile
+
+    jpeg = (Path(__file__).resolve().parents[2] / "files/tests/images/gps.jpg").read_bytes()
+    resp = me.post("/files/new", {"files": [SimpleUploadedFile("a.jpg", jpeg)], "where": "note", "name": "Beach day"})
+    note = File.objects.get(owner=aaron, name="Beach day.md")
+    assert resp["Location"] == f"/n/{note.id}/"
+    assert text_of(note).strip() == "![[a.jpg]]"

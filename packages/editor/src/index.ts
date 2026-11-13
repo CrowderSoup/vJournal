@@ -13,6 +13,7 @@ export {
 } from './keys';
 export {
   hostedEditor,
+  insertFiles,
   isImageName,
   linkTarget,
   noteHost,

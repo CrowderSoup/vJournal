@@ -40,17 +40,27 @@ def manifest(request):
                 {"name": "Search", "url": "/search/"},
                 {"name": "New list", "url": "/new"},
             ],
-            # Shows vJournal in Android's share sheet (the installed web app
-            # and the Android app both read this).
+            # Shows the installed web app in Android's share sheet, for
+            # text, links, photos and PDFs. The service worker below takes
+            # the POST and hands it to /add (views.receive).
             "share_target": {
-                "action": "/add",
-                "method": "GET",
-                "params": {"title": "title", "text": "text", "url": "url"},
+                "action": "/add/share",
+                "method": "POST",
+                "enctype": "multipart/form-data",
+                "params": {
+                    "title": "title",
+                    "text": "text",
+                    "url": "url",
+                    "files": [{"name": "files", "accept": SHARED_TYPES}],
+                },
             },
         },
         content_type="application/manifest+json",
     )
 
+
+# What the share sheet may hand over: what apps.files.attaching keeps.
+SHARED_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf"]
 
 SERVICE_WORKER = """\
 const CACHE = "vjournal-static-v1";
@@ -69,8 +79,32 @@ self.addEventListener("activate", (event) => {
     await self.clients.claim();
   })());
 });
+// Something shared from another app (the manifest's share_target). Its
+// files wait in a cache for /add, which puts them in its form: the POST
+// itself has no CSRF token, so it saves nothing.
+const SHARED = "vjournal-shared";
+async function receiveShare(request) {
+  const form = await request.formData();
+  const files = form.getAll("files").filter((f) => f && f.size);
+  const query = new URLSearchParams();
+  for (const key of ["title", "text", "url"]) if (form.get(key)) query.set(key, form.get(key));
+  if (files.length) {
+    await caches.delete(SHARED);
+    const cache = await caches.open(SHARED);
+    await Promise.all(files.map((file, i) => cache.put(`/add/shared/${i}`, new Response(file, {
+      headers: { "Content-Type": file.type || "application/octet-stream", "X-Name": encodeURIComponent(file.name) },
+    }))));
+    query.set("shared", String(files.length));
+  }
+  return Response.redirect(`/add?${query}`, 303);
+}
+
 self.addEventListener("fetch", (event) => {
   const request = event.request;
+  if (request.method === "POST" && new URL(request.url).pathname === "/add/share") {
+    event.respondWith(receiveShare(request));
+    return;
+  }
   if (request.method !== "GET") return;
   const url = new URL(request.url);
   if (url.origin !== location.origin) return;

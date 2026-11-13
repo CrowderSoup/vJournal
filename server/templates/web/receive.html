@@ -9,6 +9,27 @@
   </div>
 {% endblock %}
 {% block content %}
+  {% if shared %}
+  <form method="post" action="{% url 'upload' %}" enctype="multipart/form-data" data-share-form>
+    {% csrf_token %}
+    <div class="section"{% if shared %} style="margin-top:4px"{% endif %}>
+      {% if not shared %}<span class="label">Or add photos and files</span>{% endif %}
+      <div class="card padded">
+        {% if lost %}<p class="notice" role="status" style="margin:0">The photos you shared didn't come through. Choose them here, or share them again.</p>{% endif %}
+        <div class="share-previews" data-share-previews hidden></div>
+        <input type="file" name="files" multiple accept="{{ accept }}" aria-label="Photos and files" data-share-files{% if shared %} hidden{% endif %}>
+        <p class="muted">Images and PDFs, up to 25 MB each. Where a photo was taken is removed.</p>
+        <button class="btn" type="submit" name="where" value="today"><svg class="i"><use href="#i-calendar"/></svg>Add to today's note</button>
+        <div class="row" style="width:100%">
+          <input type="text" name="name" placeholder="New note's name" maxlength="200" autocomplete="off" aria-label="New note's name" value="{{ name }}">
+          <button class="btn quiet" type="submit" name="where" value="note">New note</button>
+        </div>
+        <button class="btn quiet" type="submit" name="where" value=""><svg class="i"><use href="#i-attach"/></svg>Just save {% if shared %}them{% else %}the files{% endif %}</button>
+      </div>
+    </div>
+  </form>
+  {% endif %}
+  {% if not shared or shared_text %}
   <form method="post" action="{% url 'receive' %}">
     {% csrf_token %}
     <div class="section" style="margin-top:4px">
@@ -44,4 +65,25 @@
       </div>
     </div>
   </form>
+  {% endif %}
+  {% if not shared %}
+  <form method="post" action="{% url 'upload' %}" enctype="multipart/form-data" data-share-form>
+    {% csrf_token %}
+    <div class="section"{% if shared %} style="margin-top:4px"{% endif %}>
+      {% if not shared %}<span class="label">Or add photos and files</span>{% endif %}
+      <div class="card padded">
+        {% if lost %}<p class="notice" role="status" style="margin:0">The photos you shared didn't come through. Choose them here, or share them again.</p>{% endif %}
+        <div class="share-previews" data-share-previews hidden></div>
+        <input type="file" name="files" multiple accept="{{ accept }}" aria-label="Photos and files" data-share-files{% if shared %} hidden{% endif %}>
+        <p class="muted">Images and PDFs, up to 25 MB each. Where a photo was taken is removed.</p>
+        <button class="btn" type="submit" name="where" value="today"><svg class="i"><use href="#i-calendar"/></svg>Add to today's note</button>
+        <div class="row" style="width:100%">
+          <input type="text" name="name" placeholder="New note's name" maxlength="200" autocomplete="off" aria-label="New note's name" value="{{ name }}">
+          <button class="btn quiet" type="submit" name="where" value="note">New note</button>
+        </div>
+        <button class="btn quiet" type="submit" name="where" value=""><svg class="i"><use href="#i-attach"/></svg>Just save {% if shared %}them{% else %}the files{% endif %}</button>
+      </div>
+    </div>
+  </form>
+  {% endif %}
 {% endblock %}
