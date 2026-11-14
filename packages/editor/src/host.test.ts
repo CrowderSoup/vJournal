@@ -1,9 +1,20 @@
 import { assert, test } from 'vitest';
 
 import { syntaxTree } from '@codemirror/language';
-import { EditorSelection, EditorState } from '@codemirror/state';
+import {
+  EditorSelection,
+  EditorState,
+  type TransactionSpec,
+} from '@codemirror/state';
+import type { EditorView } from '@codemirror/view';
 
-import { hostedEditor, isImageName, linkTarget, wikiParts } from './host';
+import {
+  hostedEditor,
+  insertFiles,
+  isImageName,
+  linkTarget,
+  wikiParts,
+} from './host';
 import { journalMarkdown } from './markdown';
 import { ImageWidget, livePreview, previewField } from './preview';
 
@@ -135,4 +146,30 @@ test('linkTarget names what a link points at', () => {
     target: 'project/vj',
     embed: false,
   });
+});
+
+test('files go in as embeds where the cursor is, each on its own line', async () => {
+  const upload = async (files: File[]) => files.map((f) => `![[${f.name}]]`);
+  const fake = (state: EditorState) => {
+    const view = {
+      state,
+      dispatch(spec: TransactionSpec) {
+        view.state = view.state.update(spec).state;
+      },
+    };
+    return view;
+  };
+  const view = fake(editor('Morning\nwalk', 'Morning'.length, { upload }));
+  const files = [new File(['x'], 'a.jpg'), new File(['y'], 'b.pdf')];
+  assert.ok(await insertFiles(view as unknown as EditorView, files));
+  assert.equal(
+    view.state.doc.toString(),
+    'Morning\n![[a.jpg]]\n![[b.pdf]]\nwalk',
+  );
+  assert.equal(
+    view.state.selection.main.head,
+    'Morning\n![[a.jpg]]\n![[b.pdf]]'.length,
+  );
+  const none = fake(editor('x', 0));
+  assert.equal(await insertFiles(none as unknown as EditorView, files), false);
 });

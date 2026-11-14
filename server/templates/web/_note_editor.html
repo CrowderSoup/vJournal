@@ -2,7 +2,7 @@
 The note page is the editor, as in the native app: app.js mounts it over the
 rendered note above, read-only for readers. Without JavaScript this stays
 hidden, and Edit goes to /edit.
-{% endcomment %}<form id="editor" class="note-editor"{% if can_edit %} method="post" action="{% url 'note-edit' entry.file.id %}"{% endif %} data-editor="{{ entry.file.id }}" data-inline{% if not can_edit %} data-readonly{% endif %} data-editor-script="{% static 'web/editor.js' %}" data-note-url="{% url 'note' entry.file.id %}" data-link-url="{% url 'note-link' entry.file.id %}" data-search-url="{% url 'search' %}" data-revision="{{ revision }}" hidden>
+{% endcomment %}<form id="editor" class="note-editor"{% if can_edit %} method="post" action="{% url 'note-edit' entry.file.id %}"{% endif %} data-editor="{{ entry.file.id }}" data-inline{% if not can_edit %} data-readonly{% endif %} data-editor-script="{% static 'web/editor.js' %}" data-note-url="{% url 'note' entry.file.id %}" data-link-url="{% url 'note-link' entry.file.id %}" data-search-url="{% url 'search' %}" data-upload-url="{% url 'upload' %}" data-revision="{{ revision }}" hidden>
   {% if can_edit %}{% csrf_token %}<input type="hidden" name="base_revision" value="{{ revision }}">{% endif %}
   <textarea class="editor" name="text" aria-label="Note text" spellcheck="true" autocapitalize="sentences" data-text{% if not can_edit %} readonly{% endif %}>{{ text }}</textarea>
 </form>

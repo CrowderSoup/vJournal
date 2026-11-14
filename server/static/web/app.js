@@ -806,3 +806,50 @@ function loadEditor(src) {
     openEditor(editLink.href);
   }
 })();
+
+// --- something shared from another app (/add?shared=N) -----------------------------
+// The service worker (apps/web/pwa.py) kept the shared files in a cache.
+// They go into the share page's file input, so its buttons send them like
+// files chosen by hand. Thumbnails show what's about to be added.
+(async () => {
+  const form = document.querySelector("[data-share-form]");
+  const input = form?.querySelector("[data-share-files]");
+  const count = Number(new URLSearchParams(location.search).get("shared") || 0);
+  if (!input || !count || !("caches" in window)) return;
+  const cache = await caches.open("vjournal-shared");
+  const files = new DataTransfer();
+  for (let i = 0; i < count; i++) {
+    const hit = await cache.match(`/add/shared/${i}`);
+    if (!hit) continue;
+    const blob = await hit.blob();
+    const name = decodeURIComponent(hit.headers.get("X-Name") || `shared-${i}`);
+    files.items.add(new File([blob], name, { type: blob.type }));
+  }
+  if (!files.files.length) { input.hidden = false; return; }
+  input.files = files.files;
+  const previews = form.querySelector("[data-share-previews]");
+  for (const file of files.files) {
+    const item = document.createElement(file.type.startsWith("image/") ? "img" : "span");
+    if (item.tagName === "IMG") { item.src = URL.createObjectURL(file); item.alt = file.name; }
+    else { item.className = "chip plain"; item.textContent = file.name; }
+    previews.append(item);
+  }
+  previews.hidden = false;
+  form.addEventListener("submit", () => { caches.delete("vjournal-shared"); });
+})();
+
+// A problem from the editor (a file it couldn't add): shown like the
+// server's messages, at the top.
+window.addEventListener("vjournal:problem", (event) => {
+  let box = document.querySelector(".messages");
+  if (!box) {
+    box = document.createElement("div");
+    box.className = "messages";
+    document.getElementById("main")?.prepend(box);
+  }
+  const line = document.createElement("p");
+  line.className = "error";
+  line.setAttribute("role", "alert");
+  line.textContent = event.detail;
+  box.append(line);
+});

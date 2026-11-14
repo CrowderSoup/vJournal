@@ -27,6 +27,10 @@ export interface NoteHost {
   // no such image; the editor then shows its name.
   imageUrl?: (target: string) => string | null | Promise<string | null>;
   openLink?: (link: OpenLink) => void;
+  // Keep files someone pasted, dropped or picked (photos, PDFs), and say
+  // what to write for each: "![[photo.jpg]]". The note itself isn't saved:
+  // the embeds go in where the cursor is, like typing.
+  upload?: (files: File[]) => Promise<string[]>;
 }
 
 export const noteHost = Facet.define<NoteHost, NoteHost>({
@@ -140,6 +144,58 @@ function linkClicks(): Extension {
   });
 }
 
+// Put the files' embeds in at `pos` (the cursor, or where they were
+// dropped), each on a line of its own.
+export async function insertFiles(
+  view: EditorView,
+  files: File[],
+  pos = view.state.selection.main.head,
+): Promise<boolean> {
+  const upload = view.state.facet(noteHost).upload;
+  if (!upload || !files.length) return false;
+  const embeds = await upload(files);
+  if (!embeds.length) return false;
+  const at = Math.min(pos, view.state.doc.length);
+  const line = view.state.doc.lineAt(at);
+  const before = at > line.from ? '\n' : '';
+  const after = at < line.to ? '\n' : '';
+  const insert = before + embeds.join('\n') + after;
+  view.dispatch({
+    changes: { from: at, insert },
+    selection: { anchor: at + insert.length },
+    scrollIntoView: true,
+    userEvent: 'input.paste',
+  });
+  return true;
+}
+
+function filesOf(data: DataTransfer | null): File[] {
+  return data ? [...data.files] : [];
+}
+
+// Pasting or dropping a photo or a PDF adds it, when the app can keep it.
+function fileDrops(): Extension {
+  return EditorView.domEventHandlers({
+    paste(event, view) {
+      const files = filesOf(event.clipboardData);
+      if (!files.length || !view.state.facet(noteHost).upload) return false;
+      if (!view.state.facet(EditorView.editable)) return false;
+      event.preventDefault();
+      void insertFiles(view, files);
+      return true;
+    },
+    drop(event, view) {
+      const files = filesOf(event.dataTransfer);
+      if (!files.length || !view.state.facet(noteHost).upload) return false;
+      if (!view.state.facet(EditorView.editable)) return false;
+      event.preventDefault();
+      const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
+      void insertFiles(view, files, pos ?? undefined);
+      return true;
+    },
+  });
+}
+
 export function hostedEditor(host: NoteHost = {}): Extension {
-  return [noteHost.of(host), linkClicks()];
+  return [noteHost.of(host), linkClicks(), fileDrops()];
 }

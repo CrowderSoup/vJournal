@@ -111,3 +111,25 @@ export function vaultImageUrl(vault: string, path: string): string | null {
     : 'vjfile://localhost/';
   return `${base}?${new URLSearchParams({ vault, path })}`;
 }
+
+/** Attach a photo or a PDF: the app shell checks it, takes the location
+ * out and puts it in the vault (src-tauri/src/attach.rs). Resolves to the
+ * name to embed. In the browser demo it's kept in memory. */
+export async function addAttachment(
+  vault: string,
+  name: string,
+  file: Blob,
+): Promise<string> {
+  if (!native()) return demo.attach(name);
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  try {
+    return await invoke<string>('add_attachment', bytes, {
+      headers: {
+        'X-Name': encodeURIComponent(name),
+        'X-Vault': encodeURIComponent(vault),
+      },
+    });
+  } catch (error) {
+    throw failure(error);
+  }
+}

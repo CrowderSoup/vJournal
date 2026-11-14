@@ -176,6 +176,27 @@ export function createMock() {
     };
   };
   return {
+    /** The demo's add_attachment: an empty image, numbered like the daemon. */
+    attach(name: string): string {
+      const dot = name.lastIndexOf('.');
+      const stem = dot > 0 ? name.slice(0, dot) : name;
+      const ext = dot > 0 ? name.slice(dot) : '';
+      let path = `Notes/${name}`;
+      for (let n = 2; files.has(path); n++) path = `Notes/${stem} ${n}${ext}`;
+      files.set(path, {
+        id: crypto.randomUUID(),
+        path,
+        kind: 'attachment',
+        role: 'owner',
+        revision: 0,
+        state: 'dirty',
+        local: true,
+        title: path.split('/').at(-1)!,
+        content: '',
+      });
+      emit({ type: 'file_changed', path });
+      return path.split('/').at(-1)!;
+    },
     subscribe(listener: (event: DaemonEvent) => void) {
       listeners.add(listener);
       return () => {

@@ -48,3 +48,29 @@ describe('the app answers the editor from the local vault', () => {
     ]);
   });
 });
+
+describe('attaching from the editor', () => {
+  it('names files, embeds what was kept, and reports the rest', async () => {
+    const problems: string[] = [];
+    const host = noteHost({
+      source: 'Notes/Plan.md',
+      paths: () => [],
+      imageSrc: () => null,
+      openPath: () => {},
+      search: () => {},
+      showTag: () => {},
+      openExternal: () => {},
+      attach: async (name) => {
+        if (name.endsWith('.txt')) throw new Error('422: not a photo');
+        return name === 'beach.jpg' ? 'beach 2.jpg' : name;
+      },
+      problem: (m) => problems.push(m),
+    });
+    const embeds = await host.upload!([
+      new File(['x'], 'beach.jpg'),
+      new File(['y'], 'notes.txt'),
+    ]);
+    expect(embeds).toEqual(['![[beach 2.jpg]]']);
+    expect(problems).toEqual(['notes.txt: not a photo']);
+  });
+});

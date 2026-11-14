@@ -46,6 +46,7 @@
     setUnsaved,
     request,
     subscribe,
+    addAttachment,
     openExternal,
     vaultImageUrl,
     type EmbeddedInfo,
@@ -284,6 +285,8 @@
       },
       showTag,
       openExternal,
+      attach: (name, blob) => addAttachment(connectedVault, name, blob),
+      problem: (message) => (error = message),
     });
   }
   /** Every note, file and list with a tag, as the web's ?tag= search. */

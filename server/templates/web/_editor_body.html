@@ -22,7 +22,7 @@
   <button type="button" role="tab" aria-selected="false" data-tab="preview" data-preview-url="{% url 'note-preview' entry.file.id %}">Preview</button>
 </div>
 
-<form id="editor" method="post" action="{% url 'note-edit' entry.file.id %}" data-editor="{{ entry.file.id }}" data-editor-script="{% static 'web/editor.js' %}" data-note-url="{% url 'note' entry.file.id %}" data-link-url="{% url 'note-link' entry.file.id %}" data-search-url="{% url 'search' %}" data-revision="{{ revision }}"{% if conflict %} data-conflict{% endif %}>
+<form id="editor" method="post" action="{% url 'note-edit' entry.file.id %}" data-editor="{{ entry.file.id }}" data-editor-script="{% static 'web/editor.js' %}" data-note-url="{% url 'note' entry.file.id %}" data-link-url="{% url 'note-link' entry.file.id %}" data-search-url="{% url 'search' %}" data-upload-url="{% url 'upload' %}" data-revision="{{ revision }}"{% if conflict %} data-conflict{% endif %}>
   {% csrf_token %}
   <input type="hidden" name="base_revision" value="{{ revision }}">
   <textarea class="editor" name="text" aria-label="Note text" spellcheck="true" autocapitalize="sentences" data-text>{{ text }}</textarea>

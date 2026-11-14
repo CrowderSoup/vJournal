@@ -1,0 +1,17 @@
+[
+  {
+    "image": "gps.jpg",
+    "input_sha256": "fc94a2d0529ae2af5e6c142208a0b64f255daa85f14536628a511640d22f39f3",
+    "output_sha256": "a2c3c61efc737bad28a97975db9a48550cdd1163c4556b9845134421cd6c9ebe"
+  },
+  {
+    "image": "gps.png",
+    "input_sha256": "377f054a9d21a425ac931f7b40b5a49bf07fda0742344157b6e1b29e1cee1a23",
+    "output_sha256": "07cee6cce66bcad4e22f8d8ed05dca7e66c5340de3e330937001e1e099ddaf8f"
+  },
+  {
+    "image": "gps.webp",
+    "input_sha256": "72e4bf4dc9ea8ba8bfce6a17a3392647fd06436c8e972e5fa6bfcf8ffd58d640",
+    "output_sha256": "d3e202c3928f5a66c2b35a04bd9cc4797439b09d14439f54167c86f15f3a4577"
+  }
+]

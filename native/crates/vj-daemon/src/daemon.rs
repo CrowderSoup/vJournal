@@ -322,6 +322,29 @@ async fn handle(engine: &mut Engine, call: &Call) -> Result<(Value, bool)> {
                 from_notes,
             })?
         }
+        Call::NewAttachment { name } => {
+            engine.scan()?;
+            let name = name.rsplit(['/', '\\']).next().unwrap_or("").trim();
+            let first = path::normalize(&format!("{}/{name}", vj_sync::engine::NOTES))
+                .map_err(|_| RpcError::new(422, "that name can't be used"))?;
+            if kind_for_path(&first) != Some(Kind::Attachment) {
+                return Err(RpcError::new(422, "only images and PDFs can be attached").into());
+            }
+            let (stem, ext) = first.rsplit_once('.').unwrap_or((&first, ""));
+            let mut candidate = first.clone();
+            let mut n = 2;
+            while engine.index.by_path(&candidate)?.is_some()
+                || engine.vault.resolve(&candidate)?.exists()
+            {
+                if n > 999 {
+                    return Err(RpcError::new(409, "too many files with that name").into());
+                }
+                candidate = format!("{stem} {n}.{ext}");
+                n += 1;
+            }
+            let file = engine.vault.resolve(&candidate)?;
+            serde_json::json!({ "path": candidate, "file": file })
+        }
         Call::AttachmentPath { path } => {
             let path = path::normalize(path).map_err(|_| RpcError::new(422, "invalid path"))?;
             if kind_for_path(&path) != Some(Kind::Attachment) {
@@ -683,5 +706,22 @@ mod tests {
         assert_eq!(tags.from_notes, vec!["travel".to_string()]);
         let error = handle(&mut e, &call("Trip.md")).await.unwrap_err();
         assert_eq!(error.downcast_ref::<RpcError>().unwrap().code, 422);
+    }
+    #[tokio::test]
+    async fn new_attachments_get_a_free_name_in_notes() {
+        let (dir, mut e) = engine();
+        let call = |name: &str| Call::NewAttachment { name: name.into() };
+        let (value, _) = handle(&mut e, &call("beach.jpg")).await.unwrap();
+        assert_eq!(value["path"], "Notes/beach.jpg");
+        assert!(std::path::Path::new(value["file"].as_str().unwrap()).starts_with(dir.path()));
+        e.vault.write("Notes/beach.jpg", b"x").unwrap();
+        e.vault.write("Notes/Beach 2.jpg", b"x").unwrap();
+        e.scan().unwrap();
+        let (value, _) = handle(&mut e, &call("../../BEACH.jpg")).await.unwrap();
+        assert_eq!(value["path"], "Notes/BEACH 3.jpg");
+        let code =
+            |r: Result<(Value, bool)>| r.unwrap_err().downcast_ref::<RpcError>().unwrap().code;
+        assert_eq!(code(handle(&mut e, &call("notes.md")).await), 422);
+        assert_eq!(code(handle(&mut e, &call("")).await), 422);
     }
 }

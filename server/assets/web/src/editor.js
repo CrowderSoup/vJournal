@@ -57,7 +57,25 @@ function host(textarea) {
     else window.location.assign(url);
   };
   const search = form.dataset.searchUrl || "/search/";
+  const uploadUrl = form.dataset.uploadUrl;
   return {
+    // Photos and files pasted, dropped or picked: kept on their own (the
+    // note isn't saved), their embeds written where the cursor is.
+    async upload(files) {
+      if (!uploadUrl) return [];
+      const body = new FormData();
+      for (const file of files) body.append("files", file, file.name);
+      body.append("csrfmiddlewaretoken", form.querySelector("[name=csrfmiddlewaretoken]")?.value || "");
+      try {
+        const resp = await fetch(uploadUrl, { method: "POST", body, headers: { "X-Requested-With": "fetch" } });
+        const data = await resp.json();
+        if (data.problems?.length) window.dispatchEvent(new CustomEvent("vjournal:problem", { detail: data.problems.join(" ") }));
+        return (data.files || []).map((file) => file.embed);
+      } catch (_) {
+        window.dispatchEvent(new CustomEvent("vjournal:problem", { detail: "Couldn't add that file. Check your connection and try again." }));
+        return [];
+      }
+    },
     async imageUrl(target) {
       const found = await lookUp(target);
       return found && found.image ? found.url : null;

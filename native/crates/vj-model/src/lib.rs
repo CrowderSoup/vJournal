@@ -1,4 +1,5 @@
 //! Shared wire models and lossless text parsing. No I/O lives here.
+pub mod exif;
 pub mod list;
 pub mod note;
 pub mod path;

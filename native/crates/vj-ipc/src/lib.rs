@@ -68,6 +68,12 @@ pub enum Call {
         #[serde(default)]
         remove: Vec<String>,
     },
+    /// A free place for a new attachment named `name` ("Notes/beach 2.jpg"
+    /// when "beach.jpg" is taken, here or on the server), and where that is
+    /// on this computer. For the app shell, which writes the file there.
+    NewAttachment {
+        name: String,
+    },
     /// Where an attachment's bytes are on this computer, downloading it
     /// first if only its metadata is here. For the app shell, which serves
     /// images to the editor; the webview never sees file paths.

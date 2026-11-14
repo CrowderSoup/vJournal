@@ -346,3 +346,6 @@ input[type=file]::file-selector-button {
 input[type=file]::file-selector-button:hover { border-color: var(--teal); color: var(--teal); }
 .import-notes { margin: 0; padding-left: 20px; display: grid; gap: 4px; color: var(--ink-soft); font-size: 0.9rem; overflow-wrap: anywhere; }
 
+/* The share page: what's about to be added. */
+.share-previews { display: flex; flex-wrap: wrap; gap: 8px; }
+.share-previews img { width: 88px; height: 88px; object-fit: cover; border-radius: 12px; border: 1px solid var(--line); }
