@@ -25,6 +25,7 @@
     toggleBold,
     toggleCode,
     toggleItalic,
+    toolbar,
     type NoteHost,
   } from '@vjournal/editor';
   import { wikiCandidates } from './list';
@@ -99,6 +100,7 @@
           journalMarkdown(),
           livePreview(),
           hostedEditor(host),
+          toolbar(),
           history(),
           drawSelection(),
           dropCursor(),

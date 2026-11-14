@@ -280,18 +280,15 @@ html.kb .add-bar { bottom: 8px; }
 .from-list:hover { background: var(--teal); color: var(--on-teal); }
 .note-head h1 { margin: 0; font-size: clamp(1.9rem, 6.5vw, 2.7rem); font-weight: 800; letter-spacing: -0.035em; line-height: 1.06; }
 .note { max-width: 66ch; }
-.rail { display: grid; gap: 22px; align-content: start; min-width: 0; }
-.rail-block { display: grid; gap: 8px; }
-.rail-block > .label { margin: 0; padding: 0 4px; }
+
+
+
 .backlink { align-items: flex-start; min-height: 0; padding: 12px 14px; }
 .backlink .snippet { -webkit-line-clamp: 2; }
 .outline { display: grid; gap: 2px; }
 .outline a { display: block; padding: 6px 10px; border-radius: 10px; color: var(--ink-soft); text-decoration: none; font-size: 0.93rem; line-height: 1.35; }
 .outline a:hover { background: var(--line-soft); color: var(--ink); }
 .outline a.depth-1 { padding-left: 24px; } .outline a.depth-2 { padding-left: 38px; font-size: 0.88rem; }
-.props { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 0; padding: 0 4px; font-size: 0.92rem; }
-.props dt { color: var(--ink-soft); }
-.props dd { margin: 0; overflow-wrap: anywhere; }
 .quick .pill:last-child:nth-child(odd) { grid-column: 1 / -1; justify-self: center; padding: 0 28px; }
 
 /* --- editing a note ------------------------------------------------------------ */

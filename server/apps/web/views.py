@@ -1028,6 +1028,25 @@ def note_link(request, file_id):
 
 
 @login_required
+@require_GET
+def note_related(request, file_id):
+    """Notes close in meaning to this one, for its side panel: loaded when
+    the panel opens, since it asks the embedding model."""
+    vault = reading.Vault.for_user(request.user)
+    entry = vault.entries.get(file_id)
+    if entry is None or entry.file.kind != File.Kind.NOTE:
+        raise Http404
+    from apps.files import semantic
+
+    found = [
+        {"title": display_title(e.path, title), "url": reverse("note", args=[e.file.id])}
+        for e, title in semantic.similar_for(request.user, entry.file)
+        if not is_hidden(e.path)
+    ]
+    return JsonResponse({"similar": found})
+
+
+@login_required
 @require_POST
 def note_preview(request, file_id):
     """The editor's Preview: the text as the note page would show it."""

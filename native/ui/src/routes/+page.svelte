@@ -9,6 +9,7 @@
   import { ftsQuery } from '#lib/list.ts';
   import { noteHost } from '#lib/host.ts';
   import { opensWithTitle } from '#lib/title.ts';
+  import { linksOut, properties } from '#lib/panel.ts';
   import {
     CHANGES,
     KINDS,
@@ -106,6 +107,49 @@
   let conflictOnly = $state(false);
   let mode = $state<'source' | 'list'>('source');
   let backlinks = $state<Entry[]>([]);
+  // The note's side panel: closed until asked for. Notes like it come from
+  // the server, once per note, when the panel opens.
+  let panel = $state(false);
+  let similar = $state<{ id: string; path: string; title: string }[] | null>(
+    null,
+  );
+  let similarProblem = $state('');
+  let similarFor = '';
+  const props = $derived(note ? properties(note.content) : []);
+  const outgoing = $derived(
+    note
+      ? linksOut(
+          note.content,
+          note.path,
+          entries.map((e) => e.path),
+        )
+          .map((path) => entries.find((e) => e.path === path))
+          .filter((e): e is Entry => !!e)
+      : [],
+  );
+  $effect(() => {
+    const path = note?.path;
+    if (!panel || !path || similarFor === path) return;
+    similarFor = path;
+    similar = null;
+    similarProblem = '';
+    rpc<{ id: string; path: string; title: string }[]>({
+      method: 'related',
+      params: { path },
+    })
+      .then((found) => {
+        if (note?.path === path) similar = found;
+      })
+      .catch(() => {
+        if (note?.path !== path) return;
+        similar = [];
+        similarProblem = 'Available when online.';
+      });
+  });
+  function openPath(path: string) {
+    const entry = entries.find((e) => e.path === path);
+    if (entry) void open(entry);
+  }
   // An image or a PDF, open on its own screen, and its tags.
   let file = $state<Entry | null>(null);
   let fileTags = $state<FileTags>({ tags: [], from_notes: [] });
@@ -987,7 +1031,7 @@
     </main>
   </div>
 {:else}
-  <div class="app" class:drawer-open={drawer} class:has-bar={!note}>
+  <div class="app panelled" class:drawer-open={drawer} class:has-bar={!note}>
     <nav class="sidebar" aria-label="Notes">
       <div class="brand-row">
         <button class="brand" onclick={home}
@@ -1105,6 +1149,13 @@
             <span class="title muted"
               >{folderOf(note.path).at(-1) ?? 'Vault'}</span
             >
+            <button
+              class="round"
+              aria-label="Links, properties and notes like this"
+              aria-controls="side-panel"
+              aria-expanded={panel}
+              onclick={() => (panel = !panel)}><Icon name="panel" /></button
+            >
             {#if current && (current.kind === 'note' || current.kind === 'list') && !conflictPaths.has(current.path)}<button
                 class="round"
                 aria-label={pinned ? 'Unpin from home' : 'Pin to home'}
@@ -1180,31 +1231,81 @@
                 onchange={edit}
                 onsave={() => void save()}
               />{/if}{/key}
-          <section class="section" aria-label="Backlinks">
-            <span class="label"
-              >{backlinks.length
-                ? `Linked from ${backlinks.length} ${backlinks.length === 1 ? 'note' : 'notes'}`
-                : 'Linked from'}</span
-            >
-            {#if backlinks.length}<div class="card">
-                {#each backlinks as link (link.id)}<button
-                    class="row-link"
-                    onclick={() => void open(link)}
-                    ><span class="badge {link.kind === 'list' ? 'list' : ''}"
-                      ><Icon
-                        name={link.kind === 'list' ? 'list' : 'note'}
-                        size="sm"
-                      /></span
-                    ><span class="text"
-                      ><span class="title">{link.title || link.path}</span><span
-                        class="meta">{link.path}</span
-                      ></span
-                    ><Icon name="chevron" size="sm" /></button
-                  >{/each}
-              </div>{:else}<p class="muted backlinks-empty">
-                No other notes link here.
-              </p>{/if}
-          </section>
+          <aside
+            class="side-panel"
+            class:open={panel}
+            id="side-panel"
+            aria-label="About this note"
+          >
+            <div class="side-panel-head">
+              <h2>About this note</h2>
+              <button
+                class="round"
+                aria-label="Close"
+                onclick={() => (panel = false)}><Icon name="close" /></button
+              >
+            </div>
+            <section class="side-block">
+              <span class="label"
+                >{backlinks.length
+                  ? `Linked from ${backlinks.length} ${backlinks.length === 1 ? 'note' : 'notes'}`
+                  : 'Linked from'}</span
+              >
+              {#if backlinks.length}<div class="card">
+                  {#each backlinks as link (link.id)}<button
+                      class="row-link"
+                      onclick={() => void open(link)}
+                      ><span class="badge {link.kind === 'list' ? 'list' : ''}"
+                        ><Icon
+                          name={link.kind === 'list' ? 'list' : 'note'}
+                          size="sm"
+                        /></span
+                      ><span class="text"
+                        ><span class="title">{link.title || link.path}</span
+                        ><span class="meta">{link.path}</span></span
+                      ><Icon name="chevron" size="sm" /></button
+                    >{/each}
+                </div>{:else}<p class="muted backlinks-empty">
+                  No other notes link here.
+                </p>{/if}
+            </section>
+            {#if outgoing.length}<section class="side-block">
+                <span class="label">Links to</span>
+                <div class="tags">
+                  {#each outgoing as link (link.id)}<button
+                      class="chip plain"
+                      onclick={() => void open(link)}
+                      >{link.title || link.path.split('/').at(-1)}</button
+                    >{/each}
+                </div>
+              </section>{/if}
+            <section class="side-block">
+              <span class="label">Like this</span>
+              {#if similar === null}<p class="muted backlinks-empty">
+                  Looking…
+                </p>{:else if similarProblem}<p class="muted backlinks-empty">
+                  {similarProblem}
+                </p>{:else if similar.length}<div class="card">
+                  {#each similar as link (link.id)}<button
+                      class="row-link"
+                      onclick={() => openPath(link.path)}
+                      ><span class="badge"><Icon name="note" size="sm" /></span
+                      ><span class="text"
+                        ><span class="title">{link.title}</span></span
+                      ></button
+                    >{/each}
+                </div>{:else}<p class="muted backlinks-empty">
+                  Nothing close yet.
+                </p>{/if}
+            </section>
+            {#if props.length}<section class="side-block">
+                <span class="label">Properties</span>
+                <dl class="props card">
+                  {#each props as [key, value] (key)}<dt>{key}</dt>
+                    <dd>{value || '—'}</dd>{/each}
+                </dl>
+              </section>{/if}
+          </aside>
           {#if dirtyCount > (dirty ? 1 : 0)}<p class="muted unsaved-elsewhere">
               {dirtyCount - (dirty ? 1 : 0)} other unsaved
               {dirtyCount - (dirty ? 1 : 0) === 1 ? 'note' : 'notes'}. Keep this

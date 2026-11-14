@@ -322,6 +322,24 @@ async fn handle(engine: &mut Engine, call: &Call) -> Result<(Value, bool)> {
                 from_notes,
             })?
         }
+        Call::Related { path } => {
+            let file = engine
+                .index
+                .by_path(path)?
+                .ok_or_else(|| RpcError::new(404, "note not found"))?;
+            if file.meta.kind != Kind::Note || file.meta.revision == 0 {
+                // Not a note, or not on the server yet: nothing to compare.
+                return Ok((serde_json::json!([]), false));
+            }
+            let related = engine
+                .api
+                .related(&file.meta.id.to_string())
+                .await
+                .map_err(|_| {
+                    RpcError::new(503, "notes like this need a connection to the server")
+                })?;
+            serde_json::to_value(related.files)?
+        }
         Call::NewAttachment { name } => {
             engine.scan()?;
             let name = name.rsplit(['/', '\\']).next().unwrap_or("").trim();

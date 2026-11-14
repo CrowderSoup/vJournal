@@ -1,0 +1,131 @@
+// The formatting toolbar, the same in both apps: along the top of the note
+// while you scroll it, and on a phone just above the keyboard while you
+// type. Its icons are the shared theme's (#i-bold and so on), which both
+// apps put on the page. Attach shows when the app can keep files
+// (host.upload).
+
+import { type StateCommand } from '@codemirror/state';
+import { EditorView, showPanel, type Panel } from '@codemirror/view';
+
+import { insertFiles, noteHost } from './host';
+import {
+  cycleHeading,
+  insertLink,
+  toggleBold,
+  toggleBullet,
+  toggleCode,
+  toggleItalic,
+  toggleTask,
+} from './keys';
+
+const ACCEPT =
+  'image/png,image/jpeg,image/gif,image/webp,application/pdf,.png,.jpg,.jpeg,.gif,.webp,.pdf';
+
+interface Tool {
+  icon: string;
+  label: string;
+  run: StateCommand;
+}
+
+const mod =
+  typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
+    ? '⌘'
+    : 'Ctrl+';
+
+export const TOOLS: Tool[] = [
+  { icon: 'bold', label: `Bold (${mod}B)`, run: toggleBold },
+  { icon: 'italic', label: `Italic (${mod}I)`, run: toggleItalic },
+  { icon: 'heading', label: 'Heading', run: cycleHeading },
+  { icon: 'bullets', label: 'Bulleted list', run: toggleBullet },
+  { icon: 'checkbox', label: 'Checkbox', run: toggleTask },
+  { icon: 'link', label: 'Link to a note', run: insertLink },
+  { icon: 'code', label: `Code (${mod}E)`, run: toggleCode },
+];
+
+function icon(name: string) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('class', 'i');
+  svg.setAttribute('aria-hidden', 'true');
+  const use = document.createElementNS(ns, 'use');
+  use.setAttribute('href', `#i-${name}`);
+  svg.append(use);
+  return svg;
+}
+
+function button(name: string, label: string, onPress: () => void) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'cm-tool';
+  b.setAttribute('aria-label', label);
+  b.title = label;
+  b.append(icon(name));
+  // Keep the cursor (and a phone's keyboard) in the note.
+  b.addEventListener('mousedown', (event) => event.preventDefault());
+  b.addEventListener('click', onPress);
+  return b;
+}
+
+// On a phone the toolbar rides just above the keyboard: its bottom follows
+// the visual viewport, which shrinks when the keyboard opens.
+function followKeyboard(dom: HTMLElement) {
+  const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+  if (!vv) return () => {};
+  const place = () => {
+    const below = window.innerHeight - vv.height - vv.offsetTop;
+    dom.style.setProperty('--keyboard', `${Math.max(0, below)}px`);
+  };
+  vv.addEventListener('resize', place);
+  vv.addEventListener('scroll', place);
+  place();
+  return () => {
+    vv.removeEventListener('resize', place);
+    vv.removeEventListener('scroll', place);
+  };
+}
+
+function panel(view: EditorView): Panel {
+  const dom = document.createElement('div');
+  dom.className = 'cm-toolbar';
+  dom.setAttribute('role', 'toolbar');
+  dom.setAttribute('aria-label', 'Formatting');
+  for (const tool of TOOLS)
+    dom.append(
+      button(tool.icon, tool.label, () => {
+        tool.run(view);
+        view.focus();
+      }),
+    );
+  if (view.state.facet(noteHost).upload) {
+    const picker = document.createElement('input');
+    picker.type = 'file';
+    picker.multiple = true;
+    picker.accept = ACCEPT;
+    picker.hidden = true;
+    picker.addEventListener('change', () => {
+      const files = [...(picker.files ?? [])];
+      picker.value = '';
+      void insertFiles(view, files).then(() => view.focus());
+    });
+    dom.append(
+      button('attach', 'Attach a photo or a file', () => picker.click()),
+      picker,
+    );
+  }
+  const stop = followKeyboard(view.dom);
+  return { dom, top: true, destroy: stop };
+}
+
+// The toolbar, for an editable note. A read-only note has none.
+export function toolbar() {
+  return [
+    showPanel.compute([EditorView.editable], (state) =>
+      state.facet(EditorView.editable) ? panel : null,
+    ),
+
+    EditorView.updateListener.of((update) => {
+      if (update.focusChanged)
+        update.view.dom.classList.toggle('cm-typing', update.view.hasFocus);
+    }),
+  ];
+}

@@ -381,3 +381,18 @@ def test_an_unavailable_model_means_words_only(vault, monkeypatch):
 def test_off_means_words_only(vault, settings):
     settings.EMBEDDING_MODEL = ""
     assert search(vault, "burned out") == []
+
+
+@postgres_only
+def test_similar_notes_are_close_in_meaning(aaron, model):
+    run = note(aaron, "Run.md", "# Run\nJogging by the river again, knees fine, river jogging.\n")
+    note(aaron, "Log.md", "# Log\nWent jogging by the river. Knees fine.\n")
+    note(aaron, "Lasagna.md", "# Lasagna\nRicotta, basil, noodles.\n")
+    note(aaron, "Taxes.md", "# Taxes\nForms, receipts, deadlines.\n")
+    note(aaron, "Garden.md", "# Garden\nTomatoes, beans and weeds.\n")
+    semantic.embed_pending()
+    ids = set(File.objects.filter(owner=aaron).values_list("id", flat=True))
+    found = semantic.similar(run, ids)
+    assert found and File.objects.get(pk=found[0]).name == "Log.md"
+    assert run.id not in found
+    assert semantic.similar(run, set()) == []

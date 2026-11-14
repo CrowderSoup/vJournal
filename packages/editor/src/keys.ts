@@ -214,3 +214,74 @@ function indentLines(out: boolean): StateCommand {
 
 export const indentList = indentLines(false);
 export const outdentList = indentLines(true);
+
+// --- the toolbar's line commands ----------------------------------------------
+
+// Each selected line, changed by `edit` (its text in, its new text out).
+function eachLine(edit: (text: string) => string): StateCommand {
+  return ({ state, dispatch }) => {
+    const seen = new Set<number>();
+    const changes = [];
+    for (const range of state.selection.ranges) {
+      for (let pos = range.from; pos <= range.to;) {
+        const line = state.doc.lineAt(pos);
+        if (!seen.has(line.from)) {
+          seen.add(line.from);
+          const next = edit(line.text);
+          if (next !== line.text)
+            changes.push({ from: line.from, to: line.to, insert: next });
+        }
+        pos = line.to + 1;
+      }
+    }
+    if (!changes.length) return false;
+    dispatch(
+      state.update({ changes, scrollIntoView: true, userEvent: 'input' }),
+    );
+    return true;
+  };
+}
+
+// No heading -> # -> ## -> ### -> no heading.
+export const cycleHeading = eachLine((text) => {
+  const m = /^(#{1,6})[ \t]+(.*)$/.exec(text);
+  if (!m) return `# ${text.replace(/^(\s*)[-*+][ \t]+(\[[ xX]\][ \t]+)?/, '')}`;
+  return m[1].length >= 3 ? m[2] : `${m[1]}# ${m[2]}`;
+});
+
+// A bulleted line, or back to plain text.
+export const toggleBullet = eachLine((text) => {
+  const m = LIST.exec(text);
+  if (m && !m[4]) return m[1] + m[5];
+  if (m) return `${m[1]}- ${m[5]}`;
+  return `- ${text.replace(/^#{1,6}[ \t]+/, '')}`;
+});
+
+// A checkbox ("- [ ] "), or back to plain text.
+export const toggleTask = eachLine((text) => {
+  const m = LIST.exec(text);
+  if (m && m[4]) return m[1] + m[5];
+  if (m) return `${m[1]}- [ ] ${m[5]}`;
+  return `- [ ] ${text.replace(/^#{1,6}[ \t]+/, '')}`;
+});
+
+// [[the selection]], or [[]] with the cursor inside, ready for a name.
+export const insertLink: StateCommand = ({ state, dispatch }) => {
+  dispatch(
+    state.update(
+      state.changeByRange((range) => {
+        const text = state.sliceDoc(range.from, range.to);
+        const insert = `[[${text}]]`;
+        const cursor = range.empty
+          ? range.from + 2
+          : range.from + insert.length;
+        return {
+          changes: { from: range.from, to: range.to, insert },
+          range: EditorSelection.cursor(cursor),
+        };
+      }),
+      { scrollIntoView: true, userEvent: 'input' },
+    ),
+  );
+  return true;
+};

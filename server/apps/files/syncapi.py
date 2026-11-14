@@ -463,6 +463,29 @@ def file_tags(request, user, file_id):
 
 
 @api
+def related(request, user, file_id):
+    """GET: notes close in meaning to this note, for the app's side panel,
+    which can't work it out offline: {"files": [{"id", "path", "title"}]},
+    closest first, paths as this person syncs them. Empty when the server
+    has no embedding model."""
+    if request.method != "GET":
+        return HttpResponseNotAllowed(["GET"])
+    file = _visible(user, file_id)
+    if file.kind != File.Kind.NOTE or file.deleted_at is not None:
+        raise File.DoesNotExist
+    from . import semantic
+
+    return JsonResponse(
+        {
+            "files": [
+                {"id": str(e.file.id), "path": unicodedata.normalize("NFC", sync_path(user, e.file)), "title": title[:200]}
+                for e, title in semantic.similar_for(user, file)
+            ]
+        }
+    )
+
+
+@api
 def revision(request, user, file_id, number):
     if request.method != "GET":
         return HttpResponseNotAllowed(["GET"])

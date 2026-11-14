@@ -84,7 +84,7 @@
   --gutter: 16px;
   --bar-h: 64px;
   --bar-gap: calc(24px + env(safe-area-inset-bottom, 0px));
-  --content: 44rem;
+  --content: 52rem;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -311,6 +311,63 @@
 }
 .editor-live .cm-table th {
   background: var(--paper-2);
+}
+.editor-live .cm-panels {
+  background: transparent;
+  border: 0;
+  z-index: 3;
+}
+.editor-live .cm-panels-top {
+  top: var(--toolbar-top, 0px) !important;
+  border-bottom: 0;
+}
+.editor-live .cm-toolbar {
+  display: flex;
+  gap: 2px;
+  padding: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  background: color-mix(in srgb, var(--card) 92%, transparent);
+  backdrop-filter: blur(8px);
+  border-bottom: 1px solid var(--line-soft);
+}
+.editor-live .cm-tool {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+.editor-live .cm-tool:hover,
+.editor-live .cm-tool:focus-visible {
+  background: var(--line-soft);
+  color: var(--ink);
+  outline: 0;
+}
+@media (pointer: coarse) {
+  .editor-live .cm-panels-top {
+    position: fixed !important;
+    top: auto !important;
+    left: 0;
+    right: 0;
+    bottom: var(--keyboard, 0px);
+    display: none;
+    z-index: 30;
+  }
+  .editor-live .cm-editor.cm-typing .cm-panels-top {
+    display: block;
+  }
+  .editor-live .cm-toolbar {
+    justify-content: space-between;
+    border-top: 1px solid var(--line);
+    border-bottom: 0;
+    padding: 4px 8px;
+  }
 }
 
 /* ../../../packages/theme/components.css */
@@ -759,6 +816,73 @@ img.file-preview {
 @media (min-width: 720px) {
   .paper {
     padding: 44px 52px 52px;
+  }
+}
+.side-panel {
+  display: grid;
+  gap: 22px;
+  align-content: start;
+  min-width: 0;
+}
+.side-panel-head {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.side-panel-head h2 {
+  margin: 0;
+  font-size: 1.05rem;
+}
+.panelled .side-panel-head {
+  display: flex;
+}
+.panelled .side-panel {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 40;
+  width: min(380px, 92vw);
+  overflow-y: auto;
+  padding: 16px 16px calc(24px + env(safe-area-inset-bottom, 0px));
+  background: var(--paper-2);
+  border-left: 1px solid var(--line);
+  box-shadow: var(--shadow-lg);
+  transform: translateX(100%);
+  visibility: hidden;
+  transition: transform 0.2s ease, visibility 0.2s;
+}
+.panelled .side-panel.open {
+  transform: none;
+  visibility: visible;
+}
+.side-block {
+  display: grid;
+  gap: 8px;
+}
+.side-block > .label {
+  margin: 0;
+  padding: 0 4px;
+}
+.props {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px 12px;
+  margin: 0;
+  padding: 12px 14px;
+}
+.props dt {
+  color: var(--ink-soft);
+  font-weight: 650;
+}
+.props dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+@media (pointer: coarse) {
+  body:has(.cm-editor.cm-typing) .bottombar {
+    display: none;
   }
 }
 

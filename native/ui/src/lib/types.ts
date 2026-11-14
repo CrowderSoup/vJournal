@@ -63,6 +63,7 @@ export type Call =
       params: { path: string; content: string; if_hash: string | null };
     }
   | { method: 'set_folders'; params: { folders: string[] | null } }
+  | { method: 'related'; params: { path: string } }
   | {
       method: 'file_tags';
       params: { path: string; add?: string[]; remove?: string[] };

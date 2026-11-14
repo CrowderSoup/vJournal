@@ -797,3 +797,26 @@ def test_attachment_tags_sync_and_are_edited_by_add_and_remove(owner, reader):
     Share.objects.create(file=File.objects.get(pk=pic), user=reader, role="read")
     assert patch(authenticated(reader), {"add": ["a"]}).status_code == 403
     assert patch(c, {"add": ["a"]}, uuid.uuid4()).status_code == 404
+
+
+def test_related_notes_for_the_apps_side_panel(owner, reader, monkeypatch):
+    from apps.files import semantic
+
+    n = editing.create_note(owner, "Run.md", "# Run")
+    log = editing.create_note(owner, "Log.md", "# Log")
+    secret = editing.create_note(owner, "Secret.md", "# Secret")
+    monkeypatch.setattr(semantic, "similar", lambda file, ids, limit=5: [i for i in (log.file.id, secret.file.id) if i in ids])
+    c = authenticated(owner)
+    assert c.get(f"/api/files/{n.file.id}/related").json() == {
+        "files": [
+            {"id": str(log.file.id), "path": "Notes/Log.md", "title": "Log"},
+            {"id": str(secret.file.id), "path": "Notes/Secret.md", "title": "Secret"},
+        ]
+    }
+    # A reader only hears of what's shared with them.
+    Share.objects.create(file=n.file, user=reader, role="read")
+    Share.objects.create(file=log.file, user=reader, role="read")
+    found = authenticated(reader).get(f"/api/files/{n.file.id}/related").json()["files"]
+    assert [f["title"] for f in found] == ["Log"] and found[0]["path"] == "Shared/native-owner/Log.md"
+    assert c.post(f"/api/files/{n.file.id}/related").status_code == 405
+    assert authenticated(reader).get(f"/api/files/{secret.file.id}/related").status_code == 404

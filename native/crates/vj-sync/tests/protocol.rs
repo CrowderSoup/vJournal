@@ -1347,3 +1347,19 @@ async fn attachment_tags_come_with_the_feed_and_go_up_on_their_own() {
         .await
         .is_err());
 }
+#[tokio::test]
+async fn related_notes_come_from_the_server() {
+    let h = Harness::new().await;
+    let run = h.server.seed("Notes/Run.md", Kind::Note, b"# Run\n");
+    h.server.seed("Notes/Log.md", Kind::Note, b"# Log\n");
+    h.server.seed("Notes/pic.png", Kind::Attachment, b"\x89PNG");
+    let related = h.client().related(&run.meta.id.to_string()).await.unwrap();
+    assert_eq!(
+        related
+            .files
+            .iter()
+            .map(|f| f.path.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Notes/Log.md"]
+    );
+}

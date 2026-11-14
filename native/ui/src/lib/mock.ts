@@ -286,6 +286,13 @@ export function createMock() {
             .map((file) => mockHit(file, terms));
           break;
         }
+        case 'related':
+          // The demo has no embeddings: the other notes stand in.
+          result = [...files.values()]
+            .filter((f) => f.kind === 'note' && f.path !== call.params.path)
+            .slice(0, 3)
+            .map((f) => ({ id: f.id, path: f.path, title: f.title ?? f.path }));
+          break;
         case 'file_tags': {
           const file = files.get(call.params.path);
           if (!file || file.kind !== 'attachment')

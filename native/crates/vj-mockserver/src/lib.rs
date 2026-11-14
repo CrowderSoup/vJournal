@@ -143,6 +143,7 @@ impl MockServer {
             )
             .route("/api/files/:id/revisions/:rev", get(revision))
             .route("/api/files/:id/tags", axum::routing::patch(patch_tags))
+            .route("/api/files/:id/related", get(related))
             .route("/api/devices", post(register_device))
             .route("/api/pins", get(get_home_pins).put(put_home_pins))
             .route("/api/devices/:id", get(device_state).delete(revoke_device))
@@ -326,6 +327,24 @@ struct TagPatch {
     add: Vec<String>,
     #[serde(default)]
     remove: Vec<String>,
+}
+/// apps.files.syncapi.related, without embeddings: the other notes, by path.
+async fn related(State(server): State<MockServer>, Path(id): Path<Uuid>) -> Response {
+    let s = server.store.lock().unwrap();
+    if !permitted(&s) {
+        return error(StatusCode::UNAUTHORIZED);
+    }
+    if !s.files.contains_key(&id) {
+        return error(StatusCode::NOT_FOUND);
+    }
+    let files: Vec<_> = s
+        .files
+        .values()
+        .filter(|d| d.meta.id != id && d.meta.kind == Kind::Note && !d.meta.deleted)
+        .take(5)
+        .map(|d| serde_json::json!({"id": d.meta.id, "path": d.meta.path, "title": d.meta.title}))
+        .collect();
+    Json(serde_json::json!({ "files": files })).into_response()
 }
 /// apps.files.syncapi.file_tags: adds and removes an attachment's tags.
 async fn patch_tags(

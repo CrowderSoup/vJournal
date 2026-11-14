@@ -195,3 +195,51 @@ def closest(file_ids, query: str, limit: int) -> dict:
     for row in rows:
         best.setdefault(row.file_id, row)
     return dict(list(best.items())[:limit])
+
+
+def similar(file: File, file_ids, limit: int = 5) -> list:
+    """Notes (among file_ids, a queryset or set of ids) closest in meaning
+    to this one, closest first, for the note's side panel. The note stands
+    for itself by the mean of its chunks' embeddings, and a match must be
+    as far from the crowd as a search match (settings.EMBEDDING_MIN_MARGIN
+    closer than the median chunk), so a note about nothing in particular
+    lists nothing. Empty if the model is off, or the note isn't embedded yet."""
+    if not embedding.enabled():
+        return []
+    model = embedding.model_name()
+    own = list(
+        NoteChunk.objects.filter(file=file, revision=file.revision, model=model, embedding__isnull=False).values_list(
+            "embedding", flat=True
+        )
+    )
+    if not own:
+        return []
+    size = len(own[0])
+    vector = [sum(float(v[i]) for v in own) / len(own) for i in range(size)]
+    embedded = NoteChunk.objects.filter(model=model, embedding__isnull=False).exclude(file=file)
+    median = embedded.aggregate(median=_Median(CosineDistance("embedding", vector)))["median"]
+    if median is None:
+        return []
+    rows = (
+        embedded.filter(file_id__in=file_ids)
+        .annotate(distance=CosineDistance("embedding", vector))
+        .filter(distance__lte=median - settings.EMBEDDING_MIN_MARGIN)
+        .values_list("file_id", flat=True)
+        .order_by("distance")[: limit * 4]
+    )
+    found: list = []
+    for file_id in rows:
+        if file_id not in found:
+            found.append(file_id)
+    return found[:limit]
+
+
+def similar_for(user, file: File, limit: int = 5) -> list:
+    """similar(), among the notes `user` can open: [(sharing.Entry, title)]."""
+    from . import sharing
+    from .models import NoteMeta
+
+    entries = {e.file.id: e for e in sharing.visible_files(user, kinds=(File.Kind.NOTE,))}
+    found = [entries[i] for i in similar(file, set(entries) - {file.id}, limit) if i in entries]
+    frontmatters = dict(NoteMeta.objects.filter(file_id__in=[e.file.id for e in found]).values_list("file_id", "frontmatter"))
+    return [(e, notes.note_title(e.file, frontmatters.get(e.file.id) or {})) for e in found]
