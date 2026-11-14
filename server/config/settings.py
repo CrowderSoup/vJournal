@@ -204,7 +204,12 @@ OAUTH2_PROVIDER = {
     "DEFAULT_SCOPES": ["vjournal"],
     "ACCESS_TOKEN_EXPIRE_SECONDS": 3600,
     "REFRESH_TOKEN_EXPIRE_SECONDS": 60 * 60 * 24 * 30,
-    "ROTATE_REFRESH_TOKEN": True,
+    # Refresh tokens don't rotate: a client retrying a refresh would otherwise
+    # get its whole grant revoked (apps/accounts/oauth.py). Reuse protection
+    # stays on for refresh tokens rotated before that: replaying one that was
+    # traded in still revokes its family. No grace period: DOT's grace path
+    # hands back the stored token, which is blank when tokens are stored hashed.
+    "ROTATE_REFRESH_TOKEN": False,
     "REFRESH_TOKEN_REUSE_PROTECTION": True,
     # Clients register before anyone signs in, so registration is open.
     "DCR_ENABLED": True,
@@ -226,4 +231,4 @@ NATIVE_SYNC_RESOURCE_URL = f"{PUBLIC_URL}/api/sync"
 # DOT 3.4.1 supports device grants; explicitly register the dedicated public client.
 OAUTH2_PROVIDER["OAUTH_DEVICE_VERIFICATION_URI"] = f"{PUBLIC_URL}/o/device/"
 
-OAUTH2_PROVIDER["OAUTH2_VALIDATOR_CLASS"] = "apps.files.native_oauth.NativeOAuth2Validator"
+OAUTH2_PROVIDER["OAUTH2_VALIDATOR_CLASS"] = "apps.accounts.oauth.OAuth2Validator"

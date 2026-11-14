@@ -1,5 +1,4 @@
 import base64
-import hashlib
 import json
 import uuid
 from datetime import timedelta
@@ -284,7 +283,7 @@ def test_case_nfc_collision_and_device_ownership(owner, reader):
     assert c.delete(f"/api/devices/{d['id']}").status_code == 200
 
 
-def test_real_dot_device_grant_and_rotating_refresh_reuse_protection(owner, settings):
+def test_real_dot_device_grant_and_refresh(owner, settings):
     call_command("register_native_client", verbosity=0)
     browser = Client()
 
@@ -342,7 +341,7 @@ def test_real_dot_device_grant_and_rotating_refresh_reuse_protection(owner, sett
     assert replay.status_code == 400
     auth = Client(headers={"Authorization": "Bearer " + first["access_token"]})
     assert auth.get("/api/sync/changes").status_code == 200
-    rotated = form(
+    refreshed = form(
         "/o/token/",
         {
             "client_id": "vj-cli",
@@ -350,27 +349,34 @@ def test_real_dot_device_grant_and_rotating_refresh_reuse_protection(owner, sett
             "refresh_token": first["refresh_token"],
         },
     )
-    assert rotated.status_code == 200
-    second = rotated.json()
-    different = (
-        hashlib.sha256(second["refresh_token"].encode()).digest()
-        != hashlib.sha256(first["refresh_token"].encode()).digest()
-    )
-    assert different
-    reused = form(
-        "/o/token/",
-        {
-            "client_id": "vj-cli",
-            "grant_type": "refresh_token",
-            "refresh_token": first["refresh_token"],
-        },
-    )
-    assert reused.status_code == 400
+    assert refreshed.status_code == 200
+    second = refreshed.json()
+    # Refresh tokens don't rotate (apps/accounts/oauth.py): the same one comes
+    # back, and the access token it replaced stops working.
+    assert second["refresh_token"] == first["refresh_token"]
+    assert auth.get("/api/sync/changes").status_code == 401
     assert (
         Client(headers={"Authorization": "Bearer " + second["access_token"]})
         .get("/api/sync/changes")
         .status_code
-        == 401
+        == 200
+    )
+    # So a retry, say after a lost response, refreshes again instead of
+    # revoking the device's tokens.
+    retried = form(
+        "/o/token/",
+        {
+            "client_id": "vj-cli",
+            "grant_type": "refresh_token",
+            "refresh_token": first["refresh_token"],
+        },
+    )
+    assert retried.status_code == 200
+    assert (
+        Client(headers={"Authorization": "Bearer " + retried.json()["access_token"]})
+        .get("/api/sync/changes")
+        .status_code
+        == 200
     )
 
 
@@ -620,7 +626,7 @@ def test_revoking_a_device_ends_its_token_family_and_only_its(owner):
     kept, _ = device_tokens(owner)
     lost_device = register(bearer(lost["access_token"]), "lost laptop")
     register(bearer(kept["access_token"]), "phone")
-    # Rotation keeps the family, so the binding survives refreshes.
+    # A refresh keeps the family, so the binding survives it.
     rotated = refresh(lost["refresh_token"]).json()
     assert bearer(rotated["access_token"]).get("/api/sync/changes").status_code == 200
 

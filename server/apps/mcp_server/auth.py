@@ -21,7 +21,11 @@ SCOPE = "vjournal"
 
 class DjangoTokenVerifier:
     async def verify_token(self, token: str) -> AccessToken | None:
-        return await sync_to_async(_verify, thread_sensitive=True)(token)
+        # Not thread_sensitive: the MCP app isn't behind Django's ASGI handler,
+        # so there's no per-request thread, and a thread-sensitive call would
+        # queue on the one thread every MCP request shares. A slow tool would
+        # then hold up every other client's token check.
+        return await sync_to_async(_verify, thread_sensitive=False)(token)
 
 
 def _verify(token: str) -> AccessToken | None:
