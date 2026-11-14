@@ -7,8 +7,8 @@ use std::{sync::Arc, time::Duration};
 use thiserror::Error;
 use url::Url;
 use vj_model::{
-    pins::HomePins, ChangeBatch, Device, DeviceAck, DeviceCode, DeviceState, Document, Snapshot,
-    Token, WriteRequest,
+    pins::HomePins, ChangeBatch, Device, DeviceAck, DeviceCode, DeviceState, Document, FileMeta,
+    Snapshot, Token, WriteRequest,
 };
 #[derive(Debug, Error)]
 pub enum ApiError {
@@ -284,6 +284,28 @@ impl Client {
                 self.request(Method::DELETE, &format!("api/files/{id}"))?
                     .header("If-Match", format!("\"{base}\""))
                     .header("X-VJ-Version", version),
+            )
+            .await?,
+        )
+        .await
+    }
+    /// Add and remove an attachment's stored tags. Returns its metadata
+    /// with the tags as the server keeps them.
+    pub async fn tag_file(
+        &self,
+        id: &str,
+        add: &[String],
+        remove: &[String],
+    ) -> Result<FileMeta, ApiError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            add: &'a [String],
+            remove: &'a [String],
+        }
+        Self::decode(
+            self.send(
+                self.request(Method::PATCH, &format!("api/files/{id}/tags"))?
+                    .json(&Body { add, remove }),
             )
             .await?,
         )

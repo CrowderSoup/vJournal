@@ -342,6 +342,32 @@ impl Engine {
         }
         self.install(document, None, State::Clean)
     }
+    /// Add and remove an attachment's stored tags on the server, and keep
+    /// the tags it answers with. Needs a connection: tag changes aren't
+    /// queued like edits. Other devices get them from the change feed.
+    pub async fn tag_file(
+        &mut self,
+        path: &str,
+        add: &[String],
+        remove: &[String],
+    ) -> Result<FileMeta> {
+        let mut file = self.index.by_path(path)?.context("unknown file")?;
+        if file.meta.kind != Kind::Attachment {
+            bail!("only attachments have stored tags; a note's are in its text");
+        }
+        let meta = self
+            .api
+            .tag_file(&file.meta.id.to_string(), add, remove)
+            .await?;
+        // Only the tags: the version and the rest arrive with the feed.
+        file.meta.tags = meta.tags;
+        if file.state == State::MetadataOnly {
+            self.index.save_metadata(&file.meta)?;
+        } else {
+            self.index.save(&file)?;
+        }
+        Ok(file.meta)
+    }
     /// Never evict dirty/renamed bytes or selected folders. Recovery backups remain.
     pub fn evict(&mut self, path: &str) -> Result<()> {
         self.scan()?;
@@ -955,6 +981,7 @@ fn new_state(path: &str, kind: Kind, bytes: &[u8]) -> FileState {
             modified_at: now(),
             role: Role::Write,
             deleted: false,
+            tags: Vec::new(),
         },
         base_path: path.into(),
         base_content: Vec::new(),
@@ -1022,6 +1049,7 @@ mod recovery_tests {
                 modified_at: 1,
                 role: Role::Write,
                 deleted: false,
+                tags: Vec::new(),
             },
             content,
         }
@@ -1151,6 +1179,7 @@ mod step_tests {
             modified_at: 0,
             role: Role::Owner,
             deleted: false,
+            tags: Vec::new(),
         };
         f(&mut meta);
         meta

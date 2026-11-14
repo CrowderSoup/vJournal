@@ -217,9 +217,11 @@ def _display_title(file, number, frontmatter=_UNKNOWN):
     return title[:200]
 
 
-def _file_image(file, number, rev=_UNKNOWN, frontmatter=_UNKNOWN):
-    """The parts of an image that are the same for everyone who sees the file."""
-    from .models import Revision
+def _file_image(file, number, rev=_UNKNOWN, frontmatter=_UNKNOWN, tags=_UNKNOWN):
+    """The parts of an image that are the same for everyone who sees the file.
+    An attachment's stored tags (apps.files.tags) are in it when it has any:
+    leaving the key out otherwise keeps every untagged file's image as it was."""
+    from .models import File, Revision
     from .services import sha256
     from .storage import get_store, revision_key
 
@@ -228,7 +230,7 @@ def _file_image(file, number, rev=_UNKNOWN, frontmatter=_UNKNOWN):
     if rev is None:
         return None  # a newly-created row whose content is not stored yet
     digest = rev.sha256 or sha256(get_store().get(revision_key(file.id, number)))
-    return {
+    image = {
         "id": str(file.id),
         "kind": file.kind,
         "title": _display_title(file, number, frontmatter),
@@ -237,6 +239,14 @@ def _file_image(file, number, rev=_UNKNOWN, frontmatter=_UNKNOWN):
         "modified_at": int(file.updated_at.timestamp() * 1000),
         "deleted": file.deleted_at is not None,
     }
+    if file.kind == File.Kind.ATTACHMENT:
+        if tags is _UNKNOWN:
+            from .tags import stored
+
+            tags = stored(file)
+        if tags:
+            image["tags"] = list(tags)
+    return image
 
 
 def _image(base, path, role, version):
@@ -247,6 +257,7 @@ def _image(base, path, role, version):
         **{k: base[k] for k in ("kind", "title", "revision", "content_hash", "modified_at")},
         "role": role,
         "deleted": base["deleted"],
+        **({"tags": base["tags"]} if "tags" in base else {}),
     }
 
 
@@ -382,6 +393,9 @@ def _reconcile_files(clock, file_ids):
             "file_id", "revision", "frontmatter"
         )
     }
+    from .tags import stored_many
+
+    stored_tags = stored_many([pk for pk, f in files.items() if f.kind == File.Kind.ATTACHMENT])
     folders = _Folders(files.values())
     chains = {pk: folders.chain(f.folder_id) for pk, f in files.items()}
     shared_ids = set(
@@ -405,7 +419,7 @@ def _reconcile_files(clock, file_ids):
         base = shared = None
         if file is not None:
             key = (pk, file.revision)
-            base = _file_image(file, file.revision, revs.get(key), fms.get(key))
+            base = _file_image(file, file.revision, revs.get(key), fms.get(key), stored_tags.get(pk, []))
             shared = shared_part(chains[pk], shared_ids)
         for user_id in sorted(wanted[pk]):
             user = people.get(user_id)

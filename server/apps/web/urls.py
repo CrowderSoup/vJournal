@@ -41,4 +41,5 @@ urlpatterns = [
     path("n/<uuid:file_id>/delete", views.note_delete, name="note-delete"),
     path("n/<uuid:file_id>/restore", views.restore_note, name="restore-note"),
     path("a/<uuid:file_id>", views.attachment, name="attachment"),
+    path("f/<uuid:file_id>/", views.file_page, name="file"),
 ]

@@ -19,9 +19,11 @@ from collections.abc import Iterable
 
 from django.core.exceptions import ValidationError
 from django.db import transaction
+from django.db.models import Q
 
 from . import notefmt
-from .models import File, Tag
+from .models import File, Link, Tag
+from .syncjournal import _mark, sync_atomic
 
 
 def _names(names: Iterable[str]) -> dict[str, str]:
@@ -40,11 +42,18 @@ def _check(file: File) -> None:
         raise ValidationError("Only files like images and PDFs have stored tags. A note's tags are in its text.")
 
 
-@transaction.atomic
 def add(file: File, names: Iterable[str]) -> list[str]:
-    """Tag an attachment. Returns the keys that weren't stored before."""
+    """Tag an attachment. Returns the keys that weren't stored before.
+    Stored tags are part of the file's sync metadata, so the native apps
+    see them (apps.files.syncjournal)."""
     _check(file)
     wanted = _names(names)
+    with sync_atomic():
+        _mark(files=[file.pk])
+        return _add(file, wanted)
+
+
+def _add(file: File, wanted: dict) -> list[str]:
     existing = {t.key: t for t in Tag.objects.filter(file=file, key__in=wanted)}
     added = []
     for key, name in wanted.items():
@@ -60,11 +69,16 @@ def add(file: File, names: Iterable[str]) -> list[str]:
     return added
 
 
-@transaction.atomic
 def remove(file: File, names: Iterable[str]) -> list[str]:
     """Untag an attachment. Returns the keys that were stored."""
     _check(file)
     wanted = _names(names)
+    with sync_atomic():
+        _mark(files=[file.pk])
+        return _remove(file, wanted)
+
+
+def _remove(file: File, wanted: dict) -> list[str]:
     removed = []
     for tag in Tag.objects.filter(file=file, key__in=wanted, stored=True):
         if tag.in_frontmatter or tag.in_body:
@@ -78,6 +92,48 @@ def remove(file: File, names: Iterable[str]) -> list[str]:
 
 def stored(file: File) -> list[str]:
     return list(Tag.objects.filter(file=file, stored=True).order_by("key").values_list("name", flat=True))
+
+
+def stored_many(file_ids) -> dict:
+    """{file id: [stored tag names, by key]}, for the files that have any."""
+    out: dict = {}
+    for file_id, name in Tag.objects.filter(file_id__in=file_ids, stored=True).order_by("key").values_list("file_id", "name"):
+        out.setdefault(file_id, []).append(name)
+    return out
+
+
+def inherited(file_ids, notes) -> dict:
+    """{file id: [tag names]} that attachments get from the notes that embed
+    them (![[photo.png]]), so a photo in a #trip note is a #trip photo
+    without tagging it. Only from `notes` (ids): the notes the person
+    can open, so a private note's tags don't leak through a shared photo."""
+    embedding: dict = {}
+    for target, source in Link.objects.filter(target_id__in=file_ids, embed=True, source_id__in=notes).values_list(
+        "target_id", "source_id"
+    ):
+        embedding.setdefault(source, set()).add(target)
+    out: dict = {}
+    for source, name, key in (
+        Tag.objects.filter(file_id__in=embedding).filter(Q(in_frontmatter=True) | Q(in_body=True)).order_by("key").values_list("file_id", "name", "key")
+    ):
+        for target in embedding[source]:
+            names = out.setdefault(target, {})
+            names.setdefault(key, name)
+    return {target: list(names.values()) for target, names in out.items()}
+
+
+def file_tags(file_ids, notes) -> dict:
+    """{file id: [tag names]}: an attachment's stored tags, then the ones it
+    gets from the notes (ids, those the person can open) that embed it."""
+    stored_tags = stored_many(file_ids)
+    from_notes = inherited(file_ids, notes)
+    out = {}
+    for file_id in set(stored_tags) | set(from_notes):
+        names = {notefmt.tag_key(n): n for n in stored_tags.get(file_id, [])}
+        for name in from_notes.get(file_id, []):
+            names.setdefault(notefmt.tag_key(name), name)
+        out[file_id] = list(names.values())
+    return out
 
 
 # --- a note's frontmatter tags ----------------------------------------------------

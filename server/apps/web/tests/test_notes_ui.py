@@ -176,7 +176,8 @@ def test_the_editor_resolves_a_link_the_way_the_page_does(me, vault):
     found = me.get(url, {"to": "Plan#Next steps"}).json()
     assert found == {"url": f"/n/{file('Plan.md').id}/#next-steps", "kind": "note", "image": False}
     found = me.get(url, {"to": "pic.png"}).json()
-    assert found == {"url": f"/a/{file('pic.png').id}", "kind": "attachment", "image": True}
+    pic = file("pic.png").id
+    assert found == {"url": f"/a/{pic}", "kind": "attachment", "image": True, "page": f"/f/{pic}/"}
     assert me.get(url, {"to": "page.html"}).json()["image"] is False
     assert me.get(url, {"to": "#Hi"}).json()["url"] == f"/n/{file('Home.md').id}/#hi"
     assert me.get(url, {"to": "Nowhere"}).status_code == 404
@@ -226,3 +227,34 @@ def test_the_title_isnt_shown_twice_over_the_editor():
     assert not _opens_with_title("Text\n# Plan", "Plan")
     assert not _opens_with_title("## Plan", "Plan")
     assert not _opens_with_title("# Plans", "Plan")
+
+
+
+def test_a_file_has_a_page_with_its_tags_and_the_notes_its_in(me, client, avery, vault):
+    from apps.files import tags as file_tags
+
+    pic = file("pic.png")
+    note(vault, "Trip.md", "# Trip\n#travel\n![[pic.png]]\n")
+    notes.resolve_links(vault)
+    page = me.get(f"/f/{pic.id}/").content.decode()
+    assert f'src="/a/{pic.id}"' in page and "Home base" in page and "Trip" in page
+    assert '#travel' in page and "Faded tags come from the notes" in page
+    assert me.post(f"/f/{pic.id}/", {"add": "#Photos, work/receipts"}).status_code == 302
+    assert file_tags.stored(pic) == ["Photos", "work/receipts"]
+    me.post(f"/f/{pic.id}/", {"remove": "photos"})
+    assert file_tags.stored(pic) == ["work/receipts"]
+    me.post(f"/f/{pic.id}/", {"add": "not ok!"})
+    assert file_tags.stored(pic) == ["work/receipts"]
+    # The notes list and search lead here; tags count files too.
+    assert f'href="/f/{pic.id}/"' in me.get("/notes/").content.decode()
+    found = me.get("/search/", {"tag": "work"}).content.decode()
+    assert f'href="/f/{pic.id}/"' in found
+    assert "work/receipts" in me.get("/tags/").content.decode()
+    assert f'href="/f/{pic.id}/"' in me.get("/search/", {"type": "files"}).content.decode()
+    # A reader sees it, can't tag it, and doesn't see the private notes it's in.
+    sharing.share(vault, Folder.objects.get(owner=vault, name="Projects", parent=None), "avery", "read")
+    client.force_login(avery)
+    page = client.get(f"/f/{pic.id}/").content.decode()
+    assert "Home base" not in page and "#travel" not in page and 'name="add"' not in page
+    assert client.post(f"/f/{pic.id}/", {"add": "x"}).status_code == 403
+    assert me.get(f"/f/{file('Home.md').id}/").status_code == 404

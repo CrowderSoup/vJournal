@@ -62,4 +62,13 @@ export type Call =
       method: 'write_note';
       params: { path: string; content: string; if_hash: string | null };
     }
-  | { method: 'set_folders'; params: { folders: string[] | null } };
+  | { method: 'set_folders'; params: { folders: string[] | null } }
+  | {
+      method: 'file_tags';
+      params: { path: string; add?: string[]; remove?: string[] };
+    };
+/** An attachment's tags: its own, and those from the notes that link it. */
+export interface FileTags {
+  tags: string[];
+  from_notes: string[];
+}

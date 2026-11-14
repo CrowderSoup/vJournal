@@ -142,6 +142,7 @@ impl MockServer {
                 get(file).put(put_file).delete(delete_file),
             )
             .route("/api/files/:id/revisions/:rev", get(revision))
+            .route("/api/files/:id/tags", axum::routing::patch(patch_tags))
             .route("/api/devices", post(register_device))
             .route("/api/pins", get(get_home_pins).put(put_home_pins))
             .route("/api/devices/:id", get(device_state).delete(revoke_device))
@@ -168,6 +169,7 @@ impl MockServer {
             modified_at: now(),
             role: Role::Owner,
             deleted: false,
+            tags: Vec::new(),
         };
         let doc = Document {
             meta,
@@ -207,6 +209,13 @@ impl MockServer {
         d.meta.role = role;
         d.meta.modified_at = now();
         self.commit(&mut s, d, Operation::ShareChange);
+    }
+    /// Tag an attachment on the server, as the web app or an agent would.
+    pub fn set_tags(&self, id: Uuid, tags: &[&str]) {
+        let mut s = self.store.lock().unwrap();
+        let mut d = s.files[&id].clone();
+        d.meta.tags = tags.iter().map(|t| t.to_string()).collect();
+        self.commit(&mut s, d, Operation::Update);
     }
     pub fn expire_before(&self, cursor: u64) {
         self.store.lock().unwrap().retained_after = cursor;
@@ -310,6 +319,45 @@ async fn file(State(server): State<MockServer>, Path(id): Path<Uuid>) -> Respons
         Some(_) => error(StatusCode::FORBIDDEN),
         None => error(StatusCode::NOT_FOUND),
     }
+}
+#[derive(Deserialize)]
+struct TagPatch {
+    #[serde(default)]
+    add: Vec<String>,
+    #[serde(default)]
+    remove: Vec<String>,
+}
+/// apps.files.syncapi.file_tags: adds and removes an attachment's tags.
+async fn patch_tags(
+    State(server): State<MockServer>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<TagPatch>,
+) -> Response {
+    let mut s = server.store.lock().unwrap();
+    if !permitted(&s) {
+        return error(StatusCode::UNAUTHORIZED);
+    }
+    let Some(mut doc) = s.files.get(&id).cloned() else {
+        return error(StatusCode::NOT_FOUND);
+    };
+    if doc.meta.kind != Kind::Attachment {
+        return error(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    if !doc.meta.role.can_write() {
+        return error(StatusCode::FORBIDDEN);
+    }
+    let key = |t: &str| t.trim_start_matches('#').to_lowercase();
+    for tag in &body.add {
+        if !doc.meta.tags.iter().any(|t| key(t) == key(tag)) {
+            doc.meta.tags.push(tag.trim_start_matches('#').to_string());
+        }
+    }
+    doc.meta
+        .tags
+        .retain(|t| !body.remove.iter().any(|r| key(r) == key(t)));
+    doc.meta.tags.sort_by_key(|t| key(t));
+    server.commit(&mut s, doc, Operation::Update);
+    Json(s.files[&id].meta.clone()).into_response()
 }
 async fn revision(
     State(server): State<MockServer>,
@@ -443,6 +491,10 @@ async fn put_file(
         modified_at: now(),
         role: old.as_ref().map_or(Role::Owner, |d| d.meta.role),
         deleted: false,
+        tags: old
+            .as_ref()
+            .map(|d| d.meta.tags.clone())
+            .unwrap_or_default(),
     };
     let doc = Document {
         meta,

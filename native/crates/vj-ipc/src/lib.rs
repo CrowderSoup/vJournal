@@ -58,6 +58,16 @@ pub enum Call {
     ReadNote {
         path: String,
     },
+    /// An attachment's tags: its own, and those it gets from the notes
+    /// that link to it. With `add` or `remove`, changes its own on the
+    /// server first (needs a connection).
+    FileTags {
+        path: String,
+        #[serde(default)]
+        add: Vec<String>,
+        #[serde(default)]
+        remove: Vec<String>,
+    },
     /// Where an attachment's bytes are on this computer, downloading it
     /// first if only its metadata is here. For the app shell, which serves
     /// images to the editor; the webview never sees file paths.
@@ -80,6 +90,14 @@ pub struct Status {
     pub conflicts: usize,
     #[serde(default)]
     pub metadata_only: usize,
+}
+/// An attachment's tags (Call::FileTags).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FileTags {
+    /// Stored on it: these can be removed.
+    pub tags: Vec<String>,
+    /// From the notes that link to it, not already among `tags`.
+    pub from_notes: Vec<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Entry {

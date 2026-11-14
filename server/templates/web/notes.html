@@ -22,7 +22,7 @@
       <span class="label">Recently changed{% if count > rows|length %} · {{ count }}{% endif %}</span>
       <div class="card">{% for row in rows %}
         <a class="row-link" href="{{ row.url }}">
-          <span class="badge"><svg class="i sm"><use href="#i-{% if row.kind == 'attachment' %}share{% else %}note{% endif %}"/></svg></span>
+          <span class="badge"><svg class="i sm"><use href="#i-{% if row.kind == 'attachment' %}{% if row.image %}image{% else %}file{% endif %}{% else %}note{% endif %}"/></svg></span>
           <span class="text"><span class="title">{{ row.title }}</span><span class="meta">Edited {{ row.updated_at|date:"M j, Y" }}</span></span>
         </a>
       {% endfor %}</div>

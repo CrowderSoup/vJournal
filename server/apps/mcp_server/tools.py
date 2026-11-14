@@ -34,7 +34,8 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
 from apps.files import daily, editing, exporting, item_notes, listfmt, services, sharing
-from apps.files import reading
+from apps.files import notefmt, permissions, reading
+from apps.files import tags as file_tags
 from apps.files import search as note_search
 from apps.files.models import File
 from apps.files.paths import (
@@ -195,8 +196,8 @@ def get_list(user, list: str) -> dict:
 def search(
     user, query: str = "", tags: list[str] | None = None, path: str | None = None, limit: int = 10
 ) -> dict:
-    """Search your notes, and notes shared with you. Lists aren't
-    searched: use list_files for those.
+    """Search your notes and files (images, PDFs), and those shared with
+    you. Lists aren't searched: use list_files for those.
 
     `query` is words, with English stemming; "exact phrase", -excluded, and
     or work. Titles count most, then tags and headings, folders, and the
@@ -208,10 +209,44 @@ def search(
     #project/vjournal). `path` keeps notes in that shared folder or below it,
     e.g. "Shared/aaron/Recipes". `limit` is 1 to 50.
 
-    Each result has the note's path, title, tags, and a snippet with matches
-    in <mark></mark> (or, for a match by meaning, the passage that matched)."""
+    A file is found by its name and its tags: its own (tag_file) and those
+    of the notes that embed it, so a photo in a #trip note is a #trip photo.
+
+    Each result has its kind ("note" or "attachment"), path, title, tags,
+    and for a note a snippet with matches in <mark></mark> (or, for a match
+    by meaning, the passage that matched)."""
     hits = note_search.search(user, query, tags=tags or (), path=path, limit=limit)
     return {"results": [hit.as_dict() for hit in hits]}
+
+
+@tool(EDIT)
+def tag_file(user, file: str, add: list[str] | None = None, remove: list[str] | None = None) -> dict:
+    """Tag a file (an image or a PDF): `add` and `remove` tag names, without
+    the #. `file` is its path as you see it (as search shows it) or its id.
+    A note's tags are in its text: change those with append_to_note or
+    update_note instead.
+
+    Returns the file's path, its own `tags`, and `from_notes`: the tags it
+    also has from the notes that embed it, which change in those notes."""
+    target = resolve_file(user, file)
+    if target.kind != File.Kind.ATTACHMENT:
+        raise ValidationError("That's a note or a list, not a file. A note's tags are in its text.")
+    if not permissions.can_edit(user, target):
+        raise PermissionDenied("It's shared with you read-only.")
+    if add:
+        file_tags.add(target, add)
+    if remove:
+        file_tags.remove(target, remove)
+    vault = reading.Vault.for_user(user)
+    readable = {k for k, e in vault.entries.items() if e.file.kind == File.Kind.NOTE}
+    stored = file_tags.stored(target)
+    keys = {notefmt.tag_key(t) for t in stored}
+    inherited = file_tags.inherited([target.id], readable).get(target.id, [])
+    return {
+        "path": vault.entries[target.id].path,
+        "tags": stored,
+        "from_notes": [t for t in inherited if notefmt.tag_key(t) not in keys],
+    }
 
 
 @tool(READ_ONLY)

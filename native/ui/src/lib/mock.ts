@@ -6,7 +6,8 @@ import type {
   SearchHit,
   Status,
 } from './types';
-type Demo = Entry & { content: string };
+// tags: an attachment's stored tags (FileTags).
+type Demo = Entry & { content: string; tags?: string[] };
 const seeds: Demo[] = [
   {
     id: '00000000-0000-4000-8000-000000000001',
@@ -80,6 +81,18 @@ const seeds: Demo[] = [
     content:
       '# Chores\n\nYour own shared folder: it lives under Shared/<you>/, like folders shared with you.\n',
   },
+  {
+    id: '00000000-0000-4000-8000-000000000009',
+    path: 'Notes/Sunrise.png',
+    kind: 'attachment',
+    role: 'owner',
+    revision: 1,
+    state: 'clean',
+    local: true,
+    title: 'Sunrise.png',
+    content: '',
+    tags: ['photos'],
+  },
 ];
 /** What the daemon's index returns for a file: a snippet around the first
  * term (U+0002/U+0003 around the match), its #tags, a list's items. */
@@ -99,7 +112,8 @@ function mockHit(file: Demo, terms: string[]): SearchHit {
       '\u0003' +
       body.slice(end, end + 60);
   }
-  const tags = [...body.matchAll(/(?:^|\s)#([\w/-]+)/g)].map((m) => m[1]);
+  const tags =
+    file.tags ?? [...body.matchAll(/(?:^|\s)#([\w/-]+)/g)].map((m) => m[1]);
   const hit: SearchHit = {
     id: file.id,
     title: file.title ?? file.path,
@@ -175,7 +189,9 @@ export function createMock() {
           result = status();
           break;
         case 'files':
-          result = [...files.values()].map(({ content: _, ...entry }) => entry);
+          result = [...files.values()].map(
+            ({ content: _, tags: __, ...entry }) => entry,
+          );
           break;
         case 'conflicts':
           result = [];
@@ -247,6 +263,22 @@ export function createMock() {
               ),
             )
             .map((file) => mockHit(file, terms));
+          break;
+        }
+        case 'file_tags': {
+          const file = files.get(call.params.path);
+          if (!file || file.kind !== 'attachment')
+            throw new Error("422: a note's tags are in its text");
+          const key = (t: string) => t.replace(/^#/, '').toLowerCase();
+          const own = (file.tags ?? []).filter(
+            (t) => !(call.params.remove ?? []).some((r) => key(r) === key(t)),
+          );
+          for (const t of call.params.add ?? [])
+            if (!own.some((o) => key(o) === key(t)))
+              own.push(t.replace(/^#/, ''));
+          file.tags = own.sort((a, b) => key(a).localeCompare(key(b)));
+          // The demo's notes don't embed it, so it has no tags from them.
+          result = { tags: file.tags, from_notes: [] };
           break;
         }
         case 'backlinks':

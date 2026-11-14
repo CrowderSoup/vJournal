@@ -48,6 +48,10 @@ pub struct FileMeta {
     pub modified_at: i64,
     pub role: Role,
     pub deleted: bool,
+    /// An attachment's stored tags (a note's are in its text). Absent when
+    /// it has none; `PATCH api/files/{id}/tags` changes them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Document {

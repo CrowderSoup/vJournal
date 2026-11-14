@@ -14,6 +14,7 @@
     KINDS,
     NO_FILTERS,
     SORTS,
+    kindIcon,
     metaLine,
     results as searchResults,
     snippetParts,
@@ -50,6 +51,7 @@
     type EmbeddedInfo,
     type LoginStep,
   } from '#lib/backend.ts';
+  import type { FileTags } from '#lib/types.ts';
   import type {
     Entry,
     Note,
@@ -103,6 +105,11 @@
   let conflictOnly = $state(false);
   let mode = $state<'source' | 'list'>('source');
   let backlinks = $state<Entry[]>([]);
+  // An image or a PDF, open on its own screen, and its tags.
+  let file = $state<Entry | null>(null);
+  let fileTags = $state<FileTags>({ tags: [], from_notes: [] });
+  let fileLinks = $state<Entry[]>([]);
+  let tagDraft = $state('');
   let switcher = $state(false);
   // The home screen's own search box; it searches in place.
   let homeSearch = $state<HTMLInputElement>();
@@ -168,6 +175,7 @@
   }
   /** The rest of this tab, as the empty search does: newest edit first. */
   function showMore() {
+    file = null;
     browse = tab;
     filters = {
       ...NO_FILTERS,
@@ -190,6 +198,7 @@
   const syncInfo = $derived(badge(syncState, status.queued, demo));
   /** Back to the home screen. Unsaved text stays in its draft. */
   function home() {
+    file = null;
     browse = null;
     filters = { ...NO_FILTERS };
     query = '';
@@ -273,16 +282,59 @@
         home();
         query = text;
       },
-      showTag: (tag) => {
-        home();
-        browse = 'notes';
-        filters = { ...NO_FILTERS, tag };
-      },
+      showTag,
       openExternal,
     });
   }
+  /** Every note, file and list with a tag, as the web's ?tag= search. */
+  function showTag(tag: string) {
+    home();
+    browse = 'notes';
+    filters = { ...NO_FILTERS, tag };
+  }
+  /** An image or a PDF: its preview, its tags, and the notes it's in. */
+  async function openFile(entry: Entry) {
+    drawer = false;
+    switcher = false;
+    note = null;
+    buffer = '';
+    file = entry;
+    tagDraft = '';
+    fileLinks = [];
+    fileTags = { tags: [], from_notes: [] };
+    const own = session;
+    try {
+      const [tags, ids] = await Promise.all([
+        rpc<FileTags>({ method: 'file_tags', params: { path: entry.path } }),
+        Promise.all(
+          [entry.path, entry.path.split('/').at(-1)!].map((target) =>
+            rpc<string[]>({ method: 'backlinks', params: { target } }),
+          ),
+        ),
+      ]);
+      if (own !== session || file?.id !== entry.id) return;
+      fileTags = tags;
+      const linking = new Set(ids.flat());
+      fileLinks = entries.filter((e) => linking.has(e.id));
+    } catch (cause) {
+      error = describe(cause);
+    }
+  }
+  async function retag(add: string[], remove: string[]) {
+    if (!file || (!add.length && !remove.length)) return;
+    try {
+      fileTags = await rpc<FileTags>({
+        method: 'file_tags',
+        params: { path: file.path, add, remove },
+      });
+      tagDraft = '';
+    } catch (cause) {
+      error = describe(cause);
+    }
+  }
   async function open(entry: Entry, focus = false) {
-    if (entry.kind === 'attachment') return;
+    if (entry.kind === 'attachment') return void openFile(entry);
+    file = null;
     focusEditor = focus;
     drawer = false;
     if (!conflictPaths.has(entry.path)) tab = tabOf(entry);
@@ -770,10 +822,7 @@
             class:highlighted={typed && index === highlighted}
             onclick={() => void open(row.entry)}
             ><span class="badge {row.entry.kind === 'list' ? 'list' : ''}"
-              ><Icon
-                name={row.entry.kind === 'list' ? 'list' : 'note'}
-                size="sm"
-              /></span
+              ><Icon name={kindIcon(row.entry)} size="sm" /></span
             ><span class="text"
               ><span class="title"
                 >{row.entry.title || row.entry.path.split('/').at(-1)}</span
@@ -1158,6 +1207,111 @@
               {dirtyCount - (dirty ? 1 : 0) === 1 ? 'note' : 'notes'}. Keep this
               window open until you save them.
             </p>{/if}
+        </main>
+      {:else if file}
+        {@const name = file.path.split('/').at(-1) ?? file.path}
+        {@const src =
+          kindIcon(file) === 'image'
+            ? vaultImageUrl(connectedVault, file.path)
+            : null}
+        {@const canTag = file.role === 'owner' || file.role === 'edit'}
+        <main class="main">
+          <div class="topbar sticky">
+            <button class="round" aria-label="Back" onclick={home}
+              ><Icon name="back" /></button
+            >
+            <span class="title muted"
+              >{kindIcon(file) === 'image' ? 'Image' : 'File'}</span
+            >
+            <span class="round ghost" aria-hidden="true"></span>
+          </div>
+          {@render messages()}
+          <article class="paper file-page">
+            <header class="note-head">
+              <h1>{name}</h1>
+              {#if file.role === 'read'}<div class="tags">
+                  <span class="chip plain">Shared with you · read-only</span>
+                </div>{/if}
+            </header>
+            {#if src}<img class="file-preview" {src} alt={name} />{:else}<div
+                class="file-icon"
+              >
+                <Icon name={kindIcon(file)} size="lg" /><span>{name}</span>
+              </div>{/if}
+          </article>
+          <section class="section">
+            <span class="label">Tags</span>
+            <div class="card padded">
+              {#if fileTags.tags.length || fileTags.from_notes.length}<div
+                  class="tags"
+                >
+                  {#each fileTags.tags as tag (tag)}<span class="tag-form"
+                      ><button class="tag" onclick={() => showTag(tag)}
+                        >#{tag}</button
+                      >{#if canTag}<button
+                          class="tag-x"
+                          aria-label="Remove #{tag}"
+                          onclick={() => void retag([], [tag])}
+                          ><Icon name="close" size="sm" /></button
+                        >{/if}</span
+                    >{/each}
+                  {#each fileTags.from_notes as tag (tag)}<button
+                      class="tag inherited"
+                      title="From a note it's in"
+                      onclick={() => showTag(tag)}>#{tag}</button
+                    >{/each}
+                </div>{/if}
+              {#if fileTags.from_notes.length}<p class="muted">
+                  Faded tags come from the notes it's in.
+                </p>{/if}
+              {#if canTag}<form
+                  class="row"
+                  onsubmit={(event) => {
+                    event.preventDefault();
+                    void retag(
+                      tagDraft
+                        .split(/[\s,]+/)
+                        .map((t) => t.replace(/^#/, ''))
+                        .filter(Boolean),
+                      [],
+                    );
+                  }}
+                >
+                  <input
+                    type="text"
+                    bind:value={tagDraft}
+                    placeholder="Add a tag, like trip"
+                    aria-label="Add tags"
+                    autocomplete="off"
+                    autocapitalize="none"
+                    spellcheck="false"
+                  />
+                  <button class="btn" type="submit" disabled={!tagDraft.trim()}
+                    >Add</button
+                  >
+                </form>{:else if !fileTags.tags.length && !fileTags.from_notes.length}<p
+                  class="muted"
+                >
+                  No tags.
+                </p>{/if}
+            </div>
+          </section>
+          <section class="section">
+            <span class="label">In notes</span>
+            {#if fileLinks.length}<div class="card">
+                {#each fileLinks as link (link.id)}<button
+                    class="row-link"
+                    onclick={() => void open(link)}
+                    ><span class="badge"><Icon name="note" size="sm" /></span
+                    ><span class="text"
+                      ><span class="title">{link.title || link.path}</span
+                      ></span
+                    ><Icon name="chevron" size="sm" /></button
+                  >{/each}
+              </div>{:else}<p class="muted backlinks-empty">
+                Not in any note yet. Add it to one with ![[{name}]].
+              </p>{/if}
+          </section>
         </main>
       {:else}
         <div class="scene home-scene" class:searching={viewing}>

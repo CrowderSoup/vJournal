@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% load names %}
+{% block title %}{{ entry.file.name }} · vJournal{% endblock %}
+{% block topbar %}
+  <div class="topbar">
+    <a class="round" href="{{ back_url }}" data-back aria-label="Back"><svg class="i"><use href="#i-back"/></svg></a>
+    <span class="title muted" style="font-weight:600">{% if image %}Image{% else %}File{% endif %}</span>
+    <a class="round" href="{% url 'attachment' entry.file.id %}" aria-label="Open the original" download><svg class="i"><use href="#i-download"/></svg></a>
+  </div>
+{% endblock %}
+{% block content %}
+  <article class="paper file-page">
+    <header class="note-head">
+      <h1>{{ entry.file.name }}</h1>
+      <div class="tags">
+        <span class="chip plain"><time datetime="{{ entry.file.updated_at|date:'c' }}">Added {{ entry.file.updated_at|date:"M j, Y" }}</time></span>
+        {% if size %}<span class="chip plain">{{ size|filesizeformat }}</span>{% endif %}
+        {% if entry.role == "read" %}<span class="chip copper">Read-only · {{ entry.file.owner.username }}'s</span>{% elif entry.role == "edit" %}<span class="chip copper">{{ entry.file.owner.username }}'s</span>{% endif %}
+      </div>
+    </header>
+    {% if image %}
+      <a class="file-preview" href="{% url 'attachment' entry.file.id %}"><img src="{% url 'attachment' entry.file.id %}" alt="{{ entry.file.name }}"></a>
+    {% else %}
+      <a class="file-preview file-icon" href="{% url 'attachment' entry.file.id %}" download><svg class="i lg"><use href="#i-file"/></svg><span>Download {{ entry.file.name }}</span></a>
+    {% endif %}
+  </article>
+
+  <div class="section">
+    <span class="label">Tags</span>
+    <div class="card padded">
+      {% if stored or from_notes %}
+        <div class="tags">
+          {% for name in stored %}
+            {% if can_edit %}
+              <form method="post" class="tag-form">{% csrf_token %}<input type="hidden" name="remove" value="{{ name }}"><a class="tag" href="{% url 'search' %}?tag={{ name|urlencode }}">#{{ name }}</a><button class="tag-x" type="submit" aria-label="Remove #{{ name }}"><svg class="i sm"><use href="#i-close"/></svg></button></form>
+            {% else %}<a class="tag" href="{% url 'search' %}?tag={{ name|urlencode }}">#{{ name }}</a>{% endif %}
+          {% endfor %}
+          {% for name in from_notes %}<a class="tag inherited" href="{% url 'search' %}?tag={{ name|urlencode }}" title="From a note it's in">#{{ name }}</a>{% endfor %}
+        </div>
+      {% endif %}
+      {% if from_notes %}<p class="muted" style="margin:0">Faded tags come from the notes it's in.</p>{% endif %}
+      {% if can_edit %}
+        <form method="post" class="row">
+          {% csrf_token %}
+          <input type="text" name="add" placeholder="Add a tag, like trip" aria-label="Add tags" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+          <button class="btn" type="submit">Add</button>
+        </form>
+      {% elif not stored and not from_notes %}<p class="muted" style="margin:0">No tags.</p>{% endif %}
+    </div>
+  </div>
+
+  <div class="section">
+    <span class="label">In notes</span>
+    {% if in_notes %}
+      <div class="card">{% for n in in_notes %}
+        <a class="row-link" href="{% url 'note' n.id %}"><span class="badge"><svg class="i sm"><use href="#i-note"/></svg></span><span class="text"><span class="title">{{ n.title }}</span></span><svg class="i sm"><use href="#i-chevron"/></svg></a>
+      {% endfor %}</div>
+    {% else %}
+      <p class="muted" style="margin:0 4px">Not in any note yet. Add it to one with ![[{{ entry.file.name }}]].</p>
+    {% endif %}
+  </div>
+{% endblock %}

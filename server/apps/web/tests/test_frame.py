@@ -136,7 +136,7 @@ def test_search_filters_show_what_is_picked(me, aaron):
     assert 'name="sort" value="recent" form="search-form" checked' in page
     assert "In Projects" in page and 'href="/search/?q=&amp;tag=project"' in page  # dropping the folder keeps the tag
     # A filter that isn't one of the choices is ignored.
-    assert 'name="type" value="" form="search-form" checked' in me.get("/search/?type=files").content.decode()
+    assert 'name="type" value="" form="search-form" checked' in me.get("/search/?type=bogus").content.decode()
 
 
 def test_search_without_words_lists_notes_and_lists_most_recent_first(me, aaron):

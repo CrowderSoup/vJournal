@@ -45,6 +45,11 @@ string for metadata-only search; filename/path fallback when omitted):
  "modified_at":1794196800000,"role":"owner","deleted":false}
 ```
 
+An attachment with stored tags also has `"tags":["Trip","beach"]` (names as first
+written, ordered by their casefolded key). The key is absent when it has none, and
+never present on notes or lists: their tags are in their text. A tag change bumps
+`version` and appears in the feed as an `update` at the same `revision`.
+
 `Document` is `{"meta": FileMeta, "content": "<standard padded base64>"}`.
 Base64 is a deliberate choice, for byte-exact CRLF/binary content. The real-CLI E2E
 exercises this envelope.
@@ -58,6 +63,7 @@ exercises this envelope.
 | `GET api/files/{uuid}` | none | Document of currently readable live file | 403 access removed; 404 unknown; 401 |
 | `PUT api/files/{uuid}` | WriteRequest + `If-Match: "N"`, `X-VJ-Version: V` | 200 Document of committed, possibly server-normalized revision, at the path it ended up at (a taken name gets a number) | 409 **Document directly** with current revision/content; 403 read-only; 404 invalid base; 410 deleted without restore; 422 path/list invalid; 413 too large; 428 missing/invalid precondition; 401 |
 | `DELETE api/files/{uuid}` | `If-Match: "N"`, `X-VJ-Version: V` | 200 Document with `deleted:true`, unchanged content revision | same 409 Document; 403; 404; 428; 401 |
+| `PATCH api/files/{uuid}/tags` | `{"add":["Trip"],"remove":["beach"]}`, each at most 100 names | 200 FileMeta with the attachment's tags as stored. Adds and removes rather than a whole list, so two devices tagging at once both land; no precondition | 400 not lists of strings; 403 read-only; 404 unknown; 405 not PATCH; 410 deleted; 422 not an attachment or not a tag; 401 |
 | `GET api/files/{uuid}/revisions/{revision}` | none | Document with immutable raw revision bytes | 404 pruned/unknown revision; 403 currently revoked; 401 |
 | `POST api/devices` | `{"name":"laptop"}` | 200 Device `{"id":"uuid","name":"laptop"}` | 401; 422 invalid name |
 | `GET api/devices/{uuid}` | none | DeviceState (RETENTION.md) | 404 non-owned/unknown; 401 |

@@ -112,7 +112,6 @@ input[type=text]:focus, input[type=search]:focus, select:focus, textarea[data-on
 .add-bar textarea:focus,
 .add-bar textarea:focus-visible { appearance: none; border: 0; outline: 0; box-shadow: none; background: transparent; }
 form.stack { display: grid; gap: 12px; }
-form.row, .row { display: flex; gap: 10px; align-items: center; }
 form.row > input, form.row > select { flex: 1; min-width: 0; width: auto; }
 /* An item is one line in the file, but not on a phone's screen: it wraps
    as you type and grows to fit. Enter still saves (app.js). field-sizing
@@ -274,7 +273,6 @@ html.kb .add-bar { bottom: 8px; }
 /* --- a note ------------------------------------------------------------------- */
 
 .note-layout { display: grid; gap: 22px; }
-.paper { min-width: 0; background: var(--card); border: 1px solid var(--line); border-radius: 26px; padding: 26px 20px 34px; box-shadow: var(--shadow-sm); }
 .note-head { display: grid; gap: 12px; margin-bottom: 26px; }
 .from-list { justify-self: start; display: inline-flex; align-items: center; gap: 8px; max-width: 100%; padding: 6px 12px 6px 10px; border-radius: 999px; background: var(--teal-soft); color: var(--teal-strong); font-size: 0.88rem; font-weight: 650; text-decoration: none; }
 .from-list .i { flex: none; width: 16px; height: 16px; }
@@ -294,7 +292,6 @@ html.kb .add-bar { bottom: 8px; }
 .props { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 0; padding: 0 4px; font-size: 0.92rem; }
 .props dt { color: var(--ink-soft); }
 .props dd { margin: 0; overflow-wrap: anywhere; }
-@media (min-width: 720px) { .paper { padding: 44px 52px 52px; } }
 .quick .pill:last-child:nth-child(odd) { grid-column: 1 / -1; justify-self: center; padding: 0 28px; }
 
 /* --- editing a note ------------------------------------------------------------ */
@@ -341,8 +338,6 @@ details.confirm[open] > summary { opacity: 0.6; }
 .changes span { display: inline-block; width: 1ch; color: var(--ink-subtle); }
 
 /* Export and import */
-.card.padded { padding: 16px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; justify-items: start; }
-.card.padded p { margin: 0; }
 .card.padded input[type=file] { max-width: 100%; font: inherit; color: var(--ink-soft); }
 input[type=file]::file-selector-button {
   margin-right: 12px; min-height: 40px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--line);
@@ -350,3 +345,4 @@ input[type=file]::file-selector-button {
 }
 input[type=file]::file-selector-button:hover { border-color: var(--teal); color: var(--teal); }
 .import-notes { margin: 0; padding-left: 20px; display: grid; gap: 4px; color: var(--ink-soft); font-size: 0.9rem; overflow-wrap: anywhere; }
+

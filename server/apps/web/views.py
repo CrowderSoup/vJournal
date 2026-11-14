@@ -20,7 +20,7 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError
-from django.db.models import Count, Min, Q
+from django.db.models import Q
 from django.http import FileResponse, Http404, HttpResponse, JsonResponse
 from django.shortcuts import redirect, render
 from django.template.loader import render_to_string
@@ -32,7 +32,8 @@ from django.views.decorators.http import require_GET, require_POST
 
 from apps.files import daily, editing, exporting, importing, uploads, item_notes, listfmt, notefmt, permissions, pins, reading, services, sharing
 from apps.files import search as note_search
-from apps.files.models import File, Folder, NoteMeta, Share, Tag
+from apps.files import tags as file_tags
+from apps.files.models import File, Folder, Link, NoteMeta, Share, Tag
 from apps.files.notes import content_type_for, note_title
 from apps.files.paths import PathNotFound, display_path, folder_tag, in_share, resolve_folder
 from apps.files.storage import get_store, revision_key
@@ -424,7 +425,7 @@ def share_page(request, kind, target_id):
 
 SEARCH_LIMIT = 50
 # The type, date and sort filters, as (value, label). The first is the default.
-SEARCH_TYPES = [("", "All"), ("notes", "Notes"), ("lists", "Lists")]
+SEARCH_TYPES = [("", "All"), ("notes", "Notes"), ("lists", "Lists"), ("files", "Files")]
 SEARCH_CHANGED = [("", "Any time"), ("week", "This week"), ("month", "This month")]
 SEARCH_SORTS = [("", "Best match"), ("recent", "Recent")]
 _CHANGED_DAYS = {"week": 7, "month": 31}
@@ -478,15 +479,20 @@ def _search_results(user, *, query: str, tag: str, folder: str, kind: str, chang
             since=since,
             order="recent" if recent else "relevance",
             limit=SEARCH_LIMIT,
+            files=kind in ("", "files"),
         )
         for hit in hits:
             if is_hidden(hit.entry.path):
                 continue
+            is_file = hit.entry.file.kind == File.Kind.ATTACHMENT
+            if kind == "files" and not is_file:
+                continue
             rows.append(
                 {
-                    "kind": "note",
-                    "url": reverse("note", args=[hit.entry.file.id]),
-                    "title": display_title(hit.entry.path, hit.title),
+                    "kind": "attachment" if is_file else "note",
+                    "icon": ("image" if markdown.is_image(hit.entry.file) else "file") if is_file else "note",
+                    "url": reverse("file" if is_file else "note", args=[hit.entry.file.id]),
+                    "title": hit.title if is_file else display_title(hit.entry.path, hit.title),
                     "owner": _owner_of(hit.entry),
                     "updated_at": hit.entry.file.updated_at,
                     "snippet": _snippet_html(hit.snippet),
@@ -494,7 +500,7 @@ def _search_results(user, *, query: str, tag: str, folder: str, kind: str, chang
                 }
             )
     lists = []
-    if kind != "notes" and not tag:  # lists have no tags
+    if kind not in ("notes", "files") and not tag:  # lists have no tags
         words = query.casefold().split()
         prefix = folder.casefold()
         for entry in sharing.visible_files(user):
@@ -550,14 +556,20 @@ def _item_counts(files) -> dict:
 def _tag_counts(user) -> list[dict]:
     """Your tags, most used first, as the Tags page and the search filter
     show them."""
-    ids = [e.file.id for e in sharing.visible_files(user, kinds=(File.Kind.NOTE,)) if not is_hidden(e.path)]
-    rows = (
-        Tag.objects.filter(file_id__in=ids)
-        .values("key")
-        .annotate(count=Count("file", distinct=True), name=Min("name"))
-        .order_by("-count", "key")
-    )
-    return list(rows)
+    visible = [e for e in sharing.visible_files(user, kinds=(File.Kind.NOTE, File.Kind.ATTACHMENT)) if not is_hidden(e.path)]
+    notes_open = {e.file.id for e in visible if e.file.kind == File.Kind.NOTE}
+    files = [e.file.id for e in visible if e.file.kind == File.Kind.ATTACHMENT]
+    # key -> (name, files with it): notes' own tags, and files' tags,
+    # stored or from the notes that embed them.
+    counted: dict = {}
+    for file_id, key, name in Tag.objects.filter(file_id__in=notes_open).filter(Q(in_frontmatter=True) | Q(in_body=True)).values_list("file_id", "key", "name"):
+        counted.setdefault(key, [name, set()])[1].add(file_id)
+    for file_id, names in file_tags.file_tags(files, notes_open).items():
+        for name in names:
+            counted.setdefault(notefmt.tag_key(name), [name, set()])[1].add(file_id)
+    rows = [{"key": key, "name": name, "count": len(ids)} for key, (name, ids) in counted.items()]
+    rows.sort(key=lambda r: (-r["count"], r["key"]))
+    return rows
 
 
 @login_required
@@ -670,8 +682,9 @@ def notes_home(request):
     )
     rows = [
         {
-            "url": reverse("note" if e.file.kind == File.Kind.NOTE else "attachment", args=[e.file.id]),
+            "url": reverse("note" if e.file.kind == File.Kind.NOTE else "file", args=[e.file.id]),
             "kind": e.file.kind,
+            "image": e.file.kind == File.Kind.ATTACHMENT and markdown.is_image(e.file),
             "title": display_title(e.path, note_title(e.file, titles.get(e.file.id) or {}))
             if e.file.kind == File.Kind.NOTE
             else e.file.name,
@@ -977,13 +990,14 @@ def note_link(request, file_id):
     file = linker.resolve(target) if target else entry.file
     if file is None:
         raise Http404
-    return JsonResponse(
-        {
-            "url": linker.url(file, subpath),
-            "kind": file.kind,
-            "image": file.kind == File.Kind.ATTACHMENT and markdown.is_image(file),
-        }
-    )
+    found = {
+        "url": linker.url(file, subpath),
+        "kind": file.kind,
+        "image": file.kind == File.Kind.ATTACHMENT and markdown.is_image(file),
+    }
+    if file.kind == File.Kind.ATTACHMENT:
+        found["page"] = reverse("file", args=[file.id])  # where a click goes
+    return JsonResponse(found)
 
 
 @login_required
@@ -1059,6 +1073,66 @@ def restore_note(request, file_id):
         return redirect("deleted")
     messages.success(request, "Note restored.")
     return redirect("note", file_id=state.file.id)
+
+
+@login_required
+def file_page(request, file_id):
+    """A file (an image or a PDF) beside your notes: what it is, its tags,
+    and the notes it's in. Tags are stored on the file (apps.files.tags);
+    it also has the tags of the notes that embed it, shown apart because
+    they're changed in those notes. POST add=<tags> or remove=<tag>."""
+    vault = reading.Vault.for_user(request.user)
+    entry = vault.entries.get(file_id)
+    if entry is None or entry.file.kind != File.Kind.ATTACHMENT:
+        raise Http404
+    file = entry.file
+    can_edit = entry.role in (permissions.OWNER, permissions.EDIT)
+    if request.method == "POST":
+        if not can_edit:
+            raise PermissionDenied
+        try:
+            if added := request.POST.get("add", "").replace(",", " ").split():
+                file_tags.add(file, [t.lstrip("#") for t in added])
+            if removed := request.POST.get("remove", "").strip():
+                file_tags.remove(file, [removed])
+        except ValidationError as exc:
+            messages.error(request, _message(exc))
+        return redirect("file", file_id=file.id)
+    notes_open = {k for k, e in vault.entries.items() if e.file.kind == File.Kind.NOTE}
+    from_notes = file_tags.inherited([file.id], notes_open).get(file.id, [])
+    stored = file_tags.stored(file)
+    stored_keys = {notefmt.tag_key(t) for t in stored}
+    sources = (
+        Link.objects.filter(target=file, source_id__in=notes_open)
+        .order_by("source_id")
+        .values_list("source_id", flat=True)
+        .distinct()
+    )
+    frontmatters = dict(NoteMeta.objects.filter(file_id__in=list(sources)).values_list("file_id", "frontmatter"))
+    in_notes = sorted(
+        (
+            {
+                "id": vault.entries[source].file.id,
+                "title": display_title(vault.entries[source].path, note_title(vault.entries[source].file, frontmatters.get(source) or {})),
+            }
+            for source in sources
+        ),
+        key=lambda n: n["title"].casefold(),
+    )
+    return render(
+        request,
+        "web/file.html",
+        {
+            "entry": entry,
+            "image": markdown.is_image(file),
+            "size": file.revisions.filter(number=file.revision).values_list("size", flat=True).first(),
+            "stored": stored,
+            "from_notes": [t for t in from_notes if notefmt.tag_key(t) not in stored_keys],
+            "in_notes": in_notes,
+            "can_edit": can_edit,
+            "back_url": _shared_url(entry.path.rpartition("/")[0]) if _in_shared(entry.path) else reverse("notes"),
+        },
+    )
 
 
 @login_required
