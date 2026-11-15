@@ -44,7 +44,7 @@ jobs:
       # As android.yml and macos.yml: the Tauri shell needs Rust >= 1.90.
       RUST_TOOLCHAIN: 1.99.1
       VJ_VERSION: 0.1.${{ github.run_number }}
-      # The Arch repository's name: pacman.conf's [vjournal] section.
+      # The group in the Arch repository; pacman.conf's Server URL names it.
       ARCH_REPO: vjournal
       CARCH: ${{ matrix.carch }}
     steps:
@@ -57,7 +57,10 @@ jobs:
             build-essential curl file pkg-config libssl-dev \
             libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
             libayatana-appindicator3-dev librsvg2-dev \
-            pacman-package-manager libarchive-tools fakeroot zstd
+            makepkg pacman-package-manager libarchive-tools fakeroot zstd
+          # Debian splits makepkg from pacman, and makepkg wants both, with a
+          # pacman database to list in .BUILDINFO.
+          mkdir -p /var/lib/pacman
           curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal \
             --default-toolchain "$RUST_TOOLCHAIN"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
