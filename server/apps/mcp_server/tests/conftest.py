@@ -22,6 +22,11 @@ RESOURCE = "http://testserver/mcp"
 
 
 def oauth_token(user, *, scope="vjournal", resource=RESOURCE) -> str:
+    return oauth_tokens(user, scope=scope, resource=resource)["access_token"]
+
+
+def oauth_tokens(user, *, scope="vjournal", resource=RESOURCE) -> dict:
+    """The token response, plus the client_id it was issued to."""
     browser = Client()
     reg = browser.post(
         "/o/register/",
@@ -70,7 +75,7 @@ def oauth_token(user, *, scope="vjournal", resource=RESOURCE) -> str:
         },
     )
     assert token.status_code == 200, token.content
-    return token.json()["access_token"]
+    return {**token.json(), "client_id": client_id}
 
 
 class McpError(Exception):

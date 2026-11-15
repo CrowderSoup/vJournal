@@ -5,7 +5,8 @@ it with TypeError before persisting the grant. DOT already reads the requested
 scope directly from the form, so removing only this response extension preserves
 scope authorization. OAuthlib4 also requires validate_device_code; the bridge below
 enforces client binding, expiry, active users and atomic single-use consumption,
-while preserving DOT refresh rotation/reuse protection and authorization-code PKCE.
+while preserving DOT refresh reuse protection and authorization-code PKCE. Refresh
+behaviour itself is in apps/accounts/oauth.py.
 """
 
 from datetime import timedelta

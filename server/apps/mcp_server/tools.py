@@ -101,7 +101,11 @@ def tool(annotations: ToolAnnotations):
     def decorate(fn):
         @wraps(fn)
         async def run(*args, **kwargs):
-            return await sync_to_async(_call, thread_sensitive=True)(fn, args, kwargs)
+            # A worker thread of its own, not the one thread all MCP requests
+            # would share (see DjangoTokenVerifier.verify_token): one slow
+            # search or export shouldn't stall everyone else's calls. Each call
+            # does all its work, transaction included, in that one thread.
+            return await sync_to_async(_call, thread_sensitive=False)(fn, args, kwargs)
 
         # MCPServer reads the signature and docstring; hide the user parameter.
         import inspect
