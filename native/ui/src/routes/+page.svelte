@@ -7,6 +7,14 @@
   import Tree from '#lib/Tree.svelte';
   import { TABS, sidebarMore, tabOf, tabTree, type Tab } from '#lib/tabs.ts';
   import { ftsQuery, newListText } from '#lib/list.ts';
+  import { LinkResolver } from '#lib/links.ts';
+  import {
+    itemNoteName,
+    itemNoteText,
+    noteSnippet,
+    type Item,
+    type NoteInfo,
+  } from '@vjournal/list';
   import { noteHost } from '#lib/host.ts';
   import { opensWithTitle } from '#lib/title.ts';
   import { linksOut, properties } from '#lib/panel.ts';
@@ -382,6 +390,76 @@
       openExternal,
       attach: (name, blob) => addAttachment(connectedVault, name, blob),
     });
+  }
+  /** The note an item of the list at `listPath` links to, if it's here. */
+  function itemNoteEntry(listPath: string, item: Item) {
+    if (!item.note) return null;
+    const path = new LinkResolver(entries.map((e) => e.path)).resolve(
+      item.note,
+      listPath,
+    );
+    const entry = path ? entries.find((e) => e.path === path) : undefined;
+    return entry?.kind === 'note' ? entry : null;
+  }
+  /** What shows under an item with a note: the note's first words. */
+  async function itemNoteInfo(
+    listPath: string,
+    item: Item,
+  ): Promise<NoteInfo | null> {
+    const entry = itemNoteEntry(listPath, item);
+    if (!entry) return null;
+    const draft = drafts[entry.path];
+    const text =
+      draft?.buffer ??
+      (
+        await rpc<Note>({
+          method: 'read_note',
+          params: { path: entry.path },
+        })
+      ).content;
+    return { snippet: noteSnippet(text) };
+  }
+  /** An item's note, made first if it has none, as the web's "Add a note":
+   * named after the item, naming the list in its frontmatter. */
+  async function openItemNote(
+    listPath: string,
+    item: Item,
+    link: (name: string) => void,
+  ) {
+    const existing = itemNoteEntry(listPath, item);
+    if (existing) return void (await open(existing));
+    const listName = listPath
+      .split('/')
+      .at(-1)!
+      .replace(/\.list$/, '');
+    // How the note's list: line names the list: its name, unless a note of
+    // that name would be found first (item_notes.list_link_name).
+    const listLink = entries.some(
+      (e) =>
+        e.kind === 'note' &&
+        e.path.split('/').at(-1)!.toLowerCase() ===
+          `${listName.toLowerCase()}.md`,
+    )
+      ? `${listName}.list`
+      : listName;
+    // Names are unique per person: the first free one, as the server's.
+    const taken = new Set(
+      entries.map((e) => e.path.split('/').at(-1)!.toLowerCase()),
+    );
+    const base = itemNoteName(item.text);
+    let name = base;
+    for (let n = 2; taken.has(`${name.toLowerCase()}.md`); n++)
+      name = `${base} ${n}`;
+    const path = `Notes/${name}.md`;
+    await rpc<Note>({
+      method: 'write_note',
+      params: { path, content: itemNoteText(listLink), if_hash: null },
+    });
+    link(name);
+    syncState = requested(syncState);
+    await refresh();
+    const made = entries.find((entry) => entry.path === path);
+    if (made) await open(made, true);
   }
   /** Every note, file and list with a tag, as the web's ?tag= search. */
   function showTag(tag: string) {
@@ -1334,6 +1412,8 @@
                 value={buffer}
                 readonly={note.readonly}
                 onchange={edit}
+                noteInfo={(item) => itemNoteInfo(note!.path, item)}
+                openNote={(item, link) => openItemNote(note!.path, item, link)}
               />{:else}<Editor
                 value={buffer}
                 readonly={note.readonly}

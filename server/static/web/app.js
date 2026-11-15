@@ -1,51 +1,6 @@
 // vJournal's page behaviour. Every page works without it: links are links,
 // forms post, sheets are <details>. This makes it feel like an app.
 
-// --- one-line text that wraps --------------------------------------------------
-// A list item is one line in the file, but a long one is unreadable in a
-// one-line field on a phone. textarea[data-oneline] wraps and grows to fit,
-// and Enter saves instead of starting a new line. In the add box a pasted
-// list keeps its lines: the server adds one item per line.
-(() => {
-  const fits = window.CSS?.supports?.("field-sizing", "content");
-  window.vjournalFit = (box) => {
-    if (fits || !box) return;
-    box.style.height = "auto";
-    if (box.scrollHeight) box.style.height = `${box.scrollHeight + box.offsetHeight - box.clientHeight}px`;
-  };
-  const isBreak = (type) => type === "insertLineBreak" || type === "insertParagraph";
-  const oneline = (target) => target?.matches?.("textarea[data-oneline]") ? target : null;
-
-  document.addEventListener("beforeinput", (event) => {
-    const box = oneline(event.target);
-    if (!box || !isBreak(event.inputType)) return;
-    event.preventDefault();
-    if (!event.isComposing) box.form?.requestSubmit();
-  });
-  document.addEventListener("input", (event) => {
-    const box = oneline(event.target);
-    if (!box) return;
-    if (box.value.includes("\n")) {
-      const pasted = event.inputType === "insertFromPaste" || event.inputType === "insertFromDrop";
-      if (!(pasted && box.dataset.oneline === "add")) {
-        // A keyboard that slipped a line break past beforeinput meant Enter.
-        const caret = box.selectionStart;
-        box.value = box.value.replace(/\s*\n\s*/g, pasted ? " " : "");
-        box.setSelectionRange(Math.min(caret, box.value.length), Math.min(caret, box.value.length));
-        if (!pasted) box.form?.requestSubmit();
-      }
-    }
-    window.vjournalFit(box);
-  });
-  // Desktop browsers without beforeinput on textareas still send keydown.
-  document.addEventListener("keydown", (event) => {
-    const box = oneline(event.target);
-    if (!box || event.key !== "Enter" || event.isComposing || event.defaultPrevented) return;
-    event.preventDefault();
-    box.form?.requestSubmit();
-  });
-})();
-
 // --- the frame: drawer, sheets, back, keyboard, "/" ----------------------------
 (() => {
   const root = document.documentElement;
@@ -100,7 +55,6 @@
     // Only a field that asked for it. The note sheet's path box must not take
     // the cursor: typing there, then Enter, moves the note.
     const field = sheet.querySelector(".sheet-panel [data-autofocus]");
-    sheet.querySelectorAll("textarea[data-oneline]").forEach(window.vjournalFit);
     if (field && !matchMedia("(pointer: coarse)").matches) {
       field.focus();
       if (field.matches("textarea")) field.setSelectionRange(field.value.length, field.value.length);
@@ -192,170 +146,7 @@
   if (input.value && document.activeElement === input) input.setSelectionRange(input.value.length, input.value.length);
 })();
 
-// --- a list: background edits, swapped-in items -----------------------------------
-// Forms marked data-op post in the background and the re-rendered items are
-// swapped in, so tapping an item doesn't reload the page. Without this script
-// every form still works as a normal post.
-(() => {
-  const items = document.getElementById("items");
-  if (!items) return;
-  const title = document.querySelector("[data-title]");
-  const addForm = document.querySelector("form[data-add]");
-
-  function apply(data) {
-    items.innerHTML = data.html;
-    items.dataset.revision = data.revision;
-    if (title && data.title) { title.textContent = data.title; document.title = `${data.title} · vJournal`; }
-    if (data.title) {
-      document.querySelectorAll("form[data-autosave] input[name=title]").forEach((field) => { field.defaultValue = data.title; field.value = data.title; });
-      document.querySelectorAll(".sheet-title").forEach((el) => { if (!el.closest("#items")) el.textContent = data.title; });
-    }
-    if (addForm && data.sections) syncSections(data.sections);
-  }
-
-  // The add bar only has a section picker once a list has sections. Creating
-  // the first one (from an item's Move) has to grow that picker in place.
-  function syncSections(sections) {
-    if (!addForm) return;
-    let select = addForm.querySelector("select[name=section]");
-    if (!sections.length) { addForm.querySelector(".add-to")?.remove(); return; }
-    if (!select) {
-      const label = document.createElement("label");
-      label.className = "add-to";
-      label.append(Object.assign(document.createElement("span"), { textContent: "Add to" }));
-      select = document.createElement("select");
-      select.name = "section";
-      select.setAttribute("aria-label", "Section");
-      label.append(select);
-      addForm.querySelector(".add-line")?.before(label);
-    }
-    const current = select.value;
-    select.replaceChildren(new Option("No section", ""), ...sections.map((s) => new Option(s, s)));
-    select.value = sections.includes(current) ? current : "";
-  }
-
-  // Don't let a background refresh wipe an open item editor, or land an
-  // older response on top of a newer one.
-  let held = false;
-  const bump = (delta) => {
-    const next = Math.max(0, (Number(items.dataset.pending) || 0) + delta);
-    if (next) items.dataset.pending = String(next);
-    else delete items.dataset.pending;
-  };
-  const shouldHold = () => {
-    if (items.dataset.pending) return true;
-    if (items.querySelector("details.sheet[open]")) return true;
-    const active = document.activeElement;
-    return Boolean(active && items.contains(active) && active.matches("input, textarea, select"));
-  };
-
-  function flash(message) {
-    let box = document.querySelector(".messages");
-    if (!box) {
-      box = document.createElement("div");
-      box.className = "messages";
-      box.setAttribute("role", "status");
-      document.querySelector(".page-head")?.after(box);
-    }
-    const p = document.createElement("p"); p.className = "error"; p.textContent = message;
-    box.replaceChildren(p);
-  }
-
-  document.addEventListener("submit", async (event) => {
-    const form = event.target;
-    if (!form.matches("form[data-op]")) return;
-    event.preventDefault();
-    if (form.classList.contains("busy")) return;
-    bump(1);
-
-    // Tick it straight away; the server's answer replaces this a moment later.
-    const toggled = form.matches("form.toggle") && form.closest(".item");
-    if (toggled) {
-      toggled.classList.toggle("checked");
-      navigator.vibrate?.(8);
-    }
-    form.classList.add("busy");
-    try {
-      const resp = await fetch(form.action, {
-        method: "POST",
-        body: new FormData(form),
-        headers: { "X-Requested-With": "fetch" },
-        credentials: "same-origin",
-      });
-      const data = await resp.json().catch(() => null);
-      if (!resp.ok || !data) {
-        if (toggled) toggled.classList.toggle("checked");
-        flash((data && data.error) || "That didn't work. Try again.");
-        return;
-      }
-      apply(data);
-      if (form === addForm) {
-        // Keep the section: adding several dairy items shouldn't mean picking Dairy each time.
-        const text = form.querySelector("[name=text]");
-        text.value = "";
-        window.vjournalFit(text);
-        text.focus();
-      }
-    } catch (err) {
-      form.submit(); // offline or the fetch failed: fall back to a normal post
-    } finally {
-      form.classList.remove("busy");
-      bump(-1);
-      if (held) setTimeout(release, 0);
-    }
-  });
-
-  // For live updates: fetch the current items when someone else edits.
-  window.vjournalRefresh = async () => {
-    if (shouldHold()) { held = true; return 0; }
-    held = false;
-    const resp = await fetch(items.dataset.itemsUrl, { headers: { "X-Requested-With": "fetch" }, credentials: "same-origin" });
-    if (!resp.ok) return resp.status;
-    const data = await resp.json();
-    if (Number(data.revision) < Number(items.dataset.revision) || shouldHold()) {
-      if (shouldHold()) held = true;
-      return resp.status;
-    }
-    apply(data);
-    return resp.status;
-  };
-
-  // "+" on a section: the add bar, pointed at that section.
-  items.addEventListener("click", (event) => {
-    const button = event.target.closest("[data-add-to]");
-    if (!button || !addForm) return;
-    const select = addForm.querySelector("select[name=section]");
-    const label = select?.closest(".add-to");
-    if (select && [...select.options].some((o) => o.value === button.dataset.addTo)) {
-      select.value = button.dataset.addTo;
-      label?.classList.add("picked");
-      setTimeout(() => label?.classList.remove("picked"), 900);
-    }
-    addForm.querySelector("[name=text]")?.focus();
-  });
-
-  function release() {
-    if (held && !shouldHold()) window.vjournalRefresh();
-  }
-  // A name changed in a sheet saves when the sheet closes, as Enter does:
-  // there's no Save to forget.
-  const saveChanged = (sheet) => {
-    sheet.querySelectorAll("form[data-autosave]").forEach((form) => {
-      const field = form.querySelector("textarea, input[type=text]");
-      if (field && field.value.trim() && field.value !== field.defaultValue && !form.classList.contains("busy")) form.requestSubmit();
-    });
-  };
-  document.addEventListener("toggle", (event) => {
-    if (!event.target.matches?.("details.sheet") || event.target.open) return;
-    saveChanged(event.target);
-    release();
-  }, true);
-  // Leaving with a sheet still open saves what's in it too.
-  document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "hidden") document.querySelectorAll("details.sheet[open]").forEach(saveChanged);
-  });
-  items.addEventListener("focusout", () => setTimeout(release, 0));
-})();
+// --- a list: static/web/list.js (built from @vjournal/list) draws and edits it.
 
 // --- live updates: when someone else changes the list, fetch the new items ---------
 (() => {
@@ -393,7 +184,7 @@
     source.addEventListener("open", () => enter("live"));
     source.addEventListener("revision", (event) => {
       enter("live");
-      if (Number(event.data) > Number(items.dataset.revision)) window.vjournalRefresh();
+      if (Number(event.data) > Number(items.dataset.revision)) window.vjournalRefresh?.();
     });
     source.addEventListener("gone", () => {
       source.close();
@@ -413,7 +204,7 @@
     if (document.visibilityState !== "visible" || state === "gone") return;
     // A suspended tab's stream can be closed without an error event.
     if (state === "closed" || source.readyState === EventSource.CLOSED) connect();
-    window.vjournalRefresh();
+    window.vjournalRefresh?.();
   });
 })();
 

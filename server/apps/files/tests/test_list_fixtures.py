@@ -23,3 +23,16 @@ def test_native_fixtures_are_what_listfmt_produces():
     assert list_fixtures.render(entries) == current, (
         "run `uv run python scripts/list_fixtures.py` to rewrite the file"
     )
+
+
+@pytest.mark.skipif(
+    not list_fixtures.OPS_FIXTURES.exists(),
+    reason="@vjournal/list's fixtures are not in this checkout",
+)
+def test_list_package_op_fixtures_are_what_listfmt_produces():
+    current = list_fixtures.OPS_FIXTURES.read_text()
+    entries = json.loads(current)
+    assert entries, "no fixtures"
+    assert list_fixtures.render_ops(entries) == current, (
+        "run `uv run python scripts/list_fixtures.py` to rewrite the file"
+    )

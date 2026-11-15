@@ -1,3 +1,6 @@
+import json
+import re
+
 import pytest
 
 from apps.files import services, sharing
@@ -37,6 +40,15 @@ def item(state, text):
 
 def op_url(state):
     return f"/l/{state.file.id}/op"
+
+
+def list_data(page: str) -> dict:
+    """The list the page hands @vjournal/list (json_script)."""
+    return json.loads(re.search(r'<script id="list-data" type="application/json">(.*?)</script>', page, re.S).group(1))
+
+
+def post_ops(client, state, ops):
+    return client.post(op_url(state), json.dumps({"ops": ops}), content_type="application/json", **FETCH)
 
 
 # --- home ------------------------------------------------------------------
@@ -122,10 +134,37 @@ def test_a_name_with_dots_keeps_them(me, aaron):
 # --- the list page --------------------------------------------------------------
 
 
-def test_list_page_shows_items_by_section(me, groceries):
+def test_list_page_hands_the_list_to_the_view(me, groceries):
     page = me.get(f"/l/{groceries.file.id}/").content.decode()
-    assert page.index("Milk") < page.index("Produce") < page.index("Bananas")
-    assert 'name="text" placeholder="Add an item"' in page
+    data = list_data(page)
+    assert data["title"] == "Groceries" and data["can_edit"] and data["revision"] == 2
+    assert [(i["text"], i["section"]) for i in data["items"]] == [("Milk", None), ("Bananas", "Produce")]
+    assert "web/list" in page and "data-add-bar" in page
+
+
+def test_the_view_sends_ops_as_json(me, groceries):
+    milk = item(groceries, "Milk")
+    resp = post_ops(me, groceries, [{"op": "check", "id": milk.id}, {"op": "add", "text": "Eggs", "section": "Dairy"}])
+    data = resp.json()
+    assert resp.status_code == 200 and data["revision"] == 3
+    assert [(i["text"], i["checked"], i["section"]) for i in data["items"]] == [
+        ("Milk", True, None),
+        ("Bananas", False, "Produce"),
+        ("Eggs", False, "Dairy"),
+    ]
+
+
+def test_the_view_drags_an_item_into_place(me, groceries):
+    milk = item(groceries, "Milk")
+    data = post_ops(me, groceries, [{"op": "move", "id": milk.id, "section": "Produce", "position": 0}]).json()
+    assert [(i["text"], i["section"]) for i in data["items"]] == [("Milk", "Produce"), ("Bananas", "Produce")]
+
+
+def test_bad_json_ops_are_refused(me, groceries):
+    assert post_ops(me, groceries, [{"op": "rename", "id": "nope", "text": "x"}]).json()["error"]
+    assert post_ops(me, groceries, []).status_code == 400
+    resp = me.post(op_url(groceries), "not json", content_type="application/json", **FETCH)
+    assert resp.status_code == 400
 
 
 def test_tapping_without_javascript_redirects_back(me, groceries):
@@ -139,8 +178,8 @@ def test_tapping_in_the_background_returns_the_new_items(me, groceries):
     milk = item(groceries, "Milk")
     resp = me.post(op_url(groceries), {"op": "toggle", "id": milk.id, "checked": "0"}, **FETCH)
     data = resp.json()
-    assert data["revision"] == 3 and data["sections"] == ["Produce"]
-    assert 'class="item checked" data-id="%s"' % milk.id in data["html"]
+    assert data["revision"] == 3
+    assert next(i for i in data["items"] if i["id"] == milk.id)["checked"]
 
 
 def test_a_stale_double_tap_doesnt_flip_it_back(me, groceries):
@@ -160,7 +199,7 @@ def test_add_rename_move_remove_and_clear(me, groceries):
     me.post(url, {"op": "move", "id": cheese.id, "section": "Produce", "new_section": ""}, **FETCH)
     me.post(url, {"op": "toggle", "id": cheese.id, "checked": "0"}, **FETCH)
     data = me.post(url, {"op": "clear_checked"}, **FETCH).json()
-    assert "Cheddar" not in data["html"]
+    assert "Cheddar" not in [i["text"] for i in data["items"]]
     me.post(url, {"op": "remove", "id": item(groceries, "Milk").id}, **FETCH)
     me.post(url, {"op": "set_title", "title": "Store run"}, **FETCH)
     final = services.get_list(groceries.file.owner, groceries.file.id)
@@ -190,14 +229,6 @@ def test_a_line_break_in_a_rename_becomes_a_space(me, groceries):
     assert item(services.get_list(groceries.file.owner, groceries.file.id), "Oat milk, the barista one")
 
 
-def test_the_add_box_and_item_editor_wrap(me, groceries):
-    me.post(op_url(groceries), {"op": "add", "text": "Cheese", "new_section": "Dairy"}, **FETCH)
-    page = me.get(f"/l/{groceries.file.id}/").content.decode()
-    assert '<textarea name="text" placeholder="Add an item"' in page
-    assert 'class="add-to"' in page and 'data-add-to="Dairy"' in page
-    assert '<textarea name="text" required maxlength="500"' in page
-
-
 def test_add_a_note_to_an_item_and_find_your_way_back(me, groceries):
     milk = item(groceries, "Milk")
     resp = me.post(op_url(groceries), {"op": "note", "id": milk.id})
@@ -206,7 +237,7 @@ def test_add_a_note_to_an_item_and_find_your_way_back(me, groceries):
     me.post(f"/n/{note.id}/edit", {"text": '---\nlist: "[[Groceries]]"\n---\nOat, the barista one.', "base_revision": "1"})
 
     page = me.get(f"/l/{groceries.file.id}/").content.decode()
-    assert f'href="/n/{note.id}/"' in page and "Oat, the barista one." in page and "Open note" in page
+    assert list_data(page)["notes"] == {milk.id: {"href": f"/n/{note.id}/", "snippet": "Oat, the barista one."}}
     # Asking again opens it, no editor.
     assert me.post(op_url(groceries), {"op": "note", "id": milk.id})["Location"] == f"/n/{note.id}/"
 
@@ -215,8 +246,7 @@ def test_add_a_note_to_an_item_and_find_your_way_back(me, groceries):
 
     me.post(op_url(groceries), {"op": "set_note", "id": milk.id, "note": ""}, **FETCH)
     # The item no longer links to the note. The drawer still lists the note.
-    main = me.get(f"/l/{groceries.file.id}/").content.decode().split('id="main"')[1]
-    assert f"/n/{note.id}/" not in main
+    assert list_data(me.get(f"/l/{groceries.file.id}/").content.decode())["notes"] == {}
     assert File.objects.filter(pk=note.id, deleted_at__isnull=True).exists()
 
 
@@ -226,8 +256,8 @@ def test_a_reader_sees_the_note_but_cant_add_one(client, aaron, avery, groceries
     note = item_notes.note_for_item(aaron, groceries.file.id, item(groceries, "Milk").id)
     sharing.share(aaron, groceries.file, "avery", "read")
     client.force_login(avery)
-    page = client.get(f"/l/{groceries.file.id}/").content.decode()
-    assert f'href="/n/{note.id}/"' in page and "Add a note" not in page and "Open note" not in page
+    data = list_data(client.get(f"/l/{groceries.file.id}/").content.decode())
+    assert not data["can_edit"] and data["notes"][item(groceries, "Milk").id]["href"] == f"/n/{note.id}/"
     assert client.get(f"/n/{note.id}/").status_code == 200
     resp = client.post(op_url(groceries), {"op": "note", "id": item(groceries, "Bananas").id}, follow=True)
     assert "read this list but not edit it" in resp.content.decode()
@@ -242,14 +272,15 @@ def test_bad_edits_come_back_as_messages(me, groceries):
 
 def test_items_endpoint_for_refreshing(me, groceries):
     data = me.get(f"/l/{groceries.file.id}/items").json()
-    assert data["revision"] == 2 and "Bananas" in data["html"]
+    assert data["revision"] == 2 and "Bananas" in [i["text"] for i in data["items"]]
 
 
 def test_read_only_viewers_see_no_controls_and_cant_post(client, aaron, avery, groceries):
     sharing.share(aaron, groceries.file, "avery", "read")
     client.force_login(avery)
     page = client.get(f"/l/{groceries.file.id}/").content.decode()
-    assert "read-only" in page and "Add an item" not in page and 'name="op"' not in page
+    assert "read-only" in page and "data-add-bar" not in page and 'name="op"' not in page
+    assert not list_data(page)["can_edit"]
     resp = client.post(op_url(groceries), {"op": "add", "text": "Sneaky"}, **FETCH)
     assert resp.status_code == 400
 
@@ -302,7 +333,7 @@ def test_an_editor_sees_no_delete_and_cant_delete(client, aaron, avery, grocerie
     sharing.share(aaron, groceries.file, "avery", "edit")
     client.force_login(avery)
     page = client.get(f"/l/{groceries.file.id}/").content.decode()
-    assert "Delete list" not in page and "Add an item" in page
+    assert "Delete list" not in page and "data-add-bar" in page
     resp = client.post(f"/l/{groceries.file.id}/delete", {"confirm": "yes"}, follow=True)
     assert "only the owner" in resp.content.decode()
     assert File.objects.filter(pk=groceries.file.id).exists()

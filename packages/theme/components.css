@@ -380,6 +380,10 @@ button.chip {
   color: var(--ink);
   border-color: var(--line);
 }
+.btn.quiet:disabled {
+  color: var(--ink-subtle);
+  opacity: 0.55;
+}
 .btn.quiet:hover:not(:disabled) {
   background: var(--card);
   border-color: var(--teal);
@@ -561,24 +565,521 @@ img.file-preview {
 }
 
 /* Notes and lists save themselves; this says so, quietly, where Save was. */
-.save-state { font-family: var(--font-ui); font-size: 0.85rem; font-weight: 500; color: var(--ink-subtle); padding: 0 6px; white-space: nowrap; }
-button.save-state { border: 0; background: none; cursor: default; min-height: 32px; }
-button.save-state.failed { color: var(--danger); cursor: pointer; text-decoration: underline; }
+.save-state {
+  font-family: var(--font-ui);
+  font-size: 0.85rem;
+  font-weight: 500;
+  color: var(--ink-subtle);
+  padding: 0 6px;
+  white-space: nowrap;
+}
+button.save-state {
+  border: 0;
+  background: none;
+  cursor: default;
+  min-height: 32px;
+}
+button.save-state.failed {
+  color: var(--danger);
+  cursor: pointer;
+  text-decoration: underline;
+}
 
 /* The phone's bar, in both apps: Home, Notes, New, Lists, Search, each a
    page of its own, with its name under the icon. */
 .bottombar {
-  position: fixed; left: 50%; bottom: var(--bar-gap); z-index: 30; transform: translateX(-50%);
-  width: min(380px, calc(100vw - 2 * var(--gutter))); height: var(--bar-h); border-radius: 32px;
-  display: flex; align-items: center; justify-content: space-around; padding: 0 6px;
-  background: var(--glass); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
-  border: 1px solid var(--line); box-shadow: var(--shadow-md);
+  position: fixed;
+  left: 50%;
+  bottom: var(--bar-gap);
+  z-index: 30;
+  transform: translateX(-50%);
+  width: min(380px, calc(100vw - 2 * var(--gutter)));
+  height: var(--bar-h);
+  border-radius: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: space-around;
+  padding: 0 6px;
+  background: var(--glass);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-md);
 }
-.bottombar a, .bottombar button {
-  flex: 1 1 0; min-width: 0; max-width: 72px; height: 54px; border-radius: 18px; border: 0; background: transparent;
-  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
-  color: var(--ink-soft); cursor: pointer; text-decoration: none; font: 600 0.7rem/1 var(--font-ui);
+.bottombar a,
+.bottombar button {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 72px;
+  height: 54px;
+  border-radius: 18px;
+  border: 0;
+  background: transparent;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  color: var(--ink-soft);
+  cursor: pointer;
+  text-decoration: none;
+  font: 600 0.7rem/1 var(--font-ui);
 }
-.bottombar a span, .bottombar button span { white-space: nowrap; }
-.bottombar [aria-current="page"] { color: var(--teal); background: var(--teal-soft); }
-.bottombar .new, .bottombar .accent { flex: 0 0 48px; width: 48px; height: 48px; border-radius: 50%; background: var(--teal); color: var(--on-teal); box-shadow: var(--shadow-sm); }
+.bottombar a span,
+.bottombar button span {
+  white-space: nowrap;
+}
+.bottombar [aria-current="page"] {
+  color: var(--teal);
+  background: var(--teal-soft);
+}
+.bottombar .new,
+.bottombar .accent {
+  flex: 0 0 48px;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: var(--teal);
+  color: var(--on-teal);
+  box-shadow: var(--shadow-sm);
+}
+
+/* --- a list (@vjournal/list's view) ---------------------------------------
+   The same markup in both apps: mountList draws it. Where the add box sits
+   (fixed above the bar, or under the items) is each app's layout. */
+
+.list-view,
+.list-body {
+  display: grid;
+  gap: 16px;
+}
+.list-view .error:empty,
+.list-view .error[hidden] {
+  display: none;
+}
+.list-view .group {
+  display: grid;
+  gap: 8px;
+}
+.list-view .group > .label {
+  padding: 0 6px;
+}
+.list-view .items {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-left: 6px;
+}
+.add-here {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  margin: -8px 4px -8px 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--ink-subtle);
+  cursor: pointer;
+}
+.add-here .i {
+  width: 18px;
+  height: 18px;
+}
+.add-here:hover {
+  background: var(--line-soft);
+  color: var(--teal);
+}
+
+/* An item: the box (only it ticks), the text (tap to change it, hold to
+   drag), and ⋯ for the rest. Holding mustn't select the text or bring up
+   the phone's menu. */
+.list-view .item {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  min-height: 58px;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+.list-view .item.pending {
+  opacity: 0.6;
+}
+.list-view .item-check {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 58px;
+  min-height: 58px;
+  margin: 0;
+  padding: 0 0 0 4px;
+  border: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+.list-view .item-check:disabled {
+  cursor: default;
+}
+.list-view .item-check:focus-visible,
+.list-view .text:focus-visible {
+  outline: 2px solid var(--teal);
+  outline-offset: -4px;
+  border-radius: 10px;
+}
+.list-view .box {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 2px solid var(--box-line);
+  display: grid;
+  place-items: center;
+  transition:
+    background 0.15s,
+    border-color 0.15s,
+    transform 0.15s;
+}
+.list-view .item-check:active:not(:disabled) .box {
+  transform: scale(0.9);
+}
+.list-view .item.checked .box {
+  background: var(--teal);
+  border-color: var(--teal);
+}
+.list-view .item.checked .box::after {
+  content: "";
+  width: 7px;
+  height: 13px;
+  border: solid var(--on-teal);
+  border-width: 0 3px 3px 0;
+  transform: translateY(-2px) rotate(45deg);
+}
+.list-view .text {
+  flex: 1;
+  min-width: 0;
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  padding: 12px 6px 12px 0;
+  font-size: 1.06rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.list-view .text[role="button"] {
+  cursor: text;
+}
+.list-view .item.checked .text {
+  color: var(--ink-subtle);
+  text-decoration: line-through;
+  text-decoration-thickness: 1.5px;
+}
+.list-view .item-edit {
+  appearance: none;
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  margin: 7px 6px 7px 0;
+  padding: 9px 10px;
+  border: 1px solid var(--teal);
+  border-radius: 10px;
+  outline: 0;
+  box-shadow: 0 0 0 3px var(--mark);
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  font-size: 1.06rem;
+  line-height: 1.4;
+  resize: none;
+  overflow: hidden;
+  field-sizing: content;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.list-view .item-more {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-right: 6px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--ink-subtle);
+  cursor: pointer;
+}
+.list-view .item-more:hover {
+  background: var(--line-soft);
+  color: var(--ink);
+}
+/* An item's note: a line under its text, lined up with it. */
+.list-view .item.has-note .text {
+  padding-bottom: 4px;
+}
+.list-view .item-note {
+  flex-basis: 100%;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 2px 16px 12px 62px;
+  border: 0;
+  background: none;
+  color: var(--ink-soft);
+  font: inherit;
+  font-size: 0.88rem;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+}
+.list-view .item-note .i {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin-top: 1px;
+  color: var(--copper);
+}
+.list-view .item-note span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.list-view .item-note:hover span {
+  color: var(--ink);
+  text-decoration: underline;
+  text-decoration-color: var(--copper-line);
+}
+.list-view .item.checked .item-note {
+  opacity: 0.6;
+}
+
+/* Dragging: the held item lifts and follows the finger; the others make
+   room as it passes. The cards stop clipping so it can leave its own. */
+.list-view.sorting .card {
+  overflow: visible;
+}
+.list-view.sorting {
+  touch-action: none;
+}
+.list-view .item.dragging {
+  z-index: 5;
+  background: var(--card);
+  border-radius: 14px;
+  box-shadow: var(--shadow-lg);
+  outline: 2px solid var(--teal);
+  cursor: grabbing;
+}
+.list-view .item.dragging + .item,
+.list-view .item:has(+ .item.dragging) {
+  border-top-color: transparent;
+}
+
+.list-foot {
+  display: flex;
+  justify-content: center;
+}
+
+/* The add box: a card with the section on its own line, so the text keeps
+   the whole width. */
+.add-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  padding: 6px 6px 6px 16px;
+  border-radius: var(--radius);
+  background: var(--card);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-md);
+}
+.add-form:focus-within {
+  border-color: var(--teal);
+}
+.add-to {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding-top: 2px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--ink-subtle);
+}
+.add-form .add-to select {
+  width: auto;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper-2);
+  color: var(--ink);
+  font-size: 0.88rem;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  transition:
+    box-shadow 0.3s,
+    border-color 0.3s;
+}
+.add-to.picked select {
+  border-color: var(--teal);
+  box-shadow: 0 0 0 3px var(--mark);
+}
+.add-line {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+.add-form textarea,
+.add-form textarea:focus,
+.add-form textarea:focus-visible {
+  appearance: none;
+  display: block;
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  max-height: calc(5 * 1.4em + 20px);
+  margin: 0;
+  padding: 10px 0;
+  border: 0;
+  border-radius: 0;
+  outline: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--ink);
+  resize: none;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  field-sizing: content;
+  font: inherit;
+  font-size: 1.06rem;
+  line-height: 1.4;
+}
+.add-form button {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  background: var(--teal);
+  color: var(--on-teal);
+  cursor: pointer;
+}
+
+/* --- sheets: a <dialog> that slides up (centred on wide screens) ---------- */
+
+dialog.sheet {
+  position: fixed;
+  inset: auto 0 0 0;
+  width: 100%;
+  max-width: none;
+  max-height: 86dvh;
+  margin: 0;
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  overflow-y: auto;
+  padding: 10px 16px calc(22px + env(safe-area-inset-bottom, 0px));
+  border: 0;
+  background: var(--paper-2);
+  color: var(--ink);
+  border-radius: 26px 26px 0 0;
+  box-shadow: var(--shadow-lg);
+  animation: sheet-rise 0.2s ease;
+}
+dialog.sheet:not([open]) {
+  display: none;
+}
+dialog.sheet::backdrop {
+  background: var(--scrim);
+}
+dialog.sheet::before {
+  content: "";
+  justify-self: center;
+  width: 40px;
+  height: 5px;
+  border-radius: 3px;
+  background: var(--line);
+}
+@keyframes sheet-rise {
+  from {
+    transform: translateY(24px);
+    opacity: 0.4;
+  }
+}
+@media (min-width: 640px) {
+  dialog.sheet {
+    inset: 0;
+    margin: auto;
+    width: min(520px, 92vw);
+    max-height: 80dvh;
+    border-radius: 24px;
+    padding-bottom: 20px;
+    animation: none;
+  }
+  dialog.sheet::before {
+    display: none;
+  }
+  dialog.sheet.top {
+    margin-top: 12vh;
+  }
+}
+.item-sheet .sheet-title {
+  margin: 0;
+  font-size: 1.15rem;
+  font-weight: 800;
+  overflow-wrap: anywhere;
+}
+.item-sheet-row {
+  display: flex;
+  gap: 8px;
+}
+.item-sheet-row > * {
+  flex: 1;
+  min-width: 0;
+}
+.item-sheet-move {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+}
+.item-sheet .btn {
+  justify-content: flex-start;
+}
+.item-sheet select,
+.item-sheet input[type="text"] {
+  width: 100%;
+  min-height: 48px;
+  padding: 0 14px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--ink);
+  font: inherit;
+  font-size: 1rem;
+}
+.item-sheet select:focus,
+.item-sheet input[type="text"]:focus {
+  outline: 0;
+  border-color: var(--teal);
+  box-shadow: 0 0 0 3px var(--mark);
+}

@@ -1,5 +1,6 @@
 // What the web app serves that is built from the shared packages: the note
-// editor (packages/editor) and the theme (packages/theme). The site runs
+// editor (packages/editor), the list (packages/list) and the theme
+// (packages/theme). The site runs
 // without Node, so the results are committed; CI rebuilds them and fails if
 // the committed files differ. Run: npm -w vjournal-web-assets run build
 
@@ -19,6 +20,17 @@ await esbuild.build({
   format: "iife",
   globalName: "vjournalEditor",
   outfile: `${web}/editor.js`,
+  minify: true,
+  legalComments: "none",
+  target: ["es2022"],
+});
+
+// list.js: the list page, drawn by @vjournal/list as the native app draws it.
+await esbuild.build({
+  entryPoints: ["src/list.js"],
+  bundle: true,
+  format: "iife",
+  outfile: `${web}/list.js`,
   minify: true,
   legalComments: "none",
   target: ["es2022"],
