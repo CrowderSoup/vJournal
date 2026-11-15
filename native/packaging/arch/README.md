@@ -22,10 +22,13 @@ sudo pacman-key --lsign-key "$(gpg --show-keys --with-colons /tmp/vjournal.key |
 Add the repository at the end of `/etc/pacman.conf`:
 
 ```ini
-[vjournal]
+[CrowderSoup.vjournal.git.crowdersoup.com]
 SigLevel = Required
-Server = https://git.crowdersoup.com/api/packages/CrowderSoup/arch/$repo/$arch
+Server = https://git.crowdersoup.com/api/packages/CrowderSoup/arch/vjournal/$arch
 ```
+
+(Forgejo names the database `<owner>.<group>.<domain>`; the group is
+`vjournal`, where linux.yml publishes.)
 
 Install it:
 
