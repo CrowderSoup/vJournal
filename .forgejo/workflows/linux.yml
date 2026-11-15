@@ -76,7 +76,9 @@ jobs:
           cp native/packaging/arch/PKGBUILD native/packaging/arch/vjournal.desktop "$work"/
           cp native/src-tauri/target/release/vj-desktop native/src-tauri/icons/icon.png "$work"/
           chown -R builder "$work"
-          su builder -c "cd '$work' && CARCH='$CARCH' VJ_VERSION='$VJ_VERSION' \
+          # A PATH of its own: root's starts with /root/.cargo/bin, which
+          # builder can't search, and sh then gives up before /usr/bin.
+          su builder -c "cd '$work' && PATH=/usr/sbin:/usr/bin:/sbin:/bin CARCH='$CARCH' VJ_VERSION='$VJ_VERSION' \
             VJ_BINARY='$work/vj-desktop' VJ_ICON='$work/icon.png' \
             makepkg --nodeps --config '$PWD/native/packaging/arch/makepkg.conf'"
           mkdir -p dist
