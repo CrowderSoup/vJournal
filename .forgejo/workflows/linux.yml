@@ -1,0 +1,88 @@
+name: linux
+
+# Builds the desktop app for Linux (aarch64) and publishes it to this Forgejo's
+# Arch package repository, so a computer set up as in
+# native/packaging/arch/README.md updates it with `sudo pacman -Syu`.
+#
+# On the MacBook runner's docker-arm64 label (Linux in Docker on Apple
+# silicon), so like macos.yml it runs only while the laptop is awake. Debian
+# builds the binary (glibc 2.36, older than any current Arch) and Debian's
+# makepkg packs it; the PKGBUILD packs the binary rather than building it.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "native/crates/**"
+      - "native/src-tauri/**"
+      - "native/ui/**"
+      - "native/Cargo.lock"
+      - "native/packaging/arch/**"
+      - "packages/**"
+      - "package-lock.json"
+      - ".forgejo/workflows/linux.yml"
+  # By hand: builds and publishes from the branch it's run on.
+  workflow_dispatch:
+
+jobs:
+  arch:
+    runs-on: docker-arm64
+    container:
+      image: node:24-bookworm
+    timeout-minutes: 90
+    env:
+      # As android.yml and macos.yml: the Tauri shell needs Rust >= 1.90.
+      RUST_TOOLCHAIN: 1.99.1
+      VJ_VERSION: 0.1.${{ github.run_number }}
+      # The Arch repository's name: pacman.conf's [vjournal] section.
+      ARCH_REPO: vjournal
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the build tools
+        run: |
+          test "$(uname -m)" = aarch64 || { echo "expected an aarch64 runner"; exit 1; }
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential curl file pkg-config libssl-dev \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
+            libayatana-appindicator3-dev librsvg2-dev \
+            pacman-package-manager libarchive-tools fakeroot zstd
+          curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal \
+            --default-toolchain "$RUST_TOOLCHAIN"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - run: npm ci
+      - name: Build
+        run: |
+          # The run number in the version, to tell builds apart in About.
+          npm -w vj-ui run tauri:build -- --config "{\"version\":\"$VJ_VERSION\"}"
+          bin=native/src-tauri/target/release/vj-desktop
+          file "$bin"
+      - name: Pack for pacman
+        run: |
+          # makepkg won't run as root.
+          useradd -m builder
+          work=$(mktemp -d)
+          cp native/packaging/arch/PKGBUILD native/packaging/arch/vjournal.desktop "$work"/
+          cp native/src-tauri/target/release/vj-desktop native/src-tauri/icons/icon.png "$work"/
+          chown -R builder "$work"
+          su builder -c "cd '$work' && CARCH=aarch64 VJ_VERSION='$VJ_VERSION' \
+            VJ_BINARY='$work/vj-desktop' VJ_ICON='$work/icon.png' \
+            makepkg --nodeps --config '$PWD/native/packaging/arch/makepkg.conf'"
+          mkdir -p dist
+          cp "$work"/vjournal-*.pkg.tar.zst dist/
+          tar -I zstd -xOf dist/*.pkg.tar.zst .PKGINFO
+          sha256sum dist/*.pkg.tar.zst
+      - uses: actions/upload-artifact@v3
+        with:
+          name: vjournal-linux-arch
+          path: dist/*.pkg.tar.zst
+      - name: Publish to the Arch repository
+        env:
+          # The token Kamal pushes the server's image with: it can write packages.
+          PACKAGE_TOKEN: ${{ secrets.KAMAL_REGISTRY_PASSWORD }}
+        run: |
+          test -n "$PACKAGE_TOKEN" || { echo "no package token"; exit 1; }
+          owner="${GITHUB_REPOSITORY%%/*}"
+          curl --fail-with-body -sS -X PUT --user "crowdersoup:$PACKAGE_TOKEN" \
+            --upload-file dist/vjournal-*.pkg.tar.zst \
+            "$GITHUB_SERVER_URL/api/packages/$owner/arch/$ARCH_REPO"
+          echo "Published vjournal $VJ_VERSION-1 to $ARCH_REPO"

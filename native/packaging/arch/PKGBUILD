@@ -1,0 +1,21 @@
+# The desktop app as a pacman package, for the Forgejo Arch repository
+# (.forgejo/workflows/linux.yml). It packs a vj-desktop that CI has already
+# built, rather than building from source: VJ_VERSION, VJ_BINARY and VJ_ICON
+# say which. See native/packaging/arch/README.md for installing it.
+pkgname=vjournal
+pkgver=${VJ_VERSION:?set VJ_VERSION, e.g. 0.1.42}
+pkgrel=1
+pkgdesc="vJournal: notes and shared lists, kept in sync"
+arch=('aarch64' 'x86_64')
+url="https://vjournal.crowdersoup.com"
+license=('LicenseRef-proprietary')
+# Linked: webkit2gtk-4.1, gtk3 (and libsoup3 through them). Loaded at run
+# time for the tray icon: libayatana-appindicator.
+depends=('webkit2gtk-4.1' 'gtk3' 'libayatana-appindicator')
+options=('!strip' '!debug')
+
+package() {
+  install -Dm755 "${VJ_BINARY:?}" "$pkgdir/usr/bin/vj-desktop"
+  install -Dm644 "${VJ_ICON:?}" "$pkgdir/usr/share/icons/hicolor/512x512/apps/vjournal.png"
+  install -Dm644 "$startdir/vjournal.desktop" "$pkgdir/usr/share/applications/vjournal.desktop"
+}

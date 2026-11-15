@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=vJournal
+Comment=Notes and shared lists
+Exec=vj-desktop
+Icon=vjournal
+Terminal=false
+Categories=Office;
+StartupNotify=true
+StartupWMClass=vj-desktop
