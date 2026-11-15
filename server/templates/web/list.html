@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% load static %}
 {% block title %}{{ state.doc.title }} · vJournal{% endblock %}
 {% block body_class %}{% if can_edit %}has-add-bar{% endif %}{% endblock %}
 {% block topbar %}
@@ -39,29 +40,15 @@
     <p class="muted">{% if not is_owner %}{{ state.file.owner.username }}'s list{% if state.file.folder %} · {{ state.file.folder.path }}{% endif %}{% elif state.file.folder %}{{ state.file.folder.path }}{% else %}Your list{% endif %}{% if shared_with %} · shared with {{ shared_with }}{% endif %}{% if not can_edit %} · read-only{% endif %}</p>
   </div>
 
+  {# @vjournal/list draws the list (static/web/list.js), as the native app does. #}
   <div id="items" data-list="{{ state.file.id }}" data-revision="{{ state.revision }}"
+       data-op-url="{% url 'list-op' state.file.id %}"
        data-items-url="{% url 'list-items' state.file.id %}"
-       data-events-url="{% url 'list-events' state.file.id %}">
-    {% include "web/_items.html" %}
+       data-events-url="{% url 'list-events' state.file.id %}"
+       data-csrf="{{ csrf_token }}">
+    <noscript><p class="empty">This list needs JavaScript.</p></noscript>
   </div>
-
-  {% if can_edit %}
-    <div class="add-bar">
-      <form method="post" action="{% url 'list-op' state.file.id %}" data-op data-add>
-        {% csrf_token %}<input type="hidden" name="op" value="add">
-        {% if sections %}
-          <label class="add-to"><span>Add to</span>
-            <select name="section" aria-label="Section">
-              <option value="">No section</option>
-              {% for name in sections %}<option>{{ name }}</option>{% endfor %}
-            </select>
-          </label>
-        {% endif %}
-        <div class="add-line">
-          <textarea name="text" placeholder="Add an item" required rows="1" autocomplete="off" enterkeyhint="done" aria-label="New item" data-oneline="add"></textarea>
-          <button type="submit" aria-label="Add"><svg class="i"><use href="#i-plus"/></svg></button>
-        </div>
-      </form>
-    </div>
-  {% endif %}
+  {{ list_data|json_script:"list-data" }}
+  {% if can_edit %}<div class="add-bar" data-add-bar></div>{% endif %}
+  <script src="{% static 'web/list.js' %}" defer></script>
 {% endblock %}

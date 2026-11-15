@@ -10,6 +10,7 @@ Everything goes through apps.files.services and sharing, like the MCP tools.
 from __future__ import annotations
 
 import difflib
+import json
 import re
 import urllib.parse
 import uuid
@@ -209,6 +210,8 @@ def list_op(request, file_id):
     """One edit from a form: toggle, add, rename, move, remove, clear_checked,
     set_title. Background requests get the re-rendered items back; plain
     form posts are redirected to the list."""
+    if request.content_type == "application/json":
+        return _list_ops_json(request, file_id)
     if request.POST.get("op") == "note":
         return _item_note(request, file_id)
     ops = _ops_from_form(request.POST)
@@ -223,8 +226,27 @@ def list_op(request, file_id):
         messages.error(request, _message(exc))
         return redirect("list", file_id=file_id)
     if background:
-        return JsonResponse(_fragment(request, state))
+        return JsonResponse(_list_json(request, state))
     return redirect("list", file_id=file_id)
+
+
+def _list_ops_json(request, file_id):
+    """Edits from the list view (static/web/list.js, @vjournal/list): a JSON
+    body of {"ops": [...]}, as listfmt.apply_op takes them. The answer is the
+    list as it is now."""
+    try:
+        ops = json.loads(request.body).get("ops")
+    except (ValueError, AttributeError):
+        ops = None
+    if not isinstance(ops, list) or not ops or len(ops) > 200:
+        return JsonResponse({"error": "That didn't work. Try again."}, status=400)
+    try:
+        state = services.edit_list(request.user, file_id, ops)
+    except File.DoesNotExist:
+        raise Http404 from None
+    except (listfmt.ListFormatError, listfmt.ItemNotFound, PermissionDenied) as exc:
+        return JsonResponse({"error": _message(exc)}, status=400)
+    return JsonResponse(_list_json(request, state))
 
 
 def _item_note(request, file_id):
@@ -384,8 +406,8 @@ def restore_list(request, file_id):
 
 @login_required
 def list_items(request, file_id):
-    """The items fragment, for refreshing after someone else's edit."""
-    return JsonResponse(_fragment(request, _get_list(request, file_id)))
+    """The list as it is now, for refreshing after someone else's edit."""
+    return JsonResponse(_list_json(request, _get_list(request, file_id)))
 
 
 @login_required
@@ -1372,20 +1394,30 @@ def _get_list(request, file_id) -> services.ListState:
 
 
 def _list_context(request, state) -> dict:
-    attached = item_notes.notes_for_items(request.user, state.file, state.doc)
-    for item in state.doc.items:
-        item.attached = attached.get(item.id)
     return {
         "state": state,
         "path": display_path(request.user, state.file),
         "can_edit": permissions.can_edit(request.user, state.file),
         "is_owner": state.file.owner_id == request.user.pk,
-        "groups": _grouped(state.doc),
-        "sections": state.doc.sections(),
-        "checked_count": sum(1 for i in state.doc.items if i.checked),
-
+        "list_data": _list_json(request, state),
         "shared_with": _shared_with(request.user, state.file),
         "pinned": pins.is_pinned(request.user, state.file.id),
+    }
+
+
+def _list_json(request, state) -> dict:
+    """The list for @vjournal/list's view: its items as listfmt has them,
+    and each linked note this person can open, with its first words."""
+    attached = item_notes.notes_for_items(request.user, state.file, state.doc)
+    return {
+        "revision": state.revision,
+        "title": state.doc.title,
+        "can_edit": permissions.can_edit(request.user, state.file),
+        "items": [item.as_dict() for item in state.doc.items],
+        "notes": {
+            item_id: {"href": reverse("note", args=[note.file.id]), "snippet": note.snippet}
+            for item_id, note in attached.items()
+        },
     }
 
 
@@ -1399,21 +1431,6 @@ def _shared_with(user, file) -> str:
         names |= {s.user.username for s in sharing.shares_of(user, folder)}
         folder = folder.parent
     return ", ".join(sorted(names))
-
-
-def _fragment(request, state) -> dict:
-    return {
-        "revision": state.revision,
-        "title": state.doc.title,
-        "sections": state.doc.sections(),
-        "html": render_to_string("web/_items.html", _list_context(request, state), request=request),
-    }
-
-
-def _grouped(doc) -> list[tuple[str | None, list]]:
-    groups = [(None, [i for i in doc.items if i.section is None])]
-    groups += [(name, [i for i in doc.items if i.section == name]) for name in doc.sections()]
-    return [(name, items) for name, items in groups if items]
 
 
 # A pasted list: "- milk", "* [ ] eggs", "1. bread". The marker isn't the item.

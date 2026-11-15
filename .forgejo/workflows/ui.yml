@@ -1,9 +1,9 @@
 name: ui
 
-# The JavaScript and the shared look: the editor and the theme (packages/),
-# the native app's UI (native/ui) and what the web app serves that is built
-# from the packages (server/assets/web). One npm workspace, one lockfile at
-# the root.
+# The JavaScript and the shared look: the editor, the list and the theme
+# (packages/), the native app's UI (native/ui) and what the web app serves
+# that is built from the packages (server/assets/web). One npm workspace, one
+# lockfile at the root.
 on:
   push:
     branches: [main]
@@ -46,6 +46,13 @@ jobs:
           npm -w @vjournal/editor run format:check
           npm -w @vjournal/editor run check
           npm -w @vjournal/editor test
+      # The list view both apps mount, and its port of the server's listfmt,
+      # tested against fixtures the server computes.
+      - name: Shared list
+        run: |
+          npm -w @vjournal/list run format:check
+          npm -w @vjournal/list run check
+          npm -w @vjournal/list test
       - name: Native UI
         run: |
           npm -w vj-ui run format:check
@@ -53,7 +60,7 @@ jobs:
           npm -w vj-ui test
           npm -w vj-ui run build
       # The web app runs without Node, so what it serves from the packages is
-      # committed: the editor bundle, theme.css, the fonts, the logo and the
+      # committed: the editor and list bundles, theme.css, the fonts, the logo and the
       # icon sprite. Build them again and fail if the committed files aren't
       # what the source makes.
       - name: Web assets are up to date
