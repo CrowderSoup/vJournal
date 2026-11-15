@@ -8,7 +8,10 @@ name: macos
 # The app is not signed with an Apple Developer ID: it has an ad-hoc signature
 # (Apple silicon won't run code without one) and is not notarised. See
 # native/src-tauri/README.md for opening it.
-# Download `vjournal-macos` from the run and unzip it twice.
+#
+# The result is a disk image, vJournal next to an Applications shortcut, as
+# Mac apps usually come. It's published as a generic package, so it downloads
+# as a .dmg from a plain link (the run's artifact is the same file, zipped).
 on:
   push:
     branches: [main]
@@ -83,10 +86,28 @@ jobs:
           codesign --verify --deep --strict --verbose=2 "$app"
           codesign -dv "$app" 2>&1 | grep -E "Identifier|Signature|TeamIdentifier"
           /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$app/Contents/Info.plist"
-          # ditto keeps what makes it an app (the signature, symlinks); zip alone doesn't.
-          ditto -c -k --sequesterRsrc --keepParent "$app" "vJournal-macos-arm64-${{ github.run_number }}.zip"
-          shasum -a 256 vJournal-macos-arm64-*.zip
+          # The disk image: the app beside a link to Applications, to drag it
+          # onto. ditto keeps what makes it an app (the signature, symlinks).
+          stage=$(mktemp -d)
+          ditto "$app" "$stage/vJournal.app"
+          ln -s /Applications "$stage/Applications"
+          dmg="vJournal-0.1.${{ github.run_number }}-arm64.dmg"
+          hdiutil create -volname vJournal -srcfolder "$stage" -fs HFS+ -format UDZO -ov "$dmg"
+          hdiutil verify "$dmg"
+          rm -rf "$stage"
+          shasum -a 256 "$dmg"
+          echo "DMG=$dmg" >> "$GITHUB_ENV"
       - uses: actions/upload-artifact@v3
         with:
           name: vjournal-macos
-          path: vJournal-macos-arm64-*.zip
+          path: vJournal-*-arm64.dmg
+      - name: Publish the disk image
+        env:
+          # The token Kamal pushes the server's image with: it can write packages.
+          PACKAGE_TOKEN: ${{ secrets.KAMAL_REGISTRY_PASSWORD }}
+        run: |
+          test -n "$PACKAGE_TOKEN" || { echo "no package token"; exit 1; }
+          owner="${GITHUB_REPOSITORY%%/*}"
+          url="$GITHUB_SERVER_URL/api/packages/$owner/generic/vjournal-macos/0.1.${{ github.run_number }}/$DMG"
+          curl --fail-with-body -sS -X PUT --user "crowdersoup:$PACKAGE_TOKEN" --upload-file "$DMG" "$url"
+          echo "Download: $url"
