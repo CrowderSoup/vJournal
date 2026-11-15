@@ -1,6 +1,6 @@
 import { assert, test } from 'vitest';
 
-import { syntaxTree } from '@codemirror/language';
+import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import {
   EditorSelection,
   EditorState,
@@ -415,4 +415,27 @@ test('the toolbar turns lines into headings, bullets and checkboxes, and back', 
   const empty = run(insertLink, 'see ', 4);
   assert.equal(empty.doc.toString(), 'see [[]]');
   assert.equal(empty.selection.main.head, 6);
+});
+
+test('text past the first parse takes its reading shape when the parse catches up', () => {
+  // The first parse stops near the viewport; the rest arrives later as a
+  // transaction with a new tree and no edit or cursor move.
+  const filler = 'plain line\n\n'.repeat(5000);
+  const doc = filler + '**late**\n';
+  let editor = EditorState.create({
+    doc,
+    extensions: [journalMarkdown(), livePreview()],
+  });
+  const at = filler.length;
+  const hidden = () => {
+    let found = false;
+    editor.field(previewField).between(at, at + 2, (from, to, value) => {
+      if (from === at && to === at + 2 && !value.spec.class) found = true;
+    });
+    return found;
+  };
+  assert.isFalse(hidden(), 'not parsed yet, so still plain');
+  assert.ok(ensureSyntaxTree(editor, editor.doc.length, 5000));
+  editor = editor.update({}).state;
+  assert.isTrue(hidden(), 'the bold marks hide once the tree reaches them');
 });
