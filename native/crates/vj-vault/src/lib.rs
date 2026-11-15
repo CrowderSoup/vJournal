@@ -3,17 +3,36 @@ use anyhow::{bail, Context, Result};
 use fs2::FileExt;
 use notify::{RecursiveMode, Watcher};
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant, SystemTime},
 };
 use unicode_normalization::UnicodeNormalization;
 use vj_model::{hash, path};
 pub struct Vault {
     root: PathBuf,
     echoes: HashMap<String, String>,
+}
+/// What a file's metadata says about its bytes without reading them: if
+/// none of it changed, neither did they (see [`Stamp::settled`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stamp {
+    len: u64,
+    modified: Option<SystemTime>,
+    /// Unix change time, which no tool can set back. Elsewhere, 0.
+    changed: (i64, i64),
+}
+impl Stamp {
+    /// Old enough that a write within the clock's granularity can't hide
+    /// behind it: a file written in the last two seconds is read again.
+    pub fn settled(&self) -> bool {
+        self.modified
+            .and_then(|m| SystemTime::now().duration_since(m).ok())
+            .is_some_and(|age| age > Duration::from_secs(2))
+    }
 }
 pub struct EngineLock {
     _file: File,
@@ -279,6 +298,37 @@ impl Vault {
         fs::set_permissions(p, permissions)?;
         Ok(())
     }
+    /// The file's [`Stamp`], or None when it isn't there.
+    pub fn stamp(&self, path: &str) -> Result<Option<Stamp>> {
+        let metadata = match fs::symlink_metadata(self.resolve(path)?) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        #[cfg(unix)]
+        let changed = {
+            use std::os::unix::fs::MetadataExt;
+            (metadata.ctime(), metadata.ctime_nsec())
+        };
+        #[cfg(not(unix))]
+        let changed = (0, 0);
+        Ok(Some(Stamp {
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+            changed,
+        }))
+    }
+    /// Whether these bytes are this vault's own last write there, forgetting
+    /// it if so: the next change at that path is someone else's.
+    pub fn take_echo(&mut self, path: &str, bytes: &[u8]) -> bool {
+        let echo = self.is_echo(path, bytes);
+        if echo {
+            if let Ok(p) = path::normalize(path) {
+                self.echoes.remove(&p);
+            }
+        }
+        echo
+    }
     pub fn is_echo(&self, path: &str, bytes: &[u8]) -> bool {
         path::normalize(path)
             .ok()
@@ -344,25 +394,61 @@ pub fn ignored(path: &Path) -> bool {
             || name.ends_with(".tmp")
     })
 }
+/// Paths the watcher saw change since they were last taken. Too many, or
+/// one vJournal can't name, and it only knows "something".
+#[derive(Default)]
+struct Seen {
+    paths: BTreeSet<String>,
+    unknown: bool,
+}
+const SEEN_MAX: usize = 1024;
 pub struct Watch {
     _watcher: notify::RecommendedWatcher,
     receiver: tokio::sync::mpsc::Receiver<()>,
+    seen: Arc<Mutex<Seen>>,
     last: Option<Instant>,
 }
 impl Watch {
     pub fn start(root: &Path) -> Result<Self> {
         let (sender, receiver) = tokio::sync::mpsc::channel(1);
+        let seen = Arc::new(Mutex::new(Seen::default()));
+        let shared = seen.clone();
         let watch_root = root.to_path_buf();
         let mut watcher =
             notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-                if event.is_ok_and(|e| {
-                    !matches!(e.kind, notify::EventKind::Access(_))
-                        && e.paths.iter().any(|p| {
-                            p.strip_prefix(&watch_root).is_ok_and(|relative| {
-                                !relative.as_os_str().is_empty() && !ignored(relative)
-                            })
-                        })
-                }) {
+                let Ok(event) = event else {
+                    if let Ok(mut seen) = shared.lock() {
+                        seen.unknown = true;
+                    }
+                    let _ = sender.try_send(());
+                    return;
+                };
+                if matches!(event.kind, notify::EventKind::Access(_)) {
+                    return;
+                }
+                let mut any = false;
+                for p in &event.paths {
+                    let Ok(relative) = p.strip_prefix(&watch_root) else {
+                        continue;
+                    };
+                    if relative.as_os_str().is_empty() || ignored(relative) {
+                        continue;
+                    }
+                    any = true;
+                    let name = relative
+                        .to_str()
+                        .map(|r| r.replace(std::path::MAIN_SEPARATOR, "/"))
+                        .and_then(|r| path::normalize(&r).ok());
+                    if let Ok(mut seen) = shared.lock() {
+                        match name {
+                            Some(name) if seen.paths.len() < SEEN_MAX => {
+                                seen.paths.insert(name);
+                            }
+                            _ => seen.unknown = true,
+                        }
+                    }
+                }
+                if any {
                     let _ = sender.try_send(());
                 }
             })?;
@@ -370,21 +456,27 @@ impl Watch {
         Ok(Self {
             _watcher: watcher,
             receiver,
+            seen,
             last: None,
         })
     }
-    /// Coalesces bursts into one scan after 500ms quiet; bounded channel avoids storms.
-    pub async fn changed(&mut self) -> bool {
+    /// Coalesces bursts into one answer after 500ms quiet; bounded channel
+    /// avoids storms. The paths that changed, or None when it can't say
+    /// which (then assume anything did).
+    pub async fn changed(&mut self) -> Option<BTreeSet<String>> {
         if self.receiver.recv().await.is_none() {
-            return false;
+            // The watcher is gone: it has nothing more to say.
+            return std::future::pending().await;
         }
         self.last = Some(Instant::now());
-        loop {
-            match tokio::time::timeout(Duration::from_millis(500), self.receiver.recv()).await {
-                Ok(Some(())) => self.last = Some(Instant::now()),
-                _ => return true,
-            }
+        while let Ok(Some(())) =
+            tokio::time::timeout(Duration::from_millis(500), self.receiver.recv()).await
+        {
+            self.last = Some(Instant::now());
         }
+        let mut seen = self.seen.lock().ok()?;
+        let taken = std::mem::take(&mut *seen);
+        (!taken.unknown).then_some(taken.paths)
     }
 }
 #[cfg(test)]

@@ -36,6 +36,9 @@ pub enum ApiError {
     Status(StatusCode),
     #[error("invalid server URL or protocol response: {0}")]
     Protocol(String),
+    /// The server ended the nudge stream, as it does every so often: reconnect.
+    #[error("nudge stream closed")]
+    StreamClosed,
     #[error("refreshed credentials could not be persisted; re-authentication required")]
     CredentialStorage,
     #[error("authorization pending")]
@@ -431,7 +434,7 @@ impl Client {
                 }
             }
         }
-        Err(ApiError::Protocol("SSE stream closed".into()))
+        Err(ApiError::StreamClosed)
     }
 }
 #[cfg(test)]

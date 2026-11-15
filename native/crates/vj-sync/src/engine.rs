@@ -1,14 +1,14 @@
 use anyhow::{bail, Context, Result};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::Path,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use uuid::Uuid;
 use vj_api::{ApiError, Client};
-use vj_index::{FileState, Index, State};
+use vj_index::{FileState, Index, Listed, State};
 use vj_model::{hash, list::List, note, path, Document, FileMeta, Kind, Role, WriteRequest};
-use vj_vault::{EngineLock, Vault};
+use vj_vault::{EngineLock, Stamp, Vault};
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct ApplyIntent {
@@ -22,6 +22,12 @@ struct ApplyIntent {
 }
 const PENDING_APPLY: &str = "pending-apply.json";
 const PENDING_EVICT: &str = "pending-evict.json";
+/// How long the server's home pins are trusted by a sync that only sends an
+/// edit. They change on another device without a change in the feed.
+const PINS_FRESH: Duration = Duration::from_secs(30);
+/// How long an unchanged device ACK goes unsent. The server only shows when
+/// a device was last seen.
+const ACK_FRESH: Duration = Duration::from_secs(300);
 pub struct Engine {
     pub index: Index,
     pub vault: Vault,
@@ -29,6 +35,13 @@ pub struct Engine {
     device: String,
     device_id: Option<Uuid>,
     _lock: EngineLock,
+    /// Each scanned file's stamp and hash, so a file that didn't change
+    /// isn't read and hashed again. Only settled stamps are kept.
+    stamps: HashMap<String, (Stamp, String)>,
+    /// When the server's home pins were last taken.
+    pins_at: Option<Instant>,
+    /// The last ACK the server kept, and when.
+    acked: Option<(vj_model::DeviceAck, Instant)>,
 }
 #[derive(Default, Debug)]
 pub struct SyncReport {
@@ -71,6 +84,9 @@ impl Engine {
             device,
             device_id: None,
             _lock: lock,
+            stamps: HashMap::new(),
+            pins_at: None,
+            acked: None,
         };
         engine.recover_pending()?;
         Ok(engine)
@@ -87,101 +103,195 @@ impl Engine {
                 bail!("portable path collision between {other} and {p}; no files changed");
             }
         }
-        let existing = self.index.all()?;
+        // Rows without their agreed bytes: one is only read whole to change it.
+        let existing = self.index.list()?;
+        let mut by_key = HashMap::new();
+        for (n, f) in existing.iter().enumerate() {
+            by_key.insert(path::collision_key(&f.meta.path)?, n);
+        }
         let present: BTreeSet<_> = paths.iter().cloned().collect();
+        self.stamps.retain(|p, _| present.contains(p));
         let mut claimed = BTreeSet::new();
         for p in &paths {
             let Some(kind) = kind_for_path(p) else {
                 continue;
             };
-            let bytes = self
-                .vault
-                .read(p)?
-                .context("file disappeared during scan; retry")?;
-            let h = hash(&bytes);
-            let mut state = if let Some(f) = self.index.by_path(p)? {
-                f
-            } else {
-                // Recognize an external rename only when there is exactly one missing hash match.
-                let candidates: Vec<_> = existing
-                    .iter()
-                    .filter(|f| {
-                        !present.contains(&f.meta.path)
-                            && !claimed.contains(&f.meta.id)
-                            && f.local_hash == h
-                            && f.meta.kind == kind
-                    })
-                    .cloned()
-                    .collect();
-                if candidates.len() == 1 {
-                    candidates[0].clone()
-                } else {
-                    new_state(p, kind, &bytes)
+            let (h, mut bytes) = self.hash_of(p)?;
+            let found = by_key.get(&path::collision_key(p)?).map(|&n| &existing[n]);
+            let mut row = match found {
+                Some(f) => f.clone(),
+                None => {
+                    // Recognize an external rename only when there is exactly one missing hash match.
+                    let candidates: Vec<_> = existing
+                        .iter()
+                        .filter(|f| {
+                            !present.contains(&f.meta.path)
+                                && !claimed.contains(&f.meta.id)
+                                && f.local_hash == h
+                                && f.meta.kind == kind
+                        })
+                        .collect();
+                    if candidates.len() == 1 {
+                        candidates[0].clone()
+                    } else {
+                        new_row(p, kind, &h)
+                    }
                 }
             };
-            if state.state == State::MetadataOnly {
+            if row.state == State::MetadataOnly {
                 bail!("metadata-only path {p} has an external file; move it aside, download the agreed base, then merge your bytes");
             }
-            let previous_path = state.meta.path.clone();
-            let previous_hash = state.local_hash.clone();
-            let previous_state = state.state;
-            claimed.insert(state.meta.id);
+            let previous_path = row.meta.path.clone();
+            let previous_hash = row.local_hash.clone();
+            let previous_state = row.state;
+            claimed.insert(row.meta.id);
             // A case-insensitive FS may retain the old directory-entry spelling after
             // replacement. Keep the server's logical path instead of pushing a rename back.
-            if state.meta.path == *p || !self.vault.same_file(&state.meta.path, p)? {
-                state.meta.path = p.clone();
+            if row.meta.path == *p || !self.vault.same_file(&row.meta.path, p)? {
+                row.meta.path = p.clone();
             }
-            if state.meta.revision == 0 {
+            if row.meta.revision == 0 {
                 // Never uploaded, so there's nothing on the server to move.
-                state.base_path = state.meta.path.clone();
+                row.base_path = row.meta.path.clone();
             }
-            state.local_hash = h;
-            state.state = State::scanned(&state.meta, &state.base_path, &state.local_hash);
-            if previous_path != state.meta.path
-                || previous_hash != state.local_hash
-                || previous_state != state.state
-                || state.meta.revision == 0
+            row.local_hash = h;
+            row.state = State::scanned(&row.meta, &row.base_path, &row.local_hash);
+            if previous_path != row.meta.path
+                || previous_hash != row.local_hash
+                || previous_state != row.state
+                || row.meta.revision == 0
             {
-                self.index.save_with_working(&state, &bytes)?;
+                let read = match bytes.take() {
+                    Some(read) => read,
+                    None => self
+                        .vault
+                        .read(p)?
+                        .context("file disappeared during scan; retry")?,
+                };
+                if hash(&read) != row.local_hash {
+                    // Changed since its stamp was taken: the next scan has it.
+                    self.stamps.remove(p);
+                    continue;
+                }
+                let base_content = self
+                    .index
+                    .get(&row.meta.id.to_string())?
+                    .map(|f| f.base_content)
+                    .unwrap_or_default();
+                self.index.save_with_working(
+                    &FileState {
+                        meta: row.meta,
+                        base_path: row.base_path,
+                        base_content,
+                        local_hash: row.local_hash,
+                        state: row.state,
+                    },
+                    &read,
+                )?;
             }
         }
-        for mut f in existing {
+        for f in existing {
             if f.state == State::MetadataOnly || vj_vault::ignored(Path::new(&f.meta.path)) {
                 continue;
             }
             if !claimed.contains(&f.meta.id) && !present.contains(&f.meta.path) {
+                let id = f.meta.id.to_string();
                 if f.meta.revision == 0 {
-                    self.index.remove(&f.meta.id.to_string())?;
-                } else {
-                    f.state = State::PendingDelete;
-                    self.index.save(&f)?;
+                    self.index.remove(&id)?;
+                } else if let Some(mut full) = self.index.get(&id)? {
+                    full.state = State::PendingDelete;
+                    self.index.save(&full)?;
                 }
             }
         }
         Ok(())
+    }
+    /// A file's hash: from its stamp when the file hasn't changed since it
+    /// was last hashed, else read, with the bytes that were read.
+    fn hash_of(&mut self, p: &str) -> Result<(String, Option<Vec<u8>>)> {
+        let stamp = self.vault.stamp(p)?;
+        if let (Some(now), Some((then, h))) = (&stamp, self.stamps.get(p)) {
+            if now == then {
+                return Ok((h.clone(), None));
+            }
+        }
+        let bytes = self
+            .vault
+            .read(p)?
+            .context("file disappeared during scan; retry")?;
+        let h = hash(&bytes);
+        match stamp {
+            // Only a settled stamp can vouch for the bytes later.
+            Some(stamp) if stamp.settled() => {
+                self.stamps.insert(p.to_owned(), (stamp, h.clone()));
+            }
+            _ => {
+                self.stamps.remove(p);
+            }
+        }
+        Ok((h, Some(bytes)))
     }
     pub async fn sync_once(&mut self) -> Result<SyncReport> {
         self.scan()?;
         let mut report = SyncReport::default();
         // A newly selected folder may contain unchanged metadata-only rows: no feed
         // event is required to materialize them.
-        for file in self.index.all()? {
+        for file in self.index.list()? {
             if file.state == State::MetadataOnly && self.selected(&file.meta.path)? {
                 self.materialize(&file.meta.id.to_string()).await?;
                 report.pulled += 1;
             }
         }
-        let mut cursor = self.index.cursor()?;
-        if cursor == 0 {
+        if self.index.cursor()? == 0 {
             self.resnapshot(&mut report).await?;
-            cursor = self.index.cursor()?;
         }
+        self.pull(&mut report).await?;
+        // Rescan after network I/O: an editor may have changed a file during pull.
+        self.scan()?;
+        for file in self.index.list()? {
+            if file.state == State::Dirty
+                && (file.meta.revision == 0 || file.meta.path != file.base_path)
+                && !fits_layout(&file.meta.path, file.meta.kind)
+            {
+                // Somewhere the server keeps nothing (a folder of your own,
+                // a note in Lists/): it stays here, unsynced, until moved.
+                report.skipped.push(file.meta.path.clone());
+                continue;
+            }
+            if matches!(file.state, State::Dirty | State::PendingDelete) {
+                if let Some(file) = self.index.get(&file.meta.id.to_string())? {
+                    self.push(file, &mut report).await?;
+                }
+            }
+        }
+        if report.pushed > 0 {
+            // Our own writes are in the feed now: take them, so the server's
+            // nudge for them finds this device already caught up.
+            self.pull(&mut report).await?;
+        }
+        report.cursor = self.index.cursor()?;
+        // A sync for an edit made here skips the server's pins if it has
+        // them freshly; any other sync asks.
+        let (_, pins_dirty) = self.index.home_pins()?;
+        if pins_dirty
+            || report.pushed == 0
+            || self.pins_at.is_none_or(|at| at.elapsed() >= PINS_FRESH)
+        {
+            self.sync_home_pins().await?;
+            self.pins_at = Some(Instant::now());
+        }
+        self.acknowledge().await?;
+        Ok(report)
+    }
+    /// Apply the change feed from the cursor to its end.
+    async fn pull(&mut self, report: &mut SyncReport) -> Result<()> {
+        let mut cursor = self.index.cursor()?;
         loop {
             let batch = match self.api.changes(cursor, 100).await {
                 Ok(b) => b,
                 Err(ApiError::Gone) => {
                     let expired = cursor;
-                    self.resnapshot(&mut report).await?;
+                    self.resnapshot(report).await?;
                     cursor = self.index.cursor()?;
                     if cursor <= expired {
                         bail!("snapshot did not advance beyond expired cursor; server retention/watermark inconsistent");
@@ -207,7 +317,7 @@ impl Engine {
             let mut changes: Vec<_> = latest.into_values().collect();
             changes.sort_by_key(|c| c.seq);
             for change in changes {
-                self.apply_remote(change.file, &mut report).await?;
+                self.apply_remote(change.file, report).await?;
             }
             // Files and index are durable before cursor advancement; replay is idempotent.
             self.index.set_cursor(batch.cursor)?;
@@ -216,26 +326,7 @@ impl Engine {
                 break;
             }
         }
-        // Rescan after network I/O: an editor may have changed a file during pull.
-        self.scan()?;
-        for file in self.index.all()? {
-            if file.state == State::Dirty
-                && (file.meta.revision == 0 || file.meta.path != file.base_path)
-                && !fits_layout(&file.meta.path, file.meta.kind)
-            {
-                // Somewhere the server keeps nothing (a folder of your own,
-                // a note in Lists/): it stays here, unsynced, until moved.
-                report.skipped.push(file.meta.path.clone());
-                continue;
-            }
-            if matches!(file.state, State::Dirty | State::PendingDelete) {
-                self.push(file, &mut report).await?;
-            }
-        }
-        report.cursor = self.index.cursor()?;
-        self.sync_home_pins().await?;
-        self.acknowledge().await?;
-        Ok(report)
+        Ok(())
     }
     /// Send home pins set here, or else take the server's. The server's
     /// answer is kept either way, since it drops pins on files this person
@@ -264,16 +355,17 @@ impl Engine {
         Ok(())
     }
     pub fn set_device(&mut self, id: Uuid) {
+        self.acked = None;
         self.device_id = Some(id);
     }
     /// ACK only durable cursor/base state. Metadata-only files have no base pins.
-    pub async fn acknowledge(&self) -> Result<()> {
+    pub async fn acknowledge(&mut self) -> Result<()> {
         let Some(id) = self.device_id else {
             return Ok(());
         };
         let mut bases: Vec<_> = self
             .index
-            .all()?
+            .list()?
             .into_iter()
             .filter(|f| f.meta.revision > 0 && f.state != State::MetadataOnly)
             .map(|f| vj_model::RevisionPin {
@@ -287,6 +379,13 @@ impl Engine {
             bases,
             folders: self.index.folder_picks()?,
         };
+        if self
+            .acked
+            .as_ref()
+            .is_some_and(|(kept, at)| *kept == ack && at.elapsed() < ACK_FRESH)
+        {
+            return Ok(());
+        }
         let state = self.api.acknowledge(&id.to_string(), &ack).await?;
         if state.id != id
             || state.revoked
@@ -296,6 +395,7 @@ impl Engine {
         {
             bail!("device ACK did not retain the exact durable cursor/base pins");
         }
+        self.acked = Some((ack, Instant::now()));
         Ok(())
     }
     fn selected(&self, path: &str) -> Result<bool> {
@@ -425,7 +525,7 @@ impl Engine {
         }
         // Contract requires explicit tombstones/revocations for every previously visible ID.
         // An unexplained missing ID must not become an accidental upload or deletion.
-        for f in self.index.all()? {
+        for f in self.index.list()? {
             if f.meta.revision > 0 && !ids.contains(&f.meta.id) {
                 bail!("snapshot omitted previously known {}; server must include tombstone/revocation metadata",f.meta.id);
             }
@@ -967,6 +1067,16 @@ fn step(
         }
     }
     Ok(Step::Fetch)
+}
+/// A file this device has never synced, as a scan first finds it.
+fn new_row(path: &str, kind: Kind, local_hash: &str) -> Listed {
+    let state = new_state(path, kind, b"");
+    Listed {
+        meta: state.meta,
+        base_path: state.base_path,
+        local_hash: local_hash.into(),
+        state: state.state,
+    }
 }
 fn new_state(path: &str, kind: Kind, bytes: &[u8]) -> FileState {
     FileState {

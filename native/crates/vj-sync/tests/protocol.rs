@@ -1169,11 +1169,14 @@ async fn stock_engine_stops_on_device_ack_revocation_without_erasing_local_bytes
     e.set_device(device.id);
     e.sync_once().await.unwrap();
     api.revoke_device(&device.id.to_string()).await.unwrap();
+    // An unchanged ACK isn't sent again, and this mock refuses a revoked
+    // device only there (vJournal refuses its every call): give it news.
+    fs::write(d.path().join("N.md"), b"safe, edited").unwrap();
     assert!(matches!(
         e.sync_once().await.unwrap_err().downcast_ref::<ApiError>(),
         Some(ApiError::Unauthorized)
     ));
-    assert_eq!(fs::read(d.path().join("N.md")).unwrap(), b"safe");
+    assert_eq!(fs::read(d.path().join("N.md")).unwrap(), b"safe, edited");
 }
 #[tokio::test]
 async fn unrepresentable_server_name_skips_only_that_file() {
@@ -1361,5 +1364,78 @@ async fn related_notes_come_from_the_server() {
             .map(|f| f.path.as_str())
             .collect::<Vec<_>>(),
         vec!["Notes/Log.md"]
+    );
+}
+#[tokio::test]
+async fn a_sync_that_pushes_takes_its_own_writes_from_the_feed() {
+    let h = Harness::new().await;
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    e.sync_once().await.unwrap();
+    fs::create_dir_all(d.path().join("Notes")).unwrap();
+    fs::write(d.path().join("Notes/N.md"), b"mine").unwrap();
+    let report = e.sync_once().await.unwrap();
+    assert_eq!(report.pushed, 1);
+    let server = h.client().changes(0, 100).await.unwrap().cursor;
+    assert_eq!(
+        e.index.cursor().unwrap(),
+        server,
+        "caught up, so the server's nudge for it changes nothing"
+    );
+}
+#[tokio::test]
+async fn unchanged_acks_and_fresh_pins_are_not_asked_again() {
+    let h = Harness::new().await;
+    let device = h.client().register_device("laptop").await.unwrap();
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    e.set_device(device.id);
+    e.sync_once().await.unwrap();
+    assert_eq!((h.server.acks(), h.server.pin_reads()), (1, 1));
+    e.sync_once().await.unwrap();
+    assert_eq!(h.server.acks(), 1, "nothing new to ACK");
+    assert_eq!(h.server.pin_reads(), 2, "a sync with nothing sent asks");
+    fs::create_dir_all(d.path().join("Notes")).unwrap();
+    fs::write(d.path().join("Notes/N.md"), b"mine").unwrap();
+    e.sync_once().await.unwrap();
+    assert_eq!(h.server.acks(), 2, "a new base and cursor are ACKed");
+    assert_eq!(h.server.pin_reads(), 2, "an edit's sync trusts fresh pins");
+    e.index.set_home_pins(&["today".into()], true).unwrap();
+    fs::write(d.path().join("Notes/N.md"), b"mine, again").unwrap();
+    e.sync_once().await.unwrap();
+    assert_eq!(
+        h.server.home_pins(),
+        vec!["today".to_string()],
+        "pins set here go"
+    );
+}
+#[cfg(unix)]
+#[tokio::test]
+async fn a_rewrite_keeping_size_and_time_is_still_seen() {
+    let h = Harness::new().await;
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    let file = d.path().join("N.md");
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+    fs::write(&file, b"aaaa").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    e.scan().unwrap();
+    e.scan().unwrap(); // from its stamp now
+    fs::write(&file, b"bbbb").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    e.scan().unwrap();
+    assert_eq!(
+        e.index.by_path("N.md").unwrap().unwrap().local_hash,
+        vj_model::hash(b"bbbb")
     );
 }
