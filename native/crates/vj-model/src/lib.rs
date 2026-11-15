@@ -105,7 +105,7 @@ pub struct RevisionPin {
     pub id: Uuid,
     pub revision: u64,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceAck {
     pub cursor: u64,
     pub bases: Vec<RevisionPin>,

@@ -86,6 +86,14 @@ impl State {
         })
     }
 }
+/// A row without its agreed bytes: what a listing needs, cheaply.
+#[derive(Debug, Clone)]
+pub struct Listed {
+    pub meta: FileMeta,
+    pub base_path: String,
+    pub local_hash: String,
+    pub state: State,
+}
 #[derive(Debug, Clone)]
 pub struct FileState {
     pub meta: FileMeta,
@@ -191,6 +199,30 @@ impl Index {
                 meta: serde_json::from_str(&m)?,
                 base_path: p,
                 base_content: b,
+                local_hash: h,
+                state: State::parse(&s)?,
+            })
+        })
+        .collect()
+    }
+    /// Every row, as [`Index::all`] but without reading the agreed bytes.
+    pub fn list(&self) -> Result<Vec<Listed>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT meta,local_hash,state,base_path FROM files ORDER BY path")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?;
+        rows.map(|r| {
+            let (m, h, s, p) = r?;
+            Ok(Listed {
+                meta: serde_json::from_str(&m)?,
+                base_path: p,
                 local_hash: h,
                 state: State::parse(&s)?,
             })

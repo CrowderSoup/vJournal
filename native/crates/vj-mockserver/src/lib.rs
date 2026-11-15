@@ -31,6 +31,8 @@ struct Store {
     deny_refresh: bool,
     refresh_count: usize,
     content_reads: usize,
+    acks: usize,
+    pin_reads: usize,
     access: BTreeSet<String>,
     refresh: BTreeMap<String, String>,
     devices: Vec<DeviceState>,
@@ -106,6 +108,14 @@ impl MockServer {
     }
     pub fn content_reads(&self) -> usize {
         self.store.lock().unwrap().content_reads
+    }
+    /// Device ACKs received.
+    pub fn acks(&self) -> usize {
+        self.store.lock().unwrap().acks
+    }
+    /// Times a client asked for the home pins.
+    pub fn pin_reads(&self) -> usize {
+        self.store.lock().unwrap().pin_reads
     }
     pub fn pause_next_write(&self) -> Arc<WriteGate> {
         let gate = Arc::new(WriteGate::default());
@@ -556,8 +566,12 @@ async fn delete_file(
     Json(s.files[&id].clone()).into_response()
 }
 async fn get_home_pins(State(server): State<MockServer>) -> Response {
-    if !permitted(&server.store.lock().unwrap()) {
-        return error(StatusCode::UNAUTHORIZED);
+    {
+        let mut s = server.store.lock().unwrap();
+        if !permitted(&s) {
+            return error(StatusCode::UNAUTHORIZED);
+        }
+        s.pin_reads += 1;
     }
     Json(pins::HomePins {
         pins: server.home_pins(),
@@ -633,6 +647,7 @@ async fn acknowledge(
     if !permitted(&s) {
         return error(StatusCode::UNAUTHORIZED);
     }
+    s.acks += 1;
     let Some(index) = s.devices.iter().position(|d| d.id == id) else {
         return error(StatusCode::NOT_FOUND);
     };

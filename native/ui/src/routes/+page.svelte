@@ -107,6 +107,10 @@
   let loading = $state(false);
   let syncState = $state<SyncState>('idle');
   let remoteChanged = $state(false);
+  // The text this app last sent the daemon for each path. The daemon says a
+  // file changed after every save, ours included, and again once a sync has
+  // sent it: that echo isn't someone else's edit.
+  const written: Record<string, string> = {};
   let filter = $state('');
   // The drawer's tab: Notes, Lists or Shared, as in the web app.
   let tab = $state<Tab>('notes');
@@ -616,6 +620,7 @@
     if (!draft || draft.note.readonly) return;
     const own = session;
     const content = draft.buffer;
+    written[path] = content;
     try {
       const saved = await rpc<Note>({
         method: 'write_note',
@@ -641,7 +646,6 @@
       return;
     }
     saving = true;
-    let wrote = false;
     try {
       do {
         again = false;
@@ -649,15 +653,12 @@
         const paths = [
           ...new Set([note?.path ?? '', ...Object.keys(drafts)]),
         ].filter((path) => drafts[path] && !(path in failed));
-        for (const path of paths) {
-          await writeDraft(path);
-          wrote = true;
-        }
+        for (const path of paths) await writeDraft(path);
       } while (again);
     } finally {
       saving = false;
     }
-    if (wrote) await refresh().catch((cause) => (error = describe(cause)));
+    // The daemon says the file changed, and that refreshes the rest.
   }
   async function sync() {
     error = '';
@@ -671,20 +672,15 @@
   }
   async function reloadClean(path: string) {
     if (note?.path !== path) return;
-    if (dirty) {
-      remoteChanged = true;
-      return;
-    }
     const own = session;
     const previous = note.hash;
     try {
       const latest = await rpc<Note>({ method: 'read_note', params: { path } });
-      if (
-        own === session &&
-        note?.path === path &&
-        !dirty &&
-        note.hash === previous
-      ) {
+      if (own !== session || note?.path !== path) return;
+      // Nothing new, or our own save coming back: quicker edits than saves
+      // mean the text here is already ahead of it.
+      if (latest.hash === note.hash || latest.content === written[path]) return;
+      if (!dirty && note.hash === previous) {
         note = latest;
         buffer = latest.content;
         remoteChanged = false;
@@ -701,6 +697,13 @@
       syncState = reported(syncState, message.state);
     if (message.type === 'file_changed' || message.type === 'conflict')
       void reloadClean(message.path);
+    // Syncing and queued change no file or count: only a sync ending does.
+    if (
+      message.type === 'sync_status' &&
+      message.state !== 'idle' &&
+      message.state !== 'paused'
+    )
+      return;
     if (refreshTimer) clearTimeout(refreshTimer);
     refreshTimer = setTimeout(() => {
       void refresh()

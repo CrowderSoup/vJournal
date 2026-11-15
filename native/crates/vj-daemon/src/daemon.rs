@@ -1,8 +1,10 @@
-//! One engine owns all app writes. RPC is serviced between durable sync batches.
+//! One engine owns sync. While it syncs, a second view of the vault and index
+//! answers what the app asks that needs no network (reads, and saving a
+//! note, as any editor may); the rest waits for the sync to end.
 use anyhow::{bail, Result};
 use serde_json::Value;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     time::Duration,
 };
 use tokio::time::Instant;
@@ -14,10 +16,15 @@ use vj_sync::{
     engine::{backoff, kind_for_path},
     Engine,
 };
-use vj_vault::Watch;
+use vj_vault::{Vault, Watch};
 
 /// How many matches a typed search returns. An empty one returns every file.
 const SEARCH_LIMIT: usize = 100;
+/// How long after a save the sync waits for the next one, so a burst of
+/// edits (a list being dragged about) goes up together...
+const SETTLE: Duration = Duration::from_millis(150);
+/// ...but never longer than this after the first.
+const SETTLE_MAX: Duration = Duration::from_secs(1);
 /// What the loop reports to whoever hosts it: the CLI prints these, an app
 /// can show them.
 #[derive(Debug)]
@@ -43,8 +50,18 @@ pub async fn run(
             None
         }
     };
+    let mut side = Side::open(engine)?;
+    let mut nudges = Nudges::start(engine.api.clone(), engine.index.cursor()?);
     let mut pace = Pace::new(Duration::from_secs(interval), Instant::now());
+    // Calls that came while syncing and need the engine, in order.
+    let mut waiting = VecDeque::new();
     loop {
+        while let Some(request) = waiting.pop_front() {
+            let soon = saves(&request);
+            if dispatch(engine, &ipc, request).await {
+                pace.woken(soon, Instant::now());
+            }
+        }
         if pace.is_due(Instant::now()) {
             let before = images(&engine.index)?;
             let conflicts: BTreeSet<_> = engine
@@ -56,7 +73,34 @@ pub async fn run(
             ipc.emit(Event::SyncStatus {
                 state: SyncState::Syncing,
             });
-            let result = tokio::select! {r=engine.sync_once()=>r,_=&mut shutdown=>return Ok(())};
+            // What happened meanwhile, acted on once the sync is done.
+            let mut saved = false;
+            let mut woken = false;
+            let mut nudged = 0;
+            let mut changed = Changed::default();
+            let result = {
+                let mut sync = std::pin::pin!(engine.sync_once());
+                loop {
+                    tokio::select! {
+                        r=&mut sync=>break r,
+                        _=&mut shutdown=>return Ok(()),
+                        request=ipc.next()=>if let Some(request)=request {
+                            if request.is_cancelled() {
+                                continue;
+                            }
+                            let soon = saves(&request);
+                            match side.answer(&request.call) {
+                                Some(result) => if finish(&ipc, request, result, false) {
+                                    if soon { saved = true } else { woken = true }
+                                },
+                                None => waiting.push_back(request),
+                            }
+                        },
+                        seq=nudges.next()=>nudged = nudged.max(seq),
+                        paths=watch(&mut watcher)=>changed.add(paths),
+                    }
+                }
+            };
             match result {
                 Ok(report) => {
                     notify(Notice::Synced(report));
@@ -86,25 +130,181 @@ pub async fn run(
                     ipc.emit(Event::Conflict { path });
                 }
             }
+            let now = Instant::now();
+            if saved {
+                pace.woken(true, now);
+            }
+            if woken
+                || nudged > engine.index.cursor()?
+                || !changed.only_echoes(&mut engine.vault, &mut side.vault)
+            {
+                pace.wake(now);
+            }
+            continue;
         }
-        let api = engine.api.clone();
-        let cursor = engine.index.cursor()?;
         tokio::select! {
             _=&mut shutdown=>return Ok(()),
-            _=tokio::time::sleep_until(pace.due)=>{},
-            _=async {if let Some(w)=&mut watcher {w.changed().await;}else {std::future::pending::<()>().await;}}=>pace.wake(Instant::now()),
-            nudge=api.next_nudge(cursor)=>{
-                if nudge.is_ok() {pace.wake(Instant::now());}
-                else { // Avoid hot reconnect loops while still servicing IPC during backoff.
-                    pace.within_interval(Instant::now());
-                    tokio::select! {
-                        _=&mut shutdown=>return Ok(()),
-                        _=tokio::time::sleep_until(pace.due)=>{},
-                        request=ipc.next()=>if let Some(request)=request {if dispatch(engine,&ipc,request).await {pace.wake(Instant::now());}},
-                    }
+            _=tokio::time::sleep_until(pace.next())=>{},
+            paths=watch(&mut watcher)=>{
+                let mut changed = Changed::default();
+                changed.add(paths);
+                if !changed.only_echoes(&mut engine.vault, &mut side.vault) {
+                    pace.wake(Instant::now());
                 }
             },
-            request=ipc.next()=>if let Some(request)=request {if dispatch(engine,&ipc,request).await {pace.wake(Instant::now());}},
+            seq=nudges.next()=>if seq > engine.index.cursor()? {
+                pace.wake(Instant::now());
+            },
+            request=ipc.next()=>if let Some(request)=request {
+                let soon = saves(&request);
+                if dispatch(engine,&ipc,request).await {
+                    pace.woken(soon, Instant::now());
+                }
+            },
+        }
+    }
+}
+
+/// A save: its sync waits a moment for the next one.
+fn saves(request: &vj_ipc::Incoming) -> bool {
+    matches!(request.call, Call::WriteNote { .. })
+}
+
+/// What the watcher saw over a while.
+#[derive(Default)]
+struct Changed {
+    paths: BTreeSet<String>,
+    /// It saw something it couldn't name.
+    unknown: bool,
+}
+impl Changed {
+    fn add(&mut self, paths: Option<BTreeSet<String>>) {
+        match paths {
+            Some(paths) => self.paths.extend(paths),
+            None => self.unknown = true,
+        }
+    }
+    /// Whether everything seen was this daemon's own writes coming back,
+    /// which need no sync for them.
+    fn only_echoes(&self, engine: &mut Vault, side: &mut Vault) -> bool {
+        !self.unknown
+            && self.paths.iter().all(|path| match engine.read(path) {
+                Ok(Some(bytes)) => engine.take_echo(path, &bytes) | side.take_echo(path, &bytes),
+                _ => false,
+            })
+    }
+}
+async fn watch(watcher: &mut Option<Watch>) -> Option<BTreeSet<String>> {
+    match watcher {
+        Some(w) => w.changed().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// The server's nudges, from a stream kept open on its own task: a change
+/// on the server reaches this device within its stream's tick, and calls to
+/// the daemon don't reopen it.
+struct Nudges {
+    receiver: tokio::sync::mpsc::Receiver<u64>,
+    task: tokio::task::JoinHandle<()>,
+}
+impl Nudges {
+    fn start(api: vj_api::Client, from: u64) -> Self {
+        let (sender, receiver) = tokio::sync::mpsc::channel(8);
+        let task = tokio::spawn(async move {
+            let mut seen = from;
+            let mut failures = 0;
+            loop {
+                let opened = Instant::now();
+                match api.next_nudge(seen).await {
+                    Ok(seq) => {
+                        failures = 0;
+                        seen = seen.max(seq);
+                        if sender.send(seq).await.is_err() {
+                            return;
+                        }
+                    }
+                    // The server closes it every so often: open it again,
+                    // unless it closes as soon as it opens.
+                    Err(ApiError::StreamClosed) if opened.elapsed() > Duration::from_secs(1) => {
+                        failures = 0;
+                    }
+                    Err(_) => {
+                        tokio::time::sleep(backoff(failures)).await;
+                        failures = (failures + 1).min(8);
+                    }
+                }
+            }
+        });
+        Self { receiver, task }
+    }
+    async fn next(&mut self) -> u64 {
+        match self.receiver.recv().await {
+            Some(seq) => seq,
+            None => std::future::pending().await,
+        }
+    }
+}
+impl Drop for Nudges {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// The vault and index again, for the app while the engine is syncing. Its
+/// writes are an editor's, as far as the engine is concerned: the engine
+/// already allows for a file changing under it mid-sync, and its next scan
+/// takes the change up. Both run on one task, so neither sees the other
+/// half-done.
+struct Side {
+    vault: Vault,
+    index: Index,
+}
+impl Side {
+    fn open(engine: &Engine) -> Result<Self> {
+        Ok(Self {
+            vault: Vault::open(engine.vault.root())?,
+            index: Index::open(engine.vault.state_dir().join("index.sqlite"))?,
+        })
+    }
+    /// What can be answered without the engine; None when it has to wait.
+    fn answer(&mut self, call: &Call) -> Option<Result<(Value, bool)>> {
+        if let Some(result) = answer_from_index(&self.index, call) {
+            return Some(result.map(|value| (value, wakes_sync(call))));
+        }
+        match call {
+            Call::ReadNote { path } => {
+                // Fetching it from the server is the engine's.
+                if self
+                    .index
+                    .by_path(path)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|f| f.state == vj_index::State::MetadataOnly)
+                {
+                    return None;
+                }
+                Some(
+                    read_note(&self.vault, &self.index, path)
+                        .and_then(|note| Ok((serde_json::to_value(note)?, false))),
+                )
+            }
+            Call::WriteNote {
+                path,
+                content,
+                if_hash,
+            } => Some(
+                write_text(
+                    &mut self.vault,
+                    &self.index,
+                    path,
+                    content,
+                    if_hash.as_deref(),
+                )
+                .and_then(|path| read_note(&self.vault, &self.index, &path))
+                .and_then(|note| Ok((serde_json::to_value(note)?, true))),
+            ),
+            _ => None,
         }
     }
 }
@@ -117,12 +317,15 @@ pub async fn run(
 ///   BACKING_OFF --backoff over, or woken--> DUE
 /// ```
 ///
-/// Being woken (an edit, a call, a file change, a server nudge) makes it due
-/// at once, even mid-backoff. Only a successful sync resets the backoff.
+/// Being woken (a call, a file change, a server nudge) makes it due at once,
+/// even mid-backoff; a save makes it due once saves pause (`SETTLE`, at most
+/// `SETTLE_MAX` after the first). Only a successful sync resets the backoff.
 struct Pace {
     interval: Duration,
     due: Instant,
     failures: u32,
+    /// Since when saves have been settling, and when they'll have settled.
+    settle: Option<(Instant, Instant)>,
 }
 impl Pace {
     fn new(interval: Duration, now: Instant) -> Self {
@@ -130,25 +333,41 @@ impl Pace {
             interval,
             due: now,
             failures: 0,
+            settle: None,
         }
     }
+    /// When the next sync starts.
+    fn next(&self) -> Instant {
+        self.settle
+            .map_or(self.due, |(_, settled)| settled.min(self.due))
+    }
     fn is_due(&self, now: Instant) -> bool {
-        now >= self.due
+        now >= self.next()
     }
     fn wake(&mut self, now: Instant) {
         self.due = now;
     }
+    fn settle(&mut self, now: Instant) {
+        let first = self.settle.map_or(now, |(first, _)| first);
+        self.settle = Some((first, (now + SETTLE).min(first + SETTLE_MAX)));
+    }
+    /// Woken by a call: a save settles, anything else wakes.
+    fn woken(&mut self, save: bool, now: Instant) {
+        if save {
+            self.settle(now)
+        } else {
+            self.wake(now)
+        }
+    }
     fn synced(&mut self, now: Instant) {
         self.failures = 0;
+        self.settle = None;
         self.due = now + self.interval;
     }
     fn failed(&mut self, now: Instant) {
+        self.settle = None;
         self.due = now + backoff(self.failures);
         self.failures = self.failures.saturating_add(1);
-    }
-    /// The nudge stream dropped: sync no later than an interval from now.
-    fn within_interval(&mut self, now: Instant) {
-        self.due = self.due.min(now + self.interval);
     }
 }
 async fn dispatch(engine: &mut Engine, ipc: &Server, request: vj_ipc::Incoming) -> bool {
@@ -164,7 +383,17 @@ async fn dispatch(engine: &mut Engine, ipc: &Server, request: vj_ipc::Incoming) 
             .is_some_and(|f| f.state == vj_index::State::MetadataOnly),
         _ => false,
     };
-    match handle(engine, &request.call).await {
+    let result = handle(engine, &request.call).await;
+    finish(ipc, request, result, lazy_read)
+}
+/// Answer a call, telling the app what changed; true if it wants a sync.
+fn finish(
+    ipc: &Server,
+    request: vj_ipc::Incoming,
+    result: Result<(Value, bool)>,
+    lazy_read: bool,
+) -> bool {
+    match result {
         Ok((result, wake)) => {
             match &request.call {
                 Call::WriteNote { path, .. } | Call::Download { path } | Call::Evict { path } => {
@@ -199,7 +428,7 @@ async fn dispatch(engine: &mut Engine, ipc: &Server, request: vj_ipc::Incoming) 
     }
 }
 pub fn status(index: &Index) -> Result<Status> {
-    let files = index.all()?;
+    let files = index.list()?;
     Ok(Status {
         cursor: index.cursor()?,
         files: files.len(),
@@ -211,52 +440,73 @@ pub fn status(index: &Index) -> Result<Status> {
             .count(),
     })
 }
+/// The calls only the index is needed for; None for any other.
+fn answer_from_index(index: &Index, call: &Call) -> Option<Result<Value>> {
+    let value = || -> Result<Value> {
+        Ok(match call {
+            Call::Status | Call::SyncNow => serde_json::to_value(status(index)?)?,
+            Call::Files => serde_json::to_value(
+                index
+                    .list()?
+                    .into_iter()
+                    .map(|f| Entry {
+                        id: f.meta.id,
+                        path: f.meta.path,
+                        kind: f.meta.kind,
+                        role: f.meta.role,
+                        revision: f.meta.revision,
+                        state: f.state.as_str().into(),
+                        local: f.state != vj_index::State::MetadataOnly,
+                        title: f.meta.title,
+                        modified_at: f.meta.modified_at,
+                    })
+                    .collect::<Vec<_>>(),
+            )?,
+            Call::Conflicts => serde_json::to_value(
+                index
+                    .conflicts()?
+                    .into_iter()
+                    .map(|(path, original_id)| Conflict { path, original_id })
+                    .collect::<Vec<_>>(),
+            )?,
+            Call::Search { query } => serde_json::to_value(
+                index
+                    .search_hits(query, SEARCH_LIMIT)
+                    .map_err(|_| RpcError::new(422, "invalid search query"))?
+                    .into_iter()
+                    .map(|hit| SearchHit {
+                        id: hit.id,
+                        title: hit.title,
+                        snippet: hit.snippet,
+                        tags: hit.tags,
+                        items: hit.items.map(|(left, all)| [left, all]),
+                    })
+                    .collect::<Vec<_>>(),
+            )?,
+            Call::Backlinks { target } => serde_json::to_value(index.backlinks(target)?)?,
+            Call::GetFolders => serde_json::to_value(index.folder_picks()?)?,
+            Call::GetHomePins => serde_json::to_value(index.home_pins()?.0)?,
+            _ => unreachable!(),
+        })
+    };
+    matches!(
+        call,
+        Call::Status
+            | Call::SyncNow
+            | Call::Files
+            | Call::Conflicts
+            | Call::Search { .. }
+            | Call::Backlinks { .. }
+            | Call::GetFolders
+            | Call::GetHomePins
+    )
+    .then(value)
+}
 async fn handle(engine: &mut Engine, call: &Call) -> Result<(Value, bool)> {
+    if let Some(result) = answer_from_index(&engine.index, call) {
+        return Ok((result?, wakes_sync(call)));
+    }
     let result = match call {
-        Call::Status | Call::SyncNow => serde_json::to_value(status(&engine.index)?)?,
-        Call::Files => serde_json::to_value(
-            engine
-                .index
-                .all()?
-                .into_iter()
-                .map(|f| Entry {
-                    id: f.meta.id,
-                    path: f.meta.path,
-                    kind: f.meta.kind,
-                    role: f.meta.role,
-                    revision: f.meta.revision,
-                    state: f.state.as_str().into(),
-                    local: f.state != vj_index::State::MetadataOnly,
-                    title: f.meta.title,
-                    modified_at: f.meta.modified_at,
-                })
-                .collect::<Vec<_>>(),
-        )?,
-        Call::Conflicts => serde_json::to_value(
-            engine
-                .index
-                .conflicts()?
-                .into_iter()
-                .map(|(path, original_id)| Conflict { path, original_id })
-                .collect::<Vec<_>>(),
-        )?,
-        Call::Search { query } => serde_json::to_value(
-            engine
-                .index
-                .search_hits(query, SEARCH_LIMIT)
-                .map_err(|_| RpcError::new(422, "invalid search query"))?
-                .into_iter()
-                .map(|hit| SearchHit {
-                    id: hit.id,
-                    title: hit.title,
-                    snippet: hit.snippet,
-                    tags: hit.tags,
-                    items: hit.items.map(|(left, all)| [left, all]),
-                })
-                .collect::<Vec<_>>(),
-        )?,
-        Call::Backlinks { target } => serde_json::to_value(engine.index.backlinks(target)?)?,
-        Call::GetFolders => serde_json::to_value(engine.index.folder_picks()?)?,
         Call::SetFolders { folders } => {
             engine
                 .index
@@ -264,7 +514,6 @@ async fn handle(engine: &mut Engine, call: &Call) -> Result<(Value, bool)> {
                 .map_err(|_| RpcError::new(422, "invalid folder picks"))?;
             serde_json::to_value(engine.index.folder_picks()?)?
         }
-        Call::GetHomePins => serde_json::to_value(engine.index.home_pins()?.0)?,
         Call::SetHomePins { pins } => serde_json::to_value(
             engine
                 .index
@@ -284,7 +533,7 @@ async fn handle(engine: &mut Engine, call: &Call) -> Result<(Value, bool)> {
             {
                 engine.download(path).await?;
             }
-            serde_json::to_value(read_note(engine, path)?)?
+            serde_json::to_value(read_note(&engine.vault, &engine.index, path)?)?
         }
         Call::FileTags { path, add, remove } => {
             let path = path::normalize(path).map_err(|_| RpcError::new(422, "invalid path"))?;
@@ -387,51 +636,24 @@ async fn handle(engine: &mut Engine, call: &Call) -> Result<(Value, bool)> {
             if_hash,
         } => {
             engine.scan()?;
-            let path = text_path(path)?;
-            if content.len() > vj_ipc::MAX_NOTE_BYTES {
-                return Err(
-                    RpcError::new(413, "note exceeds 2,000,000 byte app editing limit").into(),
-                );
-            }
-            if kind_for_path(&path) == Some(Kind::List) {
-                vj_model::list::List::parse_with_missing_ids(content, true)
-                    .map_err(|_| RpcError::new(422, "invalid list"))?;
-            } else {
-                vj_model::note::parse(content)
-                    .map_err(|_| RpcError::new(422, "invalid note frontmatter"))?;
-            }
-            if let Some(file) = engine.index.by_path(&path)? {
-                if file.state == vj_index::State::MetadataOnly {
-                    return Err(RpcError::new(
-                        409,
-                        "download/read this existing note before editing",
-                    )
-                    .into());
-                }
-                if !file.meta.role.can_write() {
-                    return Err(RpcError::new(403, "note is read-only").into());
-                }
-                if file.meta.path != path && !engine.vault.same_file(&file.meta.path, &path)? {
-                    return Err(RpcError::new(422, "portable path collision").into());
-                }
-            }
-            let current = engine.vault.read(&path)?;
-            let matches = match (&current, if_hash) {
-                (None, None) => true,
-                (Some(bytes), Some(expected)) => hash(bytes) == *expected,
-                _ => false,
-            };
-            if !matches {
-                return Err(RpcError::new(
-                    409,
-                    "note changed; re-read before writing (buffer retained)",
-                )
-                .into());
-            }
-            engine.vault.write(&path, content.as_bytes())?;
+            let path = write_text(
+                &mut engine.vault,
+                &engine.index,
+                path,
+                content,
+                if_hash.as_deref(),
+            )?;
             engine.scan()?;
-            serde_json::to_value(read_note(engine, &path)?)?
+            serde_json::to_value(read_note(&engine.vault, &engine.index, &path)?)?
         }
+        Call::Status
+        | Call::SyncNow
+        | Call::Files
+        | Call::Conflicts
+        | Call::Search { .. }
+        | Call::Backlinks { .. }
+        | Call::GetFolders
+        | Call::GetHomePins => unreachable!("answered from the index"),
         Call::Subscribe => {
             return Err(RpcError::new(-32601, "subscribe is a transport operation").into())
         }
@@ -457,10 +679,58 @@ fn text_path(raw: &str) -> Result<String> {
     }
     Ok(path)
 }
-fn read_note(engine: &Engine, path: &str) -> Result<Note> {
+/// Check a save and make it, if the file is still what the app read
+/// (`if_hash`; None for a new file). Returns the normalized path.
+fn write_text(
+    vault: &mut Vault,
+    index: &Index,
+    path: &str,
+    content: &str,
+    if_hash: Option<&str>,
+) -> Result<String> {
     let path = text_path(path)?;
-    let bytes = engine
-        .vault
+    if content.len() > vj_ipc::MAX_NOTE_BYTES {
+        return Err(RpcError::new(413, "note exceeds 2,000,000 byte app editing limit").into());
+    }
+    if kind_for_path(&path) == Some(Kind::List) {
+        vj_model::list::List::parse_with_missing_ids(content, true)
+            .map_err(|_| RpcError::new(422, "invalid list"))?;
+    } else {
+        vj_model::note::parse(content)
+            .map_err(|_| RpcError::new(422, "invalid note frontmatter"))?;
+    }
+    if let Some(file) = index.by_path(&path)? {
+        if file.state == vj_index::State::MetadataOnly {
+            return Err(
+                RpcError::new(409, "download/read this existing note before editing").into(),
+            );
+        }
+        if !file.meta.role.can_write() {
+            return Err(RpcError::new(403, "note is read-only").into());
+        }
+        if file.meta.path != path && !vault.same_file(&file.meta.path, &path)? {
+            return Err(RpcError::new(422, "portable path collision").into());
+        }
+    }
+    let current = vault.read(&path)?;
+    let matches = match (&current, if_hash) {
+        (None, None) => true,
+        (Some(bytes), Some(expected)) => hash(bytes) == expected,
+        _ => false,
+    };
+    if !matches {
+        return Err(RpcError::new(
+            409,
+            "note changed; re-read before writing (buffer retained)",
+        )
+        .into());
+    }
+    vault.write(&path, content.as_bytes())?;
+    Ok(path)
+}
+fn read_note(vault: &Vault, index: &Index, path: &str) -> Result<Note> {
+    let path = text_path(path)?;
+    let bytes = vault
         .read(&path)?
         .ok_or_else(|| RpcError::new(404, "note not found"))?;
     if bytes.len() > vj_ipc::MAX_NOTE_BYTES {
@@ -468,8 +738,7 @@ fn read_note(engine: &Engine, path: &str) -> Result<Note> {
     }
     let hash = hash(&bytes);
     let content = String::from_utf8(bytes).map_err(|_| RpcError::new(422, "note is not UTF-8"))?;
-    let readonly = engine
-        .index
+    let readonly = index
         .by_path(&path)?
         .is_some_and(|f| !f.meta.role.can_write());
     Ok(Note {
@@ -482,7 +751,7 @@ fn read_note(engine: &Engine, path: &str) -> Result<Note> {
 type Images = BTreeMap<String, (String, u64, String)>;
 fn images(index: &Index) -> Result<Images> {
     Ok(index
-        .all()?
+        .list()?
         .into_iter()
         .map(|f| {
             (
@@ -533,7 +802,7 @@ mod tests {
         let note = write(&mut e, "N.md", "é\r\nlocalword [[Ref]]", None)
             .await
             .unwrap();
-        assert_eq!(read_note(&e, "N.md").unwrap(), note);
+        assert_eq!(read_note(&e.vault, &e.index, "N.md").unwrap(), note);
         assert_eq!(e.index.search("localword").unwrap().len(), 1);
         assert_eq!(e.index.backlinks("Ref").unwrap().len(), 1);
         let updated = write(&mut e, "N.md", "updated", Some(note.hash.clone()))
@@ -543,7 +812,7 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.downcast_ref::<RpcError>().unwrap().code, 409);
-        assert_eq!(read_note(&e, "N.md").unwrap(), updated);
+        assert_eq!(read_note(&e.vault, &e.index, "N.md").unwrap(), updated);
         assert!(write(&mut e, "N.md", "blind overwrite", None)
             .await
             .is_err());
@@ -586,7 +855,7 @@ mod tests {
     async fn read_rejects_invalid_utf8_without_loss() {
         let (_dir, mut e) = engine();
         e.vault.write("Raw.md", b"\xff").unwrap();
-        assert!(read_note(&e, "Raw.md").is_err());
+        assert!(read_note(&e.vault, &e.index, "Raw.md").is_err());
         assert_eq!(e.vault.read("Raw.md").unwrap().unwrap(), b"\xff");
     }
     #[tokio::test]
@@ -656,11 +925,36 @@ mod tests {
         assert_eq!(pace.due - now, interval);
         pace.failed(now);
         assert_eq!(pace.due - now, backoff(0));
-        pace.within_interval(now);
-        assert_eq!(pace.due - now, backoff(0), "never later");
+    }
+    #[test]
+    fn saves_settle_before_their_sync_but_not_forever() {
+        let now = Instant::now();
+        let ms = Duration::from_millis;
+        let mut pace = Pace::new(Duration::from_secs(300), now);
         pace.synced(now);
-        pace.within_interval(now + Duration::from_secs(60));
-        assert_eq!(pace.due - now, interval, "never later than it was");
+        pace.woken(true, now);
+        assert_eq!(pace.next(), now + SETTLE);
+        pace.woken(true, now + ms(100));
+        assert_eq!(
+            pace.next(),
+            now + ms(100) + SETTLE,
+            "another save waits again"
+        );
+        for n in 2..20 {
+            pace.woken(true, now + ms(100 * n));
+        }
+        assert_eq!(pace.next(), now + SETTLE_MAX, "but only so long");
+        pace.woken(false, now + ms(50));
+        assert_eq!(pace.next(), now + ms(50), "anything else wakes it at once");
+        pace.synced(now + SETTLE_MAX);
+        assert_eq!(pace.next(), now + SETTLE_MAX + Duration::from_secs(300));
+        pace.failed(now);
+        pace.woken(true, now);
+        assert_eq!(
+            pace.next(),
+            now + SETTLE,
+            "a save doesn't wait out a backoff"
+        );
     }
     #[tokio::test]
     async fn metadata_only_create_attempt_never_installs_a_fake_base() {
@@ -741,5 +1035,74 @@ mod tests {
             |r: Result<(Value, bool)>| r.unwrap_err().downcast_ref::<RpcError>().unwrap().code;
         assert_eq!(code(handle(&mut e, &call("notes.md")).await), 422);
         assert_eq!(code(handle(&mut e, &call("")).await), 422);
+    }
+    #[tokio::test]
+    async fn while_syncing_saves_and_reads_are_answered_and_the_rest_waits() {
+        let (_dir, mut e) = engine();
+        let note = write(&mut e, "N.md", "base", None).await.unwrap();
+        let mut side = Side::open(&e).unwrap();
+        let (value, wake) = side
+            .answer(&Call::WriteNote {
+                path: "N.md".into(),
+                content: "while syncing".into(),
+                if_hash: Some(note.hash.clone()),
+            })
+            .unwrap()
+            .unwrap();
+        assert!(wake);
+        let saved: Note = serde_json::from_value(value).unwrap();
+        assert_eq!(saved.hash, hash(b"while syncing"));
+        let stale = side
+            .answer(&Call::WriteNote {
+                path: "N.md".into(),
+                content: "stale".into(),
+                if_hash: Some(note.hash),
+            })
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(stale.downcast_ref::<RpcError>().unwrap().code, 409);
+        let (value, _) = side
+            .answer(&Call::ReadNote {
+                path: "N.md".into(),
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(value["content"], "while syncing");
+        assert!(side.answer(&Call::Status).is_some());
+        assert!(side
+            .answer(&Call::Download {
+                path: "N.md".into()
+            })
+            .is_none());
+        assert!(side.answer(&Call::SetHomePins { pins: vec![] }).is_none());
+        // The engine's next scan takes the save up.
+        e.scan().unwrap();
+        assert_eq!(
+            e.index.by_path("N.md").unwrap().unwrap().local_hash,
+            hash(b"while syncing")
+        );
+    }
+    #[tokio::test]
+    async fn the_daemons_own_writes_are_not_news() {
+        let (_dir, mut e) = engine();
+        let mut side = Side::open(&e).unwrap();
+        e.vault.write("A.md", b"engine's").unwrap();
+        side.vault.write("B.md", b"app's").unwrap();
+        let seen = |paths: &[&str]| Changed {
+            paths: paths.iter().map(|p| p.to_string()).collect(),
+            unknown: false,
+        };
+        assert!(seen(&["A.md", "B.md"]).only_echoes(&mut e.vault, &mut side.vault));
+        assert!(
+            !seen(&["A.md"]).only_echoes(&mut e.vault, &mut side.vault),
+            "once: a later change there is someone else's"
+        );
+        std::fs::write(e.vault.root().join("B.md"), b"an editor's").unwrap();
+        assert!(!seen(&["B.md"]).only_echoes(&mut e.vault, &mut side.vault));
+        assert!(!Changed {
+            paths: BTreeSet::new(),
+            unknown: true
+        }
+        .only_echoes(&mut e.vault, &mut side.vault));
     }
 }
