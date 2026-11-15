@@ -76,7 +76,8 @@ See [API-CONTRACT](API-CONTRACT.md) for exact envelopes/headers/statuses.
 Device issuance needs the compatibility bridge in `apps/files/native_oauth.py`
 (DOT 3.4.1 with oauthlib 4): response-scope and validator mismatch, client/expiry
 checks, pending interval and atomic code consumption.
-One-hour access tokens, 30-day rotating refresh tokens, reuse-family protection,
+One-hour access tokens, 30-day refresh tokens that don't rotate (a retried refresh
+would otherwise revoke the device; apps/accounts/oauth.py), reuse-family protection,
 hashed-token storage and auth-code PKCE remain inherited from DOT.
 
 Enable `NATIVE_SYNC_ENABLED`, set actual `PUBLIC_URL`, run `register_native_client`.

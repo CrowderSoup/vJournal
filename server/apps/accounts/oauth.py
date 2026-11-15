@@ -1,0 +1,68 @@
+"""How refresh tokens behave (config/settings.py:OAUTH2_PROVIDER).
+
+Refresh tokens don't rotate. With rotation and reuse protection, a client that
+sends the refresh token it just traded in (the response got lost, or two of its
+workers refreshed at once) gets the whole grant revoked, and the person has to
+connect again. claude.ai keeps the tokens on its servers, and that's how people
+kept losing the vJournal connector mid-conversation. Without rotation, a refresh
+keeps the refresh token and replaces the access token in place, so a retry just
+works.
+
+Replacing in place has its own race: two refreshes a moment apart, and the
+first one's access token is gone before its client has used it. Tokens are
+stored hashed, so we can't hand the second caller the first one's token.
+Instead the access token being replaced stays valid for a short while beside
+the new one.
+"""
+
+from datetime import timedelta
+
+from django.utils import timezone
+from oauth2_provider.models import get_access_token_model, get_refresh_token_model
+
+from apps.files.native_oauth import NativeOAuth2Validator
+
+AccessToken = get_access_token_model()
+RefreshToken = get_refresh_token_model()
+
+# How long an access token replaced by a refresh keeps working, and how recent
+# that token must be for us to keep it. Long enough for a client's other
+# request to arrive and use it; short enough that a token nobody holds dies
+# soon. Its client gets a 401 afterwards, refreshes, and is fine.
+OVERLAP = timedelta(seconds=120)
+
+
+class OAuth2Validator(NativeOAuth2Validator):
+    def _save_bearer_token(self, token, request, *args, **kwargs):
+        outgoing = self._outgoing_access_token(request)
+        super()._save_bearer_token(token, request, *args, **kwargs)
+        if outgoing is not None:
+            # After super(): the row it replaced no longer has this checksum.
+            outgoing.save()
+
+    def _outgoing_access_token(self, request):
+        """A copy of the access token this refresh is about to replace, to keep
+        it working for OVERLAP, if it was issued within OVERLAP; else None."""
+        if request.grant_type != "refresh_token" or self.rotate_refresh_token(request):
+            return None
+        refresh = getattr(request, "refresh_token_instance", None)
+        if not isinstance(refresh, RefreshToken) or refresh.access_token_id is None:
+            return None
+        if request.client.authorization_grant_type == request.client.GRANT_DEVICE_CODE:
+            # The native app refreshes one at a time (docs/API-CONTRACT.md), and
+            # revoking a device finds its tokens through the refresh token, which
+            # a copy isn't tied to.
+            return None
+        current = AccessToken.objects.select_for_update().filter(pk=refresh.access_token_id).first()
+        now = timezone.now()
+        if current is None or current.is_expired() or current.updated < now - OVERLAP:
+            return None
+        return AccessToken(
+            user_id=current.user_id,
+            application_id=current.application_id,
+            scope=current.scope,
+            resource=current.resource,
+            expires=min(current.expires, now + OVERLAP),
+            token=current.token,
+            token_checksum=current.token_checksum,
+        )
