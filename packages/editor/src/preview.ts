@@ -712,7 +712,7 @@ export function buildDecorations(state: EditorState): DecorationSet {
     },
   });
   // An unfinished parse still leaves a usable tree; what isn't parsed yet
-  // shows as plain text until the next edit.
+  // shows as plain text until the parser catches up (see update below).
   return b.items.length ? b.finish() : Decoration.none;
 }
 
@@ -727,7 +727,15 @@ export const previewField = StateField.define<DecorationSet>({
   update(decos, tr) {
     // Transaction.selection is set only when this transaction moves
     // the cursor. (selectionSet lives on view updates, not here.)
-    return tr.docChanged || tr.selection ? buildDecorations(tr.state) : decos;
+    // The parser only reaches a little past the viewport, then finishes
+    // in the background as the note scrolls. That lands as a transaction
+    // with a new tree and no edit, so a changed tree rebuilds too, or
+    // text scrolled into view stays plain until it's clicked.
+    return tr.docChanged ||
+      tr.selection ||
+      syntaxTree(tr.startState) !== syntaxTree(tr.state)
+      ? buildDecorations(tr.state)
+      : decos;
   },
   provide: (field) => EditorView.decorations.from(field),
 });
