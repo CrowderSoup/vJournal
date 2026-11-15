@@ -45,14 +45,17 @@ macOS app.
 
 ## macOS app
 
-`tauri.macos.conf.json` turns bundling on for macOS only: an `.app` (no `.dmg`),
+`tauri.macos.conf.json` turns bundling on for macOS only: an `.app`, which CI puts
+in a disk image with a shortcut to Applications,
 `icons/icon.icns` (the logo on a paper tile, the shape macOS expects; `icons/macos.png`
 is the same at 1024px), macOS 11 or later. The app has an
 ad-hoc signature (`signingIdentity: "-"`), because Apple silicon won't run unsigned
 code, but no Developer ID and no notarisation, so Gatekeeper blocks it the first time.
 
-To get a CI build: open a `macos` run in Forgejo, download `vjournal-macos`, and unzip it
-twice (Forgejo zips the uploaded zip). Move `vJournal.app` to Applications and open it.
+To get a CI build: each `macos` run on main publishes
+`vJournal-0.1.<run>-arm64.dmg` to the `vjournal-macos` generic package (Packages on
+the CrowderSoup profile in Forgejo, or the Download line in the run's log). Open the
+.dmg, drag vJournal onto Applications, eject it, and open vJournal from Applications.
 macOS says it can't check the app for malware; click Done, then in System Settings →
 Privacy & Security, click Open Anyway next to vJournal. Or, from a terminal:
 
