@@ -207,40 +207,7 @@ code {
   padding: 0 18px;
 }
 
-.bottombar {
-  position: fixed;
-  left: 50%;
-  bottom: var(--bar-gap);
-  z-index: 30;
-  transform: translateX(-50%);
-  width: min(260px, calc(100vw - 2 * var(--gutter)));
-  height: var(--bar-h);
-  border-radius: 32px;
-  display: flex;
-  align-items: center;
-  justify-content: space-around;
-  padding: 0 8px;
-  background: var(--glass);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  border: 1px solid var(--line);
-  box-shadow: var(--shadow-md);
-}
-.bottombar button {
-  width: 48px;
-  height: 48px;
-  border-radius: 50%;
-  border: 0;
-  background: transparent;
-  display: grid;
-  place-items: center;
-  color: var(--ink);
-}
-.bottombar .accent {
-  background: var(--teal);
-  color: var(--on-teal);
-  box-shadow: var(--shadow-sm);
-}
+/* .bottombar is shared: packages/theme/components.css. */
 
 /* --- sidebar contents ------------------------------------------------------ */
 
@@ -664,4 +631,22 @@ dialog.sheet::before {
 /* The editor's toolbar sticks under the note's own sticky top bar. */
 .main .editor-live {
   --toolbar-top: 60px;
+}
+
+/* New, from the phone's bar: a note or a list, by name. */
+.new-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.new-sheet .tabs {
+  align-self: flex-start;
+}
+.new-sheet .tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.new-sheet .btn {
+  align-self: flex-start;
 }

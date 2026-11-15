@@ -369,6 +369,98 @@
     padding: 4px 8px;
   }
 }
+.editor-live .cm-upload {
+  position: relative;
+  margin: 6px 0;
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--paper-2);
+  font-family: var(--font-ui);
+  max-width: 100%;
+  display: block;
+  width: fit-content;
+  min-width: min(260px, 100%);
+}
+.editor-live .cm-upload img {
+  display: block;
+  max-width: 100%;
+  max-height: 360px;
+  object-fit: contain;
+  opacity: 0.6;
+}
+.editor-live .cm-upload-file {
+  padding: 22px 16px 54px;
+  color: var(--ink);
+  font-size: 0.95rem;
+  word-break: break-word;
+}
+.editor-live .cm-upload-state {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 10px 12px;
+  background: color-mix(in srgb, var(--paper) 88%, transparent);
+  color: var(--ink);
+  font-size: 0.88rem;
+}
+.editor-live .cm-upload-bar {
+  flex: 1 0 100%;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line);
+  overflow: hidden;
+}
+.editor-live .cm-upload-bar span {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: var(--teal);
+  transition: width 0.2s;
+}
+.editor-live .cm-upload-bar.busy span {
+  width: 35%;
+  animation: cm-upload-busy 1.2s ease-in-out infinite;
+}
+@keyframes cm-upload-busy {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(300%);
+  }
+}
+.editor-live .cm-upload.failed img {
+  opacity: 0.35;
+}
+.editor-live .cm-upload.failed .cm-upload-state {
+  color: var(--danger);
+}
+.editor-live .cm-upload-actions {
+  display: flex;
+  gap: 8px;
+}
+.editor-live .cm-upload-actions button {
+  font: inherit;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--ink);
+  cursor: pointer;
+  min-height: 32px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .editor-live .cm-upload-bar.busy span {
+    animation: none;
+    width: 100%;
+    opacity: 0.5;
+  }
+}
 
 /* ../../../packages/theme/components.css */
 .label {
@@ -884,6 +976,81 @@ img.file-preview {
   body:has(.cm-editor.cm-typing) .bottombar {
     display: none;
   }
+}
+.save-state {
+  font-family: var(--font-ui);
+  font-size: 0.85rem;
+  font-weight: 500;
+  color: var(--ink-subtle);
+  padding: 0 6px;
+  white-space: nowrap;
+}
+button.save-state {
+  border: 0;
+  background: none;
+  cursor: default;
+  min-height: 32px;
+}
+button.save-state.failed {
+  color: var(--danger);
+  cursor: pointer;
+  text-decoration: underline;
+}
+.bottombar {
+  position: fixed;
+  left: 50%;
+  bottom: var(--bar-gap);
+  z-index: 30;
+  transform: translateX(-50%);
+  width: min(380px, calc(100vw - 2 * var(--gutter)));
+  height: var(--bar-h);
+  border-radius: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: space-around;
+  padding: 0 6px;
+  background: var(--glass);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-md);
+}
+.bottombar a,
+.bottombar button {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 72px;
+  height: 54px;
+  border-radius: 18px;
+  border: 0;
+  background: transparent;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  color: var(--ink-soft);
+  cursor: pointer;
+  text-decoration: none;
+  font: 600 0.7rem/1 var(--font-ui);
+}
+.bottombar a span,
+.bottombar button span {
+  white-space: nowrap;
+}
+.bottombar [aria-current=page] {
+  color: var(--teal);
+  background: var(--teal-soft);
+}
+.bottombar .new,
+.bottombar .accent {
+  flex: 0 0 48px;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: var(--teal);
+  color: var(--on-teal);
+  box-shadow: var(--shadow-sm);
 }
 
 /* ../../../packages/theme/theme.css */

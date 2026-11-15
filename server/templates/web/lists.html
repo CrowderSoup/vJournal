@@ -3,8 +3,7 @@
 {% block title %}Lists · vJournal{% endblock %}
 {% block topbar %}
   <div class="topbar">
-    <a class="round" href="{% url 'home' %}" data-back aria-label="Back"><svg class="i"><use href="#i-back"/></svg></a>
-    <span class="title">Lists</span>
+    <span class="title tab">Lists</span>
     <a class="round" href="{% url 'new' %}#list" aria-label="New list"><svg class="i"><use href="#i-plus"/></svg></a>
   </div>
 {% endblock %}
@@ -19,8 +18,20 @@
         </a>
       {% endfor %}</div>
     </div>
-  {% else %}
+  {% elif not shared %}
     <p class="empty">No lists yet. <a href="{% url 'new' %}#list">Start one</a>: groceries, packing, chores.</p>
   {% endif %}
-  <p class="muted" style="text-align:center;margin-top:24px">Lists other people share with you are under <a href="{% url 'shared' %}">Shared</a>. · <a href="{% url 'deleted' %}">Recently deleted</a></p>
+  {% if shared %}
+    <div class="section">
+      <span class="label">Shared with you</span>
+      <div class="card">{% for entry in shared %}
+        <a class="row-link" href="{% url 'list' entry.file.id %}">
+          <span class="badge list"><svg class="i sm"><use href="#i-list"/></svg></span>
+          <span class="text"><span class="title">{{ entry.file.name|stripsuffix:".list" }}</span><span class="meta">{{ entry.file.owner.username }}'s{% if entry.role == "read" %} · read-only{% endif %}</span></span>
+          <svg class="i sm end"><use href="#i-chevron"/></svg>
+        </a>
+      {% endfor %}</div>
+    </div>
+  {% endif %}
+  <p class="muted" style="text-align:center;margin-top:24px"><a href="{% url 'deleted' %}">Recently deleted</a></p>
 {% endblock %}

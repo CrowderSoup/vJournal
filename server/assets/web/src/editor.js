@@ -60,22 +60,37 @@ function host(textarea) {
   const search = form.dataset.searchUrl || "/search/";
   const uploadUrl = form.dataset.uploadUrl;
   return {
-    // Photos and files pasted, dropped or picked: kept on their own (the
-    // note isn't saved), their embeds written where the cursor is.
-    async upload(files) {
-      if (!uploadUrl) return [];
+    // A photo or a file pasted, dropped or picked: kept on its own, with
+    // its progress for the placeholder the editor shows meanwhile
+    // (packages/editor/src/uploads.ts). Its embed goes in when it's kept,
+    // and the note then saves itself like any other change.
+    upload(file, progress) {
+      if (!uploadUrl) return Promise.reject(new Error("This note can't take files."));
       const body = new FormData();
-      for (const file of files) body.append("files", file, file.name);
+      body.append("files", file, file.name);
       body.append("csrfmiddlewaretoken", form.querySelector("[name=csrfmiddlewaretoken]")?.value || "");
-      try {
-        const resp = await fetch(uploadUrl, { method: "POST", body, headers: { "X-Requested-With": "fetch" } });
-        const data = await resp.json();
-        if (data.problems?.length) window.dispatchEvent(new CustomEvent("vjournal:problem", { detail: data.problems.join(" ") }));
-        return (data.files || []).map((file) => file.embed);
-      } catch (_) {
-        window.dispatchEvent(new CustomEvent("vjournal:problem", { detail: "Couldn't add that file. Check your connection and try again." }));
-        return [];
-      }
+      window.vjournalUploading = (window.vjournalUploading || 0) + 1;
+      return new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("POST", uploadUrl);
+        xhr.setRequestHeader("X-Requested-With", "fetch");
+        xhr.responseType = "json";
+        xhr.upload.addEventListener("progress", (event) => {
+          if (event.lengthComputable && event.total) progress(event.loaded / event.total);
+        });
+        xhr.addEventListener("load", () => {
+          const data = xhr.response || {};
+          const embed = data.files?.[0]?.embed;
+          if (xhr.status < 300 && embed) return resolve(embed);
+          const why = (data.problems || []).join(" ").replace(`${file.name}: `, "");
+          if (xhr.status === 413) return reject(new Error("It's too big to upload."));
+          if (xhr.status === 403 || xhr.status === 401) return reject(new Error("You're signed out. Sign in again, then retry."));
+          reject(new Error(why || `The server said no (${xhr.status}).`));
+        });
+        xhr.addEventListener("error", () => reject(new Error("No connection. Check it and retry.")));
+        xhr.addEventListener("timeout", () => reject(new Error("The upload took too long. Retry when you have a better connection.")));
+        xhr.send(body);
+      }).finally(() => { window.vjournalUploading -= 1; });
     },
     async imageUrl(target) {
       const found = await lookUp(target);

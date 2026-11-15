@@ -47,7 +47,9 @@ def test_home_lists_yours_and_shared(me, aaron, avery):
     theirs = services.create_list(avery, "Art supplies")
     sharing.share(avery, theirs.file, "aaron", "read")
     page = me.get("/lists/").content.decode().split('id="main"')[1]
-    assert "Groceries" in page and "Art supplies" not in page  # theirs is under Shared
+    # Theirs is on the Lists tab too, below yours, saying whose it is.
+    assert page.index("Groceries") < page.index("Shared with you") < page.index("Art supplies")
+    assert "avery's · read-only" in page
     shared = me.get("/shared/").content.decode().split('id="main"')[1]
     assert 'href="/shared/?path=Shared%2Favery"' in shared and "1 list" in shared
     home = me.get("/").content.decode()

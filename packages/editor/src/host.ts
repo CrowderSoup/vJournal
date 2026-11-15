@@ -7,6 +7,7 @@ import { syntaxTree } from '@codemirror/language';
 import { Facet, type EditorState, type Extension } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import type { SyntaxNode } from '@lezer/common';
+import { insertFiles, uploads } from './uploads';
 
 export type LinkKind = 'wiki' | 'url' | 'tag';
 
@@ -27,10 +28,15 @@ export interface NoteHost {
   // no such image; the editor then shows its name.
   imageUrl?: (target: string) => string | null | Promise<string | null>;
   openLink?: (link: OpenLink) => void;
-  // Keep files someone pasted, dropped or picked (photos, PDFs), and say
-  // what to write for each: "![[photo.jpg]]". The note itself isn't saved:
-  // the embeds go in where the cursor is, like typing.
-  upload?: (files: File[]) => Promise<string[]>;
+  // Keep one file someone pasted, dropped or picked (a photo, a PDF), and
+  // say what to write for it: "![[photo.jpg]]". Call progress with 0 to 1
+  // as it goes, where the app can tell. Reject with an Error whose message
+  // says, in words for the person, why it couldn't be kept. The editor
+  // shows the file at once and puts the embed in when this resolves.
+  upload?: (
+    file: File,
+    progress: (fraction: number) => void,
+  ) => Promise<string>;
 }
 
 export const noteHost = Facet.define<NoteHost, NoteHost>({
@@ -144,31 +150,6 @@ function linkClicks(): Extension {
   });
 }
 
-// Put the files' embeds in at `pos` (the cursor, or where they were
-// dropped), each on a line of its own.
-export async function insertFiles(
-  view: EditorView,
-  files: File[],
-  pos = view.state.selection.main.head,
-): Promise<boolean> {
-  const upload = view.state.facet(noteHost).upload;
-  if (!upload || !files.length) return false;
-  const embeds = await upload(files);
-  if (!embeds.length) return false;
-  const at = Math.min(pos, view.state.doc.length);
-  const line = view.state.doc.lineAt(at);
-  const before = at > line.from ? '\n' : '';
-  const after = at < line.to ? '\n' : '';
-  const insert = before + embeds.join('\n') + after;
-  view.dispatch({
-    changes: { from: at, insert },
-    selection: { anchor: at + insert.length },
-    scrollIntoView: true,
-    userEvent: 'input.paste',
-  });
-  return true;
-}
-
 function filesOf(data: DataTransfer | null): File[] {
   return data ? [...data.files] : [];
 }
@@ -197,5 +178,5 @@ function fileDrops(): Extension {
 }
 
 export function hostedEditor(host: NoteHost = {}): Extension {
-  return [noteHost.of(host), linkClicks(), fileDrops()];
+  return [noteHost.of(host), linkClicks(), fileDrops(), uploads()];
 }

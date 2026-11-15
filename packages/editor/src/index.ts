@@ -13,7 +13,6 @@ export {
 } from './keys';
 export {
   hostedEditor,
-  insertFiles,
   isImageName,
   linkTarget,
   noteHost,
@@ -23,6 +22,7 @@ export {
   type OpenLink,
 } from './host';
 export { TOOLS, toolbar } from './toolbar';
+export { insertFiles, pendingUploads, type Pending } from './uploads';
 export { cycleHeading, insertLink, toggleBullet, toggleTask } from './keys';
 export { frontmatterEnd, journalMarkdown } from './markdown';
 export {

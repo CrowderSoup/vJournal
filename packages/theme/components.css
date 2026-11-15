@@ -559,3 +559,26 @@ img.file-preview {
     display: none;
   }
 }
+
+/* Notes and lists save themselves; this says so, quietly, where Save was. */
+.save-state { font-family: var(--font-ui); font-size: 0.85rem; font-weight: 500; color: var(--ink-subtle); padding: 0 6px; white-space: nowrap; }
+button.save-state { border: 0; background: none; cursor: default; min-height: 32px; }
+button.save-state.failed { color: var(--danger); cursor: pointer; text-decoration: underline; }
+
+/* The phone's bar, in both apps: Home, Notes, New, Lists, Search, each a
+   page of its own, with its name under the icon. */
+.bottombar {
+  position: fixed; left: 50%; bottom: var(--bar-gap); z-index: 30; transform: translateX(-50%);
+  width: min(380px, calc(100vw - 2 * var(--gutter))); height: var(--bar-h); border-radius: 32px;
+  display: flex; align-items: center; justify-content: space-around; padding: 0 6px;
+  background: var(--glass); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--line); box-shadow: var(--shadow-md);
+}
+.bottombar a, .bottombar button {
+  flex: 1 1 0; min-width: 0; max-width: 72px; height: 54px; border-radius: 18px; border: 0; background: transparent;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  color: var(--ink-soft); cursor: pointer; text-decoration: none; font: 600 0.7rem/1 var(--font-ui);
+}
+.bottombar a span, .bottombar button span { white-space: nowrap; }
+.bottombar [aria-current="page"] { color: var(--teal); background: var(--teal-soft); }
+.bottombar .new, .bottombar .accent { flex: 0 0 48px; width: 48px; height: 48px; border-radius: 50%; background: var(--teal); color: var(--on-teal); box-shadow: var(--shadow-sm); }

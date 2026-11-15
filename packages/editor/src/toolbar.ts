@@ -7,7 +7,8 @@
 import { type StateCommand } from '@codemirror/state';
 import { EditorView, showPanel, type Panel } from '@codemirror/view';
 
-import { insertFiles, noteHost } from './host';
+import { noteHost } from './host';
+import { insertFiles } from './uploads';
 import {
   cycleHeading,
   insertLink,

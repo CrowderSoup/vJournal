@@ -94,3 +94,12 @@ export function ftsQuery(text: string): string {
     .map((word) => `"${word.replaceAll('"', '""')}"*`)
     .join(' AND ');
 }
+/** A new, empty list file, written as the server's listfmt.serialize writes
+ * one: the title quoted where a YAML reader would misread it (_quote). */
+export function newListText(title: string): string {
+  const clean = title.trim();
+  const quoted = /[:#[\]{}&*!|>'"%@`]|^[-?\s]|\s$/.test(clean)
+    ? '"' + clean.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"'
+    : clean;
+  return `---\ntype: list\ntitle: ${quoted}\n---\n`;
+}

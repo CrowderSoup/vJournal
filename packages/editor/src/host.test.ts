@@ -8,15 +8,10 @@ import {
 } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
 
-import {
-  hostedEditor,
-  insertFiles,
-  isImageName,
-  linkTarget,
-  wikiParts,
-} from './host';
+import { hostedEditor, isImageName, linkTarget, wikiParts } from './host';
 import { journalMarkdown } from './markdown';
 import { ImageWidget, livePreview, previewField } from './preview';
+import { insertFiles, pendingUploads } from './uploads';
 
 const widgetOf = (value: unknown) => (value as { widget?: object }).widget;
 
@@ -148,18 +143,19 @@ test('linkTarget names what a link points at', () => {
   });
 });
 
-test('files go in as embeds where the cursor is, each on its own line', async () => {
-  const upload = async (files: File[]) => files.map((f) => `![[${f.name}]]`);
-  const fake = (state: EditorState) => {
-    const view = {
-      state,
-      dispatch(spec: TransactionSpec) {
-        view.state = view.state.update(spec).state;
-      },
-    };
-    return view;
+const fakeView = (state: EditorState) => {
+  const view = {
+    state,
+    dispatch(spec: TransactionSpec) {
+      view.state = view.state.update(spec).state;
+    },
   };
-  const view = fake(editor('Morning\nwalk', 'Morning'.length, { upload }));
+  return view;
+};
+
+test('files go in as embeds where the cursor is, each on its own line', async () => {
+  const upload = async (file: File) => `![[${file.name}]]`;
+  const view = fakeView(editor('Morning\nwalk', 'Morning'.length, { upload }));
   const files = [new File(['x'], 'a.jpg'), new File(['y'], 'b.pdf')];
   assert.ok(await insertFiles(view as unknown as EditorView, files));
   assert.equal(
@@ -170,6 +166,49 @@ test('files go in as embeds where the cursor is, each on its own line', async ()
     view.state.selection.main.head,
     'Morning\n![[a.jpg]]\n![[b.pdf]]'.length,
   );
-  const none = fake(editor('x', 0));
+  assert.equal(pendingUploads(view.state).length, 0);
+  const none = fakeView(editor('x', 0));
   assert.equal(await insertFiles(none as unknown as EditorView, files), false);
+});
+
+test('a file shows at once, with its progress, before its embed is text', async () => {
+  let finish: (embed: string) => void = () => {};
+  let report: (fraction: number) => void = () => {};
+  const upload = (_file: File, progress: (fraction: number) => void) =>
+    new Promise<string>((done) => {
+      report = progress;
+      finish = done;
+    });
+  const view = fakeView(editor('Walk', 4, { upload }));
+  const going = insertFiles(view as unknown as EditorView, [
+    new File(['x'], 'p.jpg', { type: 'image/jpeg' }),
+  ]);
+  assert.equal(view.state.doc.toString(), 'Walk', 'nothing saved names it yet');
+  assert.equal(pendingUploads(view.state).length, 1);
+  report(0.5);
+  assert.equal(pendingUploads(view.state)[0].progress, 0.5);
+  // Typing meanwhile moves the placeholder with the text.
+  view.dispatch({ changes: { from: 0, insert: 'Long ' } });
+  assert.equal(pendingUploads(view.state)[0].pos, 'Long Walk'.length);
+  finish('![[p.jpg]]');
+  assert.ok(await going);
+  assert.equal(view.state.doc.toString(), 'Long Walk\n![[p.jpg]]');
+  assert.equal(pendingUploads(view.state).length, 0);
+});
+
+test('a failed file stays, says why, and adds nothing to the text', async () => {
+  let fail = true;
+  const upload = async (file: File) => {
+    if (fail) throw new Error('No connection.');
+    return `![[${file.name}]]`;
+  };
+  const view = fakeView(editor('', 0, { upload }));
+  const ok = await insertFiles(view as unknown as EditorView, [
+    new File(['x'], 'a.pdf'),
+  ]);
+  assert.equal(ok, false);
+  assert.equal(view.state.doc.toString(), '');
+  const [pending] = pendingUploads(view.state);
+  assert.equal(pending.problem, 'No connection.');
+  assert.equal(pending.preview, null, 'a PDF has no picture');
 });

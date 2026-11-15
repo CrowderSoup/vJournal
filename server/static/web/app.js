@@ -206,6 +206,10 @@
     items.innerHTML = data.html;
     items.dataset.revision = data.revision;
     if (title && data.title) { title.textContent = data.title; document.title = `${data.title} · vJournal`; }
+    if (data.title) {
+      document.querySelectorAll("form[data-autosave] input[name=title]").forEach((field) => { field.defaultValue = data.title; field.value = data.title; });
+      document.querySelectorAll(".sheet-title").forEach((el) => { if (!el.closest("#items")) el.textContent = data.title; });
+    }
     if (addForm && data.sections) syncSections(data.sections);
   }
 
@@ -333,9 +337,23 @@
   function release() {
     if (held && !shouldHold()) window.vjournalRefresh();
   }
+  // A name changed in a sheet saves when the sheet closes, as Enter does:
+  // there's no Save to forget.
+  const saveChanged = (sheet) => {
+    sheet.querySelectorAll("form[data-autosave]").forEach((form) => {
+      const field = form.querySelector("textarea, input[type=text]");
+      if (field && field.value.trim() && field.value !== field.defaultValue && !form.classList.contains("busy")) form.requestSubmit();
+    });
+  };
   document.addEventListener("toggle", (event) => {
-    if (event.target.matches?.("details.sheet") && !event.target.open) release();
+    if (!event.target.matches?.("details.sheet") || event.target.open) return;
+    saveChanged(event.target);
+    release();
   }, true);
+  // Leaving with a sheet still open saves what's in it too.
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") document.querySelectorAll("details.sheet[open]").forEach(saveChanged);
+  });
   items.addEventListener("focusout", () => setTimeout(release, 0));
 })();
 
@@ -429,8 +447,8 @@
 // --- editing a note ------------------------------------------------------------
 // The note page is the editor, as in the native app: the server renders the
 // note, and this mounts the live editor over it (form[data-inline]), read-only
-// for readers. Save shows once something changed, and saving keeps you where
-// you are. Without this script the page is the rendered note, and Edit is a
+// for readers. The note saves itself as you write (a pause, leaving the page,
+// the phone hiding it), and the bar says Saving… or Saved where Save was. Without this script the page is the rendered note, and Edit is a
 // textarea that posts, at /edit. A direct visit to /edit (a new tab, or a
 // conflict) still works that way, and a save replaces that history entry with
 // the note. editor.js draws the markdown as you type. The textarea stays in
@@ -564,13 +582,31 @@ function loadEditor(src) {
     let timer;
     const flush = () => { clearTimeout(timer); remember(); };
     let saving = false;
-    // Save, Saving… or Saved, as in the native app.
+    // The last save couldn't reach the server: say so, and retry on a tap,
+    // the next change, or the connection coming back.
+    let failed = false;
+    let autosave;
+    const isDirty = () => norm(text.value) !== norm(serverText) || String(baseInput?.value) !== String(revision);
+    // Saving… or Saved, as in the native app; Not saved · Retry after a failure.
     const showDirty = () => {
       if (!saveButton) return;
-      const dirty = norm(text.value) !== norm(serverText) || String(baseInput?.value) !== String(revision);
-      saveButton.disabled = saving || !dirty;
-      saveButton.textContent = saving ? "Saving…" : dirty ? "Save" : "Saved";
+      const dirty = isDirty();
+      saveButton.classList.toggle("failed", failed && !saving);
+      saveButton.disabled = !(failed && !saving);
+      saveButton.textContent = saving || (dirty && !failed) ? "Saving…" : failed ? "Not saved · Retry" : "Saved";
     };
+    // On the note page, a change saves itself after a pause in the typing.
+    const scheduleSave = (delay = 900) => {
+      if (!inline) return;
+      clearTimeout(autosave);
+      autosave = setTimeout(() => { if (isDirty()) send({}); }, delay);
+    };
+    saveButton?.addEventListener("click", (event) => {
+      event.preventDefault();
+      failed = false;
+      send({});
+    }, { signal });
+    window.addEventListener("online", () => { if (failed) { failed = false; send({}); } }, { signal });
     document.querySelector("[data-discard-draft]")?.addEventListener("click", () => {
       text.value = serverText;
       live?.setValue(serverText);
@@ -597,25 +633,35 @@ function loadEditor(src) {
     text.addEventListener("input", () => {
       clearTimeout(timer);
       timer = setTimeout(remember, 400);
+      failed = false;
       showDirty();
+      scheduleSave();
     }, { signal });
-    // A phone can kill a hidden tab before the pause above has run.
-    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flush(); }, { signal });
-    window.addEventListener("pagehide", flush, { signal });
+    // A phone can kill a hidden tab before the pauses above have run: keep
+    // the draft, and send the note on its way (keepalive outlives the page).
+    const leaving = () => {
+      flush();
+      if (inline && isDirty() && !saving) send({ keepalive: text.value.length < 60000 });
+    };
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") leaving(); }, { signal });
+    window.addEventListener("pagehide", leaving, { signal });
 
     const showSavedNote = () => {
       submitting = true;
       // Same history entry. /edit becomes the note; the note page just reloads.
       location.replace(noteUrl || location.pathname);
     };
-    form.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      if (inline && saving) return;
+    let again = false;
+    async function send({ keepalive = false }) {
+      clearTimeout(autosave);
+      if (inline && saving) { again = true; return; }
       submitting = true;
       live?.flush();
       flush();
       saving = true;
       showDirty();
+      // What this save sends; typing meanwhile is saved by the next one.
+      const sent = text.value;
       let resp;
       try {
         resp = await fetch(form.action, {
@@ -624,12 +670,20 @@ function loadEditor(src) {
           headers: { "X-Requested-With": "fetch" },
           credentials: "same-origin",
           redirect: "manual",
-          signal,
+          keepalive,
+          signal: keepalive ? undefined : signal,
         });
       } catch (err) {
         if (err.name === "AbortError") return;
         submitting = false;
         saving = false;
+        if (inline) {
+          // The draft is kept in this browser; say so and try again later.
+          failed = true;
+          again = false;
+          showDirty();
+          return;
+        }
         form.submit(); // the request never landed; a normal post still works
         return;
       }
@@ -637,13 +691,16 @@ function loadEditor(src) {
       if (resp.status === 204 && inline && resp.headers.get("X-Revision")) {
         // Saved: keep editing, from the revision the server now holds.
         submitting = false;
+        failed = false;
         revision = resp.headers.get("X-Revision");
         form.dataset.revision = revision;
         if (baseInput) baseInput.value = revision;
-        serverText = text.value;
-        store.clear();
+        serverText = sent;
+        if (norm(text.value) === norm(sent)) store.clear();
+        else remember();
         if (draftNote) draftNote.hidden = true;
         showDirty();
+        if (again || isDirty()) { again = false; scheduleSave(0); }
         return;
       }
       if (resp.status === 204) { showSavedNote(); return; }
@@ -662,17 +719,28 @@ function loadEditor(src) {
           return;
         }
       }
+      if (inline && resp.status >= 500) {
+        submitting = false;
+        failed = true;
+        showDirty();
+        return;
+      }
       // Login expired, or something else we don't swap in place.
       showSavedNote();
+    }
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      send({});
     }, { signal });
     window.addEventListener("beforeunload", (event) => {
       flush();
-      if (!submitting && norm(text.value) !== norm(savedText())) { event.preventDefault(); event.returnValue = ""; }
+      const unsaved = !submitting && norm(text.value) !== norm(savedText());
+      if (unsaved || window.vjournalUploading > 0) { event.preventDefault(); event.returnValue = ""; }
     }, { signal });
     document.addEventListener("keydown", (event) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
         event.preventDefault();
-        form.requestSubmit();
+        if (inline) { failed = false; send({}); } else form.requestSubmit();
       }
     }, { signal });
 

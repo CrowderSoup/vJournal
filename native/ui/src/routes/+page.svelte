@@ -6,7 +6,7 @@
   import ListView from '#lib/ListView.svelte';
   import Tree from '#lib/Tree.svelte';
   import { TABS, sidebarMore, tabOf, tabTree, type Tab } from '#lib/tabs.ts';
-  import { ftsQuery } from '#lib/list.ts';
+  import { ftsQuery, newListText } from '#lib/list.ts';
   import { noteHost } from '#lib/host.ts';
   import { opensWithTitle } from '#lib/title.ts';
   import { linksOut, properties } from '#lib/panel.ts';
@@ -212,14 +212,9 @@
       : tabTree(entries, tab, filter),
   );
   const more = $derived(!conflictOnly && sidebarMore(entries, tab, filter));
-  /** Open the drawer on a tab (the bar's buttons, on a phone). */
-  function showTab(next: Tab) {
-    conflictOnly = false;
-    tab = next;
-    drawer = true;
-  }
   /** The rest of this tab, as the empty search does: newest edit first. */
   function showMore() {
+    flushSave();
     file = null;
     browse = tab;
     filters = {
@@ -243,6 +238,7 @@
   const syncInfo = $derived(badge(syncState, status.queued, demo));
   /** Back to the home screen. Unsaved text stays in its draft. */
   function home() {
+    flushSave();
     file = null;
     browse = null;
     filters = { ...NO_FILTERS };
@@ -253,6 +249,59 @@
     backlinks = [];
     loading = false;
     drawer = false;
+  }
+  /** Back from a note or a file: to the results or the home screen it was
+   * opened from, which opening it left as they were. */
+  function closeNote() {
+    flushSave();
+    file = null;
+    opening++;
+    note = null;
+    buffer = '';
+    backlinks = [];
+    loading = false;
+    drawer = false;
+    panel = false;
+  }
+  /** The bar's Notes and Lists: every one, newest edit first, as the web's
+   * Notes and Lists pages. */
+  function browseTab(next: Tab) {
+    tab = next;
+    showMore();
+  }
+  // New, from the bar: a note or a list, by name.
+  let creating = $state<'note' | 'list' | null>(null);
+  let newName = $state('');
+  async function createNew(event: SubmitEvent) {
+    event.preventDefault();
+    const kind = creating;
+    // Names are flat: a slash would be a folder.
+    const name = newName.replace(/[/\\]/g, ' ').trim();
+    if (!kind || !name) return;
+    const path = kind === 'list' ? `Lists/${name}.list` : `Notes/${name}.md`;
+    if (entries.some((entry) => entry.path === path)) {
+      error = `You already have a ${kind} called ${name}.`;
+      return;
+    }
+    error = '';
+    try {
+      await rpc<Note>({
+        method: 'write_note',
+        params: {
+          path,
+          content: kind === 'list' ? newListText(name) : '',
+          if_hash: null,
+        },
+      });
+      creating = null;
+      newName = '';
+      syncState = requested(syncState);
+      await refresh();
+      const made = entries.find((entry) => entry.path === path);
+      if (made) await open(made, true);
+    } catch (cause) {
+      error = describe(cause);
+    }
   }
   /** Search: in the home screen's box when it is showing, else the switcher. */
   function find() {
@@ -308,10 +357,12 @@
   }
   function edit(content: string) {
     buffer = content;
-    if (note) {
-      if (content === note.content) delete drafts[note.path];
-      else drafts[note.path] = { note, buffer: content };
-    }
+    if (!note) return;
+    if (content === note.content) delete drafts[note.path];
+    else drafts[note.path] = { note, buffer: content };
+    if (note.readonly) return;
+    delete failed[note.path];
+    scheduleSave(mode === 'list' ? 0 : 700);
   }
   /** Links and images in the open note, from this computer's vault. */
   function hostFor(path: string) {
@@ -330,7 +381,6 @@
       showTag,
       openExternal,
       attach: (name, blob) => addAttachment(connectedVault, name, blob),
-      problem: (message) => (error = message),
     });
   }
   /** Every note, file and list with a tag, as the web's ?tag= search. */
@@ -341,6 +391,7 @@
   }
   /** An image or a PDF: its preview, its tags, and the notes it's in. */
   async function openFile(entry: Entry) {
+    flushSave();
     drawer = false;
     switcher = false;
     note = null;
@@ -381,6 +432,7 @@
   }
   async function open(entry: Entry, focus = false) {
     if (entry.kind === 'attachment') return void openFile(entry);
+    flushSave();
     file = null;
     focusEditor = focus;
     drawer = false;
@@ -451,39 +503,83 @@
     const entry = entries.find((value) => value.path === note?.path);
     if (entry) {
       delete drafts[entry.path];
+      delete failed[entry.path];
       await open(entry);
     }
   }
-  async function save() {
-    if (!note || note.readonly || !dirty || saving) return;
+  // Notes and lists save themselves: a list change straight away, typing
+  // after a pause, and everything when the note is left or the app hidden.
+  // Unsaved text lives in drafts until the daemon has it, written one at a
+  // time from the hash it was opened at, so nothing is overwritten unseen:
+  // a stale hash is the daemon's conflict, and the text stays here.
+  let saveTimer: ReturnType<typeof setTimeout> | undefined;
+  let again = false;
+  // Paths whose last save failed, and why; edited again, they try again.
+  let failed = $state<Record<string, string>>({});
+  const saveProblem = $derived(note ? (failed[note.path] ?? '') : '');
+  const failedElsewhere = $derived(
+    Object.keys(failed).filter((path) => path !== note?.path).length,
+  );
+  function scheduleSave(delay: number) {
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => void save(), delay);
+  }
+  /** Save what's unsaved now: leaving a note, Ctrl+S, the app going away. */
+  function flushSave() {
+    if (saveTimer) clearTimeout(saveTimer);
+    if (Object.keys(drafts).length) void save();
+  }
+  function retrySave() {
+    failed = {};
+    void save();
+  }
+  async function writeDraft(path: string) {
+    const draft = drafts[path];
+    if (!draft || draft.note.readonly) return;
     const own = session;
-    const path = note.path;
-    const content = buffer;
-    const hash = note.hash;
-    saving = true;
-    error = '';
+    const content = draft.buffer;
     try {
       const saved = await rpc<Note>({
         method: 'write_note',
-        params: { path, content, if_hash: hash },
+        params: { path, content, if_hash: draft.note.hash },
       });
       if (own !== session) return;
+      const latest = drafts[path];
+      if (!latest || latest.buffer === content) delete drafts[path];
+      else drafts[path] = { note: saved, buffer: latest.buffer };
       if (note?.path === path) {
         note = saved;
         remoteChanged = false;
-        if (buffer === content) delete drafts[path];
-        else drafts[path] = { note: saved, buffer };
-      } else if (drafts[path]) {
-        if (drafts[path].buffer === content) delete drafts[path];
-        else drafts[path] = { note: saved, buffer: drafts[path].buffer };
       }
-      await refresh();
+      delete failed[path];
     } catch (cause) {
-      if (own === session)
-        error = describe(cause) + ' — your buffer is still here.';
-    } finally {
-      if (own === session) saving = false;
+      if (own !== session) return;
+      failed[path] = describe(cause);
     }
+  }
+  async function save() {
+    if (saving) {
+      again = true;
+      return;
+    }
+    saving = true;
+    let wrote = false;
+    try {
+      do {
+        again = false;
+        // The open note first, then whatever was left behind.
+        const paths = [
+          ...new Set([note?.path ?? '', ...Object.keys(drafts)]),
+        ].filter((path) => drafts[path] && !(path in failed));
+        for (const path of paths) {
+          await writeDraft(path);
+          wrote = true;
+        }
+      } while (again);
+    } finally {
+      saving = false;
+    }
+    if (wrote) await refresh().catch((cause) => (error = describe(cause)));
   }
   async function sync() {
     error = '';
@@ -610,7 +706,7 @@
     }
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
       event.preventDefault();
-      void save();
+      flushSave();
     }
     if (event.key === 'Escape') {
       if (!note && !switcher) query = '';
@@ -731,6 +827,12 @@
         if (info && !info.mobile) deviceName = 'computer';
         if (info?.signed_in) void connectEmbedded();
       });
+    // A phone can stop a hidden app at any time: save before it does.
+    const hidden = () => {
+      if (document.visibilityState === 'hidden') flushSave();
+    };
+    document.addEventListener('visibilitychange', hidden);
+    window.addEventListener('pagehide', flushSave);
     const unlisten = onQuitRequested((unsaved) => {
       const notes =
         unsaved === 1 ? '1 unsaved note' : `${unsaved} unsaved notes`;
@@ -738,6 +840,9 @@
     });
     return () => {
       void unlisten.then((stop) => stop());
+      document.removeEventListener('visibilitychange', hidden);
+      window.removeEventListener('pagehide', flushSave);
+      if (saveTimer) clearTimeout(saveTimer);
       session++;
       opening++;
       cancel();
@@ -1032,7 +1137,7 @@
   </div>
 {:else}
   <div class="app panelled" class:drawer-open={drawer} class:has-bar={!note}>
-    <nav class="sidebar" aria-label="Notes">
+    <nav class="sidebar" id="sidebar" aria-label="Notes">
       <div class="brand-row">
         <button class="brand" onclick={home}
           ><img src={logo} alt="" />vJournal</button
@@ -1141,10 +1246,8 @@
       {#if note}
         <main class="main">
           <div class="topbar sticky">
-            <button
-              class="round narrow-only"
-              aria-label="Notes"
-              onclick={() => (drawer = true)}><Icon name="sidebar" /></button
+            <button class="round" aria-label="Back" onclick={closeNote}
+              ><Icon name="back" /></button
             >
             <span class="title muted"
               >{folderOf(note.path).at(-1) ?? 'Vault'}</span
@@ -1165,18 +1268,28 @@
                 ><Icon name="pin" /></button
               >{/if}
             {#if note.readonly}<span class="chip copper">Read-only</span
-              >{:else}<button
-                class="btn"
-                onclick={() => void save()}
-                disabled={!dirty || saving}
-                >{saving ? 'Saving…' : dirty ? 'Save' : 'Saved'}</button
+              >{:else if saveProblem}<button
+                class="btn quiet"
+                title={saveProblem}
+                onclick={retrySave}>Not saved · Retry</button
+              >{:else}<span class="save-state" role="status" aria-live="polite"
+                >{dirty || saving ? 'Saving…' : 'Saved'}</span
               >{/if}
           </div>
           {@render messages()}
+          {#if saveProblem}<div class="notice" role="alert">
+              <p>
+                <strong>Couldn't save this yet.</strong>
+                {saveProblem} Your text is still here.
+              </p>
+              <div>
+                <button class="btn quiet" onclick={retrySave}>Try again</button>
+              </div>
+            </div>{/if}
           {#if remoteChanged}<div class="notice" role="status">
               <p>
                 <strong>This note changed somewhere else.</strong> Your text is still
-                here, and saving keeps the version it started from, so nothing is
+                here, and it saves from the version it started from, so nothing is
                 overwritten without a conflict copy.
               </p>
               <div>
@@ -1195,7 +1308,6 @@
               {#if current?.kind === 'list'}<span class="chip"
                   ><Icon name="list" size="sm" />List</span
                 >{/if}
-              {#if dirty}<span class="chip copper">Unsaved</span>{/if}
               {#if current?.role === 'read'}<span class="chip plain"
                   >Shared with you · read-only</span
                 >{:else if current?.role === 'edit'}<span class="chip plain"
@@ -1229,7 +1341,7 @@
                 {entries}
                 host={hostFor(note.path)}
                 onchange={edit}
-                onsave={() => void save()}
+                onsave={flushSave}
               />{/if}{/key}
           <aside
             class="side-panel"
@@ -1306,10 +1418,11 @@
                 </dl>
               </section>{/if}
           </aside>
-          {#if dirtyCount > (dirty ? 1 : 0)}<p class="muted unsaved-elsewhere">
-              {dirtyCount - (dirty ? 1 : 0)} other unsaved
-              {dirtyCount - (dirty ? 1 : 0) === 1 ? 'note' : 'notes'}. Keep this
-              window open until you save them.
+          {#if failedElsewhere}<p class="muted unsaved-elsewhere">
+              {failedElsewhere}
+              {failedElsewhere === 1 ? 'other note' : 'other notes'} couldn't be saved
+              yet.
+              <button class="btn quiet" onclick={retrySave}>Try again</button>
             </p>{/if}
         </main>
       {:else if file}
@@ -1321,7 +1434,7 @@
         {@const canTag = file.role === 'owner' || file.role === 'edit'}
         <main class="main">
           <div class="topbar sticky">
-            <button class="round" aria-label="Back" onclick={home}
+            <button class="round" aria-label="Back" onclick={closeNote}
               ><Icon name="back" /></button
             >
             <span class="title muted"
@@ -1421,6 +1534,22 @@
         <div class="scene home-scene" class:searching={viewing}>
           {#if !viewing}{@render hills()}{/if}
           <main class="main home" class:searching={viewing}>
+            <!-- As the web's home: the menu (Shared, folders, every note)
+                 and settings, where a phone can reach them. -->
+            {#if !viewing}<div class="topbar narrow-only">
+                <button
+                  class="round"
+                  aria-label="Menu"
+                  aria-controls="sidebar"
+                  onclick={() => (drawer = true)}
+                  ><Icon name="sidebar" /></button
+                ><span class="title">Home</span><button
+                  class="round"
+                  aria-label="Settings"
+                  onclick={() => (settings = true)}
+                  ><Icon name="sliders" /></button
+                >
+              </div>{/if}
             {@render messages()}
             <div class="hero">
               {#if !viewing}<h1 class="wordmark">
@@ -1468,12 +1597,31 @@
           </main>
         </div>
         <nav class="bottombar narrow-only" aria-label="App">
-          {#each TABS as t (t.id)}<button
-              aria-label={t.label}
-              onclick={() => showTab(t.id)}
-              ><Icon name={t.icon} size="lg" /></button
-            >{/each}<button aria-label="Search" onclick={find}
-            ><Icon name="search" size="lg" /></button
+          <button aria-current={!viewing ? 'page' : undefined} onclick={home}
+            ><Icon name="home" size="lg" /><span>Home</span></button
+          ><button
+            aria-current={browse === 'notes' && !query.trim()
+              ? 'page'
+              : undefined}
+            onclick={() => browseTab('notes')}
+            ><Icon name="note" size="lg" /><span>Notes</span></button
+          ><button
+            class="new"
+            aria-label="New"
+            onclick={() => {
+              newName = '';
+              creating = 'note';
+            }}><Icon name="plus" size="lg" /></button
+          ><button
+            aria-current={browse === 'lists' && !query.trim()
+              ? 'page'
+              : undefined}
+            onclick={() => browseTab('lists')}
+            ><Icon name="list" size="lg" /><span>Lists</span></button
+          ><button
+            aria-current={viewing && !!query.trim() ? 'page' : undefined}
+            onclick={find}
+            ><Icon name="search" size="lg" /><span>Search</span></button
           >
         </nav>
       {/if}
@@ -1500,6 +1648,51 @@
       /></label
     >
     {@render results()}
+  </dialog>{/if}
+{#if creating}<dialog
+    class="sheet"
+    use:modal
+    oncancel={() => (creating = null)}
+    onclick={(event) => {
+      if (event.target === event.currentTarget) creating = null;
+    }}
+    aria-label="New"
+  >
+    <form class="stack new-sheet" onsubmit={createNew}>
+      <p class="sheet-title">New</p>
+      <div class="tabs" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={creating === 'note'}
+          onclick={() => (creating = 'note')}
+          ><Icon name="note" size="sm" />Note</button
+        ><button
+          type="button"
+          role="tab"
+          aria-selected={creating === 'list'}
+          onclick={() => (creating = 'list')}
+          ><Icon name="list" size="sm" />List</button
+        >
+      </div>
+      <!-- svelte-ignore a11y_autofocus -->
+      <input
+        type="text"
+        bind:value={newName}
+        required
+        maxlength="200"
+        autofocus
+        enterkeyhint="done"
+        aria-label={creating === 'list' ? 'List name' : 'Note name'}
+        placeholder={creating === 'list'
+          ? 'Groceries, packing, chores…'
+          : 'What is it about?'}
+      />
+      {@render messages()}
+      <button class="btn" type="submit"
+        >{creating === 'list' ? 'Start the list' : 'Start writing'}</button
+      >
+    </form>
   </dialog>{/if}
 {#if settings}<dialog
     class="sheet"

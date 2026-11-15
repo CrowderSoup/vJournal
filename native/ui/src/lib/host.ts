@@ -19,26 +19,21 @@ export interface HostDeps {
   openExternal: (url: string) => void;
   // Keep a photo or a PDF in the vault; resolves to the name it got.
   attach?: (name: string, file: Blob) => Promise<string>;
-  // A file that couldn't be added, in words for the person.
-  problem?: (message: string) => void;
 }
 
 export function noteHost(deps: HostDeps): NoteHost {
   const resolve = (target: string) =>
     new LinkResolver(deps.paths()).resolve(target.split('#')[0], deps.source);
   return {
-    async upload(files) {
-      const embeds: string[] = [];
-      if (!deps.attach) return embeds;
-      for (const file of files) {
-        try {
-          embeds.push(`![[${await deps.attach(attachName(file.name), file)}]]`);
-        } catch (cause) {
-          const why = cause instanceof Error ? cause.message : String(cause);
-          deps.problem?.(`${file.name}: ${why.replace(/^\d+: /, '')}`);
-        }
+    // The file goes into this device's vault straight away; sync uploads it.
+    async upload(file) {
+      if (!deps.attach) throw new Error("This app can't keep files here.");
+      try {
+        return `![[${await deps.attach(attachName(file.name), file)}]]`;
+      } catch (cause) {
+        const why = cause instanceof Error ? cause.message : String(cause);
+        throw new Error(why.replace(/^\d+: /, ''));
       }
-      return embeds;
     },
     imageUrl(target) {
       const path = resolve(target);
