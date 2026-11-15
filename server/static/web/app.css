@@ -49,16 +49,7 @@ html.drawer-open { overflow: hidden; }
 .topbar .spacer { flex: 1; }
 
 /* the floating bar */
-.bottombar {
-  position: fixed; left: 50%; bottom: var(--bar-gap); z-index: 30; transform: translateX(-50%);
-  width: min(320px, calc(100vw - 2 * var(--gutter))); height: var(--bar-h); border-radius: 32px;
-  display: flex; align-items: center; justify-content: space-around; padding: 0 8px;
-  background: var(--glass); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
-  border: 1px solid var(--line); box-shadow: var(--shadow-md);
-}
-.bottombar a, .bottombar button { width: 48px; height: 48px; border-radius: 50%; border: 0; background: transparent; display: grid; place-items: center; color: var(--ink); cursor: pointer; }
-.bottombar [aria-current="page"] { color: var(--teal); background: var(--teal-soft); }
-.bottombar .new { background: var(--teal); color: var(--on-teal); box-shadow: var(--shadow-sm); }
+/* .bottombar is shared: packages/theme/components.css. */
 html.kb .bottombar { display: none; }
 
 /* --- sidebar contents -------------------------------------------------------- */
@@ -346,3 +337,8 @@ input[type=file]::file-selector-button:hover { border-color: var(--teal); color:
 /* The share page: what's about to be added. */
 .share-previews { display: flex; flex-wrap: wrap; gap: 8px; }
 .share-previews img { width: 88px; height: 88px; object-fit: cover; border-radius: 12px; border: 1px solid var(--line); }
+html.js .nojs-only { display: none; }
+
+/* Tab pages (Notes, Lists, Shared) are reached from the bar: no Back, the
+   title where Back was. */
+.topbar .title.tab { text-align: left; font-size: 1.45rem; font-weight: 800; letter-spacing: -0.02em; }

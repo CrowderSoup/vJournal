@@ -20,6 +20,7 @@ shared with the web app: change them there, never copy them into ui. Fonts, colo
 editor styling, icons and the logo are ../packages/theme, also shared; ui/src/app.css is
 only the app's own layout and components.
 SvelteKit3 config is in ui/vite.config.ts, #lib subpath imports, TypeScript6.
-Never use export-let/$: legacy reactivity. Keep dirty buffers and exact CAS hashes;
-no implicit autosave/reload over edits. Mock browser state is memory-only, not real sync.
+Never use export-let/$: legacy reactivity. Notes and lists save themselves (no Save
+button): unsaved text stays in drafts until the daemon has it, written from its exact CAS
+hash, so a save never overwrites someone else's edit; never reload over unsaved text. Mock browser state is memory-only, not real sync.
 src-tauri is excluded/standalone, Rust>=1.90; see its README before native claims.

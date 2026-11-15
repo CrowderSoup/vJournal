@@ -235,7 +235,20 @@ def test_the_drawer_and_the_bar_have_the_tabs_and_no_folders(me, aaron):
     for url in ("/notes/", "/lists/", "/shared/"):
         assert f'href="{url}"' in drawer, url
     bar = page.split('class="bottombar"')[1].split("</nav>")[0]
-    assert 'href="/notes/" aria-label="Notes" aria-current="page"' in bar  # a note is on the Notes tab
+    assert 'href="/notes/" aria-current="page"' in bar  # a note is on the Notes tab
+    # Home is in the bar, and every button but New says what it is.
+    for name in ("Home", "Notes", "Lists", "Search"):
+        assert f"<span>{name}</span>" in bar, name
+    assert 'href="/" aria-current' not in bar
+
+
+def test_tab_pages_have_no_back(me):
+    # Notes, Lists and Shared are reached from the bar; Back there went
+    # somewhere different each time.
+    for url in ("/notes/", "/lists/", "/shared/"):
+        page = me.get(url).content.decode()
+        topbar = page.split('class="topbar"')[1].split("</div>")[0]
+        assert "data-back" not in topbar, url
 
 
 def drawer_panel(page: str, tab: str) -> str:

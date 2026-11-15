@@ -4,7 +4,7 @@
   <div class="topbar">
     <a class="round" href="{{ back_url }}" data-back aria-label="Back"><svg class="i"><use href="#i-back"/></svg></a>
     <span class="title muted" style="font-weight:600">{% if crumbs %}{{ crumbs|last|first }}{% else %}Notes{% endif %}</span>
-    {% if can_edit %}<a class="round" href="{% url 'note-edit' entry.file.id %}" data-edit aria-label="Edit" accesskey="e"><svg class="i"><use href="#i-edit"/></svg></a><button class="btn" type="submit" form="editor" data-save disabled hidden>Saved</button>{% endif %}
+    {% if can_edit %}<a class="round" href="{% url 'note-edit' entry.file.id %}" data-edit aria-label="Edit" accesskey="e"><svg class="i"><use href="#i-edit"/></svg></a><button class="save-state" type="button" data-save disabled hidden aria-live="polite">Saved</button>{% endif %}
     <button class="round" type="button" data-panel-toggle aria-controls="side-panel" aria-expanded="false" aria-label="Links, properties and notes like this" hidden><svg class="i"><use href="#i-panel"/></svg></button>
     <details class="sheet">
       <summary class="round" aria-label="About this note"><svg class="i"><use href="#i-more"/></svg></summary>

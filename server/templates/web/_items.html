@@ -33,10 +33,10 @@
                       </form>
                     {% endif %}
                   </div>
-                  <form method="post" action="{% url 'list-op' state.file.id %}" data-op class="stack">
+                  <form method="post" action="{% url 'list-op' state.file.id %}" data-op data-autosave class="stack">
                     {% csrf_token %}<input type="hidden" name="op" value="rename"><input type="hidden" name="id" value="{{ item.id }}">
                     <textarea name="text" required maxlength="500" rows="2" enterkeyhint="done" aria-label="Item text" data-oneline data-autofocus>{{ item.text }}</textarea>
-                    <button class="btn" type="submit">Save</button>
+                    <button class="btn nojs-only" type="submit">Save</button>
                   </form>
                   <form method="post" action="{% url 'list-op' state.file.id %}" data-op class="stack">
                     {% csrf_token %}<input type="hidden" name="op" value="move"><input type="hidden" name="id" value="{{ item.id }}">

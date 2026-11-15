@@ -1,7 +1,7 @@
 {% with here=request.path %}<nav class="bottombar" aria-label="App">
-  <a href="{% url 'notes' %}" aria-label="Notes"{% if here == '/notes/' or here|slice:':3' == '/n/' or here == '/tags/' or here == '/today' %} aria-current="page"{% endif %}><svg class="i lg"><use href="#i-note"/></svg></a>
-  <a href="{% url 'lists' %}" aria-label="Lists"{% if here == '/lists/' or here|slice:':3' == '/l/' %} aria-current="page"{% endif %}><svg class="i lg"><use href="#i-list"/></svg></a>
+  <a href="{% url 'home' %}"{% if here == '/' or here == '/shared/' or here|slice:':7' == '/share/' or here == '/pins/' %} aria-current="page"{% endif %}><svg class="i lg"><use href="#i-home"/></svg><span>Home</span></a>
+  <a href="{% url 'notes' %}"{% if here == '/notes/' or here|slice:':3' == '/n/' or here == '/tags/' or here == '/today' %} aria-current="page"{% endif %}><svg class="i lg"><use href="#i-note"/></svg><span>Notes</span></a>
   <a class="new" href="{% url 'new' %}" aria-label="New"><svg class="i lg"><use href="#i-plus"/></svg></a>
-  <a href="{% url 'shared' %}" aria-label="Shared"{% if here == '/shared/' or here|slice:':7' == '/share/' %} aria-current="page"{% endif %}><svg class="i lg"><use href="#i-people"/></svg></a>
-  <a href="{% url 'search' %}" aria-label="Search"{% if here == '/search/' %} aria-current="page"{% endif %}><svg class="i lg"><use href="#i-search"/></svg></a>
+  <a href="{% url 'lists' %}"{% if here == '/lists/' or here|slice:':3' == '/l/' %} aria-current="page"{% endif %}><svg class="i lg"><use href="#i-list"/></svg><span>Lists</span></a>
+  <a href="{% url 'search' %}"{% if here == '/search/' %} aria-current="page"{% endif %}><svg class="i lg"><use href="#i-search"/></svg><span>Search</span></a>
 </nav>{% endwith %}

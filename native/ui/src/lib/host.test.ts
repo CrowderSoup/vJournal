@@ -50,8 +50,7 @@ describe('the app answers the editor from the local vault', () => {
 });
 
 describe('attaching from the editor', () => {
-  it('names files, embeds what was kept, and reports the rest', async () => {
-    const problems: string[] = [];
+  it('names a file, embeds what was kept, and says why it was not', async () => {
     const host = noteHost({
       source: 'Notes/Plan.md',
       paths: () => [],
@@ -64,13 +63,13 @@ describe('attaching from the editor', () => {
         if (name.endsWith('.txt')) throw new Error('422: not a photo');
         return name === 'beach.jpg' ? 'beach 2.jpg' : name;
       },
-      problem: (m) => problems.push(m),
     });
-    const embeds = await host.upload!([
-      new File(['x'], 'beach.jpg'),
-      new File(['y'], 'notes.txt'),
-    ]);
-    expect(embeds).toEqual(['![[beach 2.jpg]]']);
-    expect(problems).toEqual(['notes.txt: not a photo']);
+    const progress = () => {};
+    expect(await host.upload!(new File(['x'], 'beach.jpg'), progress)).toBe(
+      '![[beach 2.jpg]]',
+    );
+    await expect(
+      host.upload!(new File(['y'], 'notes.txt'), progress),
+    ).rejects.toThrow(/^not a photo$/);
   });
 });
