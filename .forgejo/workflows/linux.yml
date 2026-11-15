@@ -1,13 +1,16 @@
 name: linux
 
-# Builds the desktop app for Linux (aarch64) and publishes it to this Forgejo's
-# Arch package repository, so a computer set up as in
-# native/packaging/arch/README.md updates it with `sudo pacman -Syu`.
+# Builds the desktop app for Linux and publishes it to this Forgejo's Arch
+# package repository, so a computer set up as in native/packaging/arch/README.md
+# updates it with `sudo pacman -Syu`. pacman picks its architecture's build.
 #
-# On the MacBook runner's docker-arm64 label (Linux in Docker on Apple
-# silicon), so like macos.yml it runs only while the laptop is awake. Debian
-# builds the binary (glibc 2.36, older than any current Arch) and Debian's
-# makepkg packs it; the PKGBUILD packs the binary rather than building it.
+# - x86_64 on the NUC (docker-amd64, as android.yml).
+# - aarch64 on the MacBook runner's docker-arm64 label (Linux in Docker on
+#   Apple silicon), so like macos.yml it waits while the laptop sleeps.
+#
+# Debian builds the binary (glibc 2.36, older than any current Arch) and
+# Debian's makepkg packs it; the PKGBUILD packs the binary rather than
+# building it.
 on:
   push:
     branches: [main]
@@ -25,7 +28,15 @@ on:
 
 jobs:
   arch:
-    runs-on: docker-arm64
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - carch: x86_64
+            runner: docker-amd64
+          - carch: aarch64
+            runner: docker-arm64
+    runs-on: ${{ matrix.runner }}
     container:
       image: node:24-bookworm
     timeout-minutes: 90
@@ -35,11 +46,12 @@ jobs:
       VJ_VERSION: 0.1.${{ github.run_number }}
       # The Arch repository's name: pacman.conf's [vjournal] section.
       ARCH_REPO: vjournal
+      CARCH: ${{ matrix.carch }}
     steps:
       - uses: actions/checkout@v4
       - name: Install the build tools
         run: |
-          test "$(uname -m)" = aarch64 || { echo "expected an aarch64 runner"; exit 1; }
+          test "$(uname -m)" = "$CARCH" || { echo "expected an $CARCH runner, got $(uname -m)"; exit 1; }
           apt-get update
           apt-get install -y --no-install-recommends \
             build-essential curl file pkg-config libssl-dev \
@@ -64,7 +76,7 @@ jobs:
           cp native/packaging/arch/PKGBUILD native/packaging/arch/vjournal.desktop "$work"/
           cp native/src-tauri/target/release/vj-desktop native/src-tauri/icons/icon.png "$work"/
           chown -R builder "$work"
-          su builder -c "cd '$work' && CARCH=aarch64 VJ_VERSION='$VJ_VERSION' \
+          su builder -c "cd '$work' && CARCH='$CARCH' VJ_VERSION='$VJ_VERSION' \
             VJ_BINARY='$work/vj-desktop' VJ_ICON='$work/icon.png' \
             makepkg --nodeps --config '$PWD/native/packaging/arch/makepkg.conf'"
           mkdir -p dist
@@ -73,7 +85,7 @@ jobs:
           sha256sum dist/*.pkg.tar.zst
       - uses: actions/upload-artifact@v3
         with:
-          name: vjournal-linux-arch
+          name: vjournal-linux-arch-${{ matrix.carch }}
           path: dist/*.pkg.tar.zst
       - name: Publish to the Arch repository
         env:

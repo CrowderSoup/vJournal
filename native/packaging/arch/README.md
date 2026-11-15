@@ -5,8 +5,9 @@ main that touches it and publishes it to this Forgejo's Arch repository as
 `vjournal` 0.1.<run number>. A computer set up once, as below, then gets new
 builds with the rest of the system: `sudo pacman -Syu`.
 
-Only aarch64 is built today (the MacBook runner's Docker). An x86_64 computer
-would need a second job on an amd64 runner.
+It's built for x86_64 (on the NUC) and aarch64 (on the MacBook runner's
+Docker, so that one waits while the laptop sleeps); pacman picks the one for
+the computer.
 
 ## Set up once
 
