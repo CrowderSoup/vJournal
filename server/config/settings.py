@@ -24,6 +24,11 @@ CSRF_TRUSTED_ORIGINS = env("CSRF_TRUSTED_ORIGINS")
 # The OAuth issuer is PUBLIC_URL/o and the MCP endpoint is PUBLIC_URL/mcp.
 PUBLIC_URL = env("PUBLIC_URL", default="http://localhost:8000").rstrip("/")
 MCP_RESOURCE_URL = f"{PUBLIC_URL}/mcp"
+# A writing MCP tool waits this long for a lock (native sync's clock, a
+# list's row) before telling the agent to try again, well inside a client's
+# own timeout. A tool call this slow or slower is logged with its name.
+MCP_LOCK_TIMEOUT_SECONDS = env.float("MCP_LOCK_TIMEOUT_SECONDS", default=10)
+MCP_SLOW_TOOL_SECONDS = env.float("MCP_SLOW_TOOL_SECONDS", default=5)
 
 # kamal-proxy terminates TLS and sets X-Forwarded-Proto.
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
