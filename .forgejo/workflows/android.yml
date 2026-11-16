@@ -32,6 +32,9 @@ jobs:
       CMDLINE_TOOLS_SHA256: 2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258
       NDK_VERSION: 27.2.12479018
       BUILD_TOOLS: 35.0.0
+      # GlitchTip DSN, compiled into the app (src-tauri/src/telemetry.rs).
+      # Empty builds an app that reports nothing.
+      VJ_SENTRY_DSN: ${{ secrets.VJ_SENTRY_DSN }}
       RUST_TOOLCHAIN: 1.99.1
       # Matches ui's @tauri-apps/cli. The cargo-installed CLI, because the
       # Android project records the command it was generated with and Gradle

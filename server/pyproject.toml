@@ -17,6 +17,7 @@ dependencies = [
     "mdit-py-plugins>=0.4",
     "pgvector>=0.5.1",
     "fastembed>=0.9.1",
+    "sentry-sdk[django]>=2.75",
 ]
 
 [dependency-groups]

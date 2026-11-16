@@ -9,6 +9,7 @@
     "@codemirror/commands": "6.11.1",
     "@codemirror/state": "6.7.6",
     "@codemirror/view": "6.43.15",
+    "@sentry/browser": "11.10.0",
     "@vjournal/editor": "*",
     "@vjournal/list": "*",
     "@vjournal/theme": "*"

@@ -40,6 +40,9 @@ jobs:
     env:
       # As android.yml: the Tauri shell needs Rust >= 1.90.
       RUST_TOOLCHAIN: 1.99.1
+      # GlitchTip DSN, compiled into the app (src-tauri/src/telemetry.rs).
+      # Empty builds an app that reports nothing.
+      VJ_SENTRY_DSN: ${{ secrets.VJ_SENTRY_DSN }}
     steps:
       - uses: actions/checkout@v4
       - name: Check the Mac

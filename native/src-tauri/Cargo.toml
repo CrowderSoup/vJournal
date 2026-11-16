@@ -26,6 +26,9 @@ vj-ipc = { path = "../crates/vj-ipc" }
 vj-daemon = { path = "../crates/vj-daemon" }
 vj-model = { path = "../crates/vj-model" }
 tauri-plugin-opener = "=2.7.2"
+# Crash and error reports (src/telemetry.rs). ureq with rustls: a blocking
+# sender on its own thread, so no second async runtime or TLS stack.
+sentry = { version = "=0.49.3", default-features = false, features = ["backtrace", "contexts", "panic", "ureq", "rustls"] }
 
 # The tray app on computers: one instance, optionally started at login.
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]

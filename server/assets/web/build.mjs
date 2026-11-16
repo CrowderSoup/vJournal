@@ -36,6 +36,18 @@ await esbuild.build({
   target: ["es2022"],
 });
 
+// telemetry.js: browser errors and traces to GlitchTip, loaded only when
+// SENTRY_BROWSER_DSN is set (templates/base.html).
+await esbuild.build({
+  entryPoints: ["src/telemetry.js"],
+  bundle: true,
+  format: "iife",
+  outfile: `${web}/telemetry.js`,
+  minify: true,
+  legalComments: "none",
+  target: ["es2022"],
+});
+
 // theme.css: fonts, tokens and the editor's look in one request. The fonts
 // land beside it under their own names; Django's manifest storage hashes them.
 await esbuild.build({
