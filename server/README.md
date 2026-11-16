@@ -229,3 +229,17 @@ uv run pytest
 
 Tests run on SQLite by default. Set `DATABASE_URL` to a Postgres database to
 also run the test that needs real row locks (CI does).
+
+The browser tests (`apps/web/tests/browser/`) drive a headless Chromium
+against the real ASGI app under uvicorn: note editing and autosave, lists,
+and live updates between two devices. They skip until Chromium is installed:
+
+```sh
+uv run playwright install chromium
+uv run pytest -m browser          # only these; -m "not browser" leaves them out
+uv run pytest -m browser --headed # watch them
+```
+
+CI installs Chromium and sets `VJ_REQUIRE_BROWSER=1`, so there they fail
+rather than skip. A UI bug fix should come with one of these when a
+Django test can't see the bug.

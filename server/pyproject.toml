@@ -25,9 +25,13 @@ dev = [
     "httpx>=0.28",
     "pytest>=8.3",
     "pytest-django>=4.9",
+    "pytest-playwright>=0.10.0",
 ]
 
 [tool.pytest.ini_options]
 DJANGO_SETTINGS_MODULE = "config.test_settings"
 python_files = ["test_*.py"]
 pythonpath = ["."]
+markers = [
+    "browser: drives a headless Chromium (apps/web/tests/browser/conftest.py)",
+]
