@@ -99,3 +99,17 @@ def test_a_page_error_names_the_signed_in_user(client, settings, sent):
     assert event["user"] == {"id": str(user.pk), "username": "avery"}
     assert event["tags"]["component"] == "web"
     assert "cookies" not in event.get("request", {})
+
+
+@pytest.mark.django_db
+def test_pages_load_the_browser_sdk_only_with_a_dsn(client, monkeypatch, sent):
+    user = User.objects.create_user("avery")
+    client.force_login(user)
+    monkeypatch.delenv("SENTRY_BROWSER_DSN", raising=False)
+    assert b"telemetry.js" not in client.get("/").content
+
+    monkeypatch.setenv("SENTRY_BROWSER_DSN", "https://pub@errors.example.test/2")
+    page = client.get("/").content.decode()
+    assert 'data-dsn="https://pub@errors.example.test/2"' in page
+    # The page load continues this request's trace.
+    assert '<meta name="sentry-trace" content="' in page

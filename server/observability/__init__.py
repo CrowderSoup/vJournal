@@ -152,3 +152,22 @@ class TraceIdFilter(logging.Filter):
         span = sentry_sdk.get_current_span()
         record.trace_id = span.trace_id if span is not None else "-"
         return True
+
+
+def browser_context(request) -> dict[str, Any]:
+    """Template context for templates/base.html: the browser SDK's settings,
+    and this request's trace so the page load joins it. Empty (no script)
+    unless SENTRY_BROWSER_DSN is set."""
+    dsn = os.environ.get("SENTRY_BROWSER_DSN", "").strip()
+    if not dsn:
+        return {}
+    return {
+        "telemetry": {
+            "dsn": dsn,
+            "release": os.environ.get("SENTRY_RELEASE", ""),
+            "environment": os.environ.get("SENTRY_ENVIRONMENT", "production"),
+            "traceparent": sentry_sdk.get_traceparent() or "",
+            "baggage": sentry_sdk.get_baggage() or "",
+        }
+    }
+

@@ -77,3 +77,6 @@ env:
     - POCKET_ID_CLIENT_SECRET
     # GlitchTip DSN for the "vjournal" project (errors.crowder.cloud)
     - SENTRY_DSN
+    # ... and for "vjournal-web", the browser. Public once on a page, but set
+    # the same way.
+    - SENTRY_BROWSER_DSN

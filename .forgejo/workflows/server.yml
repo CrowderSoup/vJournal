@@ -73,6 +73,7 @@ jobs:
       POCKET_ID_CLIENT_SECRET: ${{ secrets.POCKET_ID_CLIENT_SECRET }}
       # Optional: empty sends nothing to GlitchTip.
       SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
+      SENTRY_BROWSER_DSN: ${{ secrets.SENTRY_BROWSER_DSN }}
     steps:
       - uses: actions/checkout@v4
       - name: Install Kamal and the Docker CLI
@@ -121,6 +122,7 @@ jobs:
           POCKET_ID_CLIENT_ID=$POCKET_ID_CLIENT_ID
           POCKET_ID_CLIENT_SECRET=$POCKET_ID_CLIENT_SECRET
           SENTRY_DSN=$SENTRY_DSN
+          SENTRY_BROWSER_DSN=$SENTRY_BROWSER_DSN
           SECRETS
       - name: Deploy
         run: kamal deploy
