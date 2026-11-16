@@ -37,6 +37,8 @@ jobs:
     env:
       # Postgres, so the row-lock test runs too.
       DATABASE_URL: postgres://postgres:postgres@postgres:5432/vjournal
+      # Fail, rather than skip, the browser tests if Chromium didn't install.
+      VJ_REQUIRE_BROWSER: "1"
     steps:
       - uses: actions/checkout@v4
       - name: Install uv
@@ -44,6 +46,9 @@ jobs:
           curl -LsSf https://astral.sh/uv/0.12.24/install.sh | sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - run: uv sync --locked
+      # For the browser tests (apps/web/tests/browser/), with the system
+      # libraries it needs.
+      - run: uv run playwright install --with-deps chromium
       - run: uv run python manage.py makemigrations --check --dry-run
       - run: uv run pytest -q -rs
 
