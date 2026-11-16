@@ -71,6 +71,8 @@ jobs:
       FILE_STORE_S3_SECRET_ACCESS_KEY: ${{ secrets.FILE_STORE_S3_SECRET_ACCESS_KEY }}
       POCKET_ID_CLIENT_ID: ${{ secrets.POCKET_ID_CLIENT_ID }}
       POCKET_ID_CLIENT_SECRET: ${{ secrets.POCKET_ID_CLIENT_SECRET }}
+      # Optional: empty sends nothing to GlitchTip.
+      SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
     steps:
       - uses: actions/checkout@v4
       - name: Install Kamal and the Docker CLI
@@ -118,6 +120,7 @@ jobs:
           FILE_STORE_S3_SECRET_ACCESS_KEY=$FILE_STORE_S3_SECRET_ACCESS_KEY
           POCKET_ID_CLIENT_ID=$POCKET_ID_CLIENT_ID
           POCKET_ID_CLIENT_SECRET=$POCKET_ID_CLIENT_SECRET
+          SENTRY_DSN=$SENTRY_DSN
           SECRETS
       - name: Deploy
         run: kamal deploy

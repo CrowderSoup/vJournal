@@ -61,6 +61,7 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "observability.UserMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
     "allauth.account.middleware.AccountMiddleware",
@@ -232,3 +233,26 @@ NATIVE_SYNC_RESOURCE_URL = f"{PUBLIC_URL}/api/sync"
 OAUTH2_PROVIDER["OAUTH_DEVICE_VERIFICATION_URI"] = f"{PUBLIC_URL}/o/device/"
 
 OAUTH2_PROVIDER["OAUTH2_VALIDATOR_CLASS"] = "apps.accounts.oauth.OAuth2Validator"
+
+# Logs to stdout, each line with the trace id GlitchTip shows for its request
+# ("-" outside one), so `kamal app logs | grep <id>` finds a request.
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "filters": {"trace_id": {"()": "observability.TraceIdFilter"}},
+    "formatters": {
+        "plain": {"format": "{levelname} {asctime} {name} trace={trace_id} {message}", "style": "{"},
+    },
+    "handlers": {
+        "console": {"class": "logging.StreamHandler", "formatter": "plain", "filters": ["trace_id"]},
+    },
+    # Libraries (boto, httpx) stay at WARNING; vJournal's own code says more.
+    "root": {"handlers": ["console"], "level": "WARNING"},
+    "loggers": {"apps": {"level": "INFO"}},
+}
+
+# Error tracking, request tracing, and logs to GlitchTip (observability/).
+# Off without SENTRY_DSN.
+import observability  # noqa: E402
+
+observability.init("web")

@@ -19,6 +19,7 @@ import unicodedata
 from functools import wraps
 
 from asgiref.sync import sync_to_async
+import observability
 from django.conf import settings
 from django.contrib.auth.decorators import login_not_required
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -114,6 +115,7 @@ def api(view):
         if not settings.NATIVE_SYNC_ENABLED:
             return JsonResponse({"error": "native sync is not enabled"}, status=503)
         user = oauth_user(request)
+        observability.set_user(user)
         if user is None:
             return JsonResponse(
                 {"error": "valid scoped OAuth bearer required"},

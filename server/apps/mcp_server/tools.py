@@ -20,6 +20,7 @@ import datetime
 import uuid
 from functools import wraps
 
+import sentry_sdk
 from asgiref.sync import sync_to_async
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -33,6 +34,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
+import observability
 from apps.files import daily, editing, exporting, item_notes, listfmt, services, sharing
 from apps.files import notefmt, permissions, reading
 from apps.files import tags as file_tags
@@ -105,7 +107,10 @@ def tool(annotations: ToolAnnotations):
             # would share (see DjangoTokenVerifier.verify_token): one slow
             # search or export shouldn't stall everyone else's calls. Each call
             # does all its work, transaction included, in that one thread.
-            return await sync_to_async(_call, thread_sensitive=False)(fn, args, kwargs)
+            # The span (observability/) wraps the thread hop, so the tool's SQL
+            # nests under it in the trace.
+            with sentry_sdk.start_span(op="mcp.tool", name=fn.__name__):
+                return await sync_to_async(_call, thread_sensitive=False)(fn, args, kwargs)
 
         # MCPServer reads the signature and docstring; hide the user parameter.
         import inspect
@@ -131,6 +136,7 @@ def _call(fn, args, kwargs):
 
 def _run(fn, args, kwargs):
     user = current_user()
+    observability.set_user(user)
     try:
         # One transaction per tool call: a tool that does two things (create a
         # folder, then share it) does both or neither.
@@ -153,6 +159,13 @@ def _run(fn, args, kwargs):
         raise ToolError("; ".join(exc.messages)) from None
     except PermissionDenied as exc:
         raise ToolError(str(exc) or "You don't have permission to do that.") from None
+    except ToolError:
+        raise
+    except Exception:
+        # A bug, not a mistake the agent can fix. The MCP server turns it into
+        # an error result, so nothing else would report it.
+        sentry_sdk.capture_exception()
+        raise
 
 
 def _list_result(user, state) -> dict:

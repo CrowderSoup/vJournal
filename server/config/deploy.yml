@@ -61,6 +61,10 @@ env:
     # /api/devices). Writes reconcile only what they touch (#42); the deploy's
     # reconcile_native_sync step catches up the rest.
     NATIVE_SYNC_ENABLED: "true"
+    # GlitchTip (observability/): errors, traces, logs. SENTRY_DSN is a
+    # secret; with it empty nothing is sent. The release is the deployed commit.
+    SENTRY_ENVIRONMENT: production
+    SENTRY_RELEASE: vjournal@<%= `git rev-parse --short=12 HEAD`.strip %>
   secret:
     - SECRET_KEY
     # postgres://vjournal:<url-encoded pw>@<cluster>:25060/vjournal?sslmode=require
@@ -71,3 +75,5 @@ env:
     # The vJournal OIDC client in Pocket ID
     - POCKET_ID_CLIENT_ID
     - POCKET_ID_CLIENT_SECRET
+    # GlitchTip DSN for the "vjournal" project (errors.crowder.cloud)
+    - SENTRY_DSN
