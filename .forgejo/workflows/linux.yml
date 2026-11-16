@@ -47,6 +47,9 @@ jobs:
       # The group in the Arch repository; pacman.conf's Server URL names it.
       ARCH_REPO: vjournal
       CARCH: ${{ matrix.carch }}
+      # GlitchTip DSN, compiled into the app (src-tauri/src/telemetry.rs).
+      # Empty builds an app that reports nothing.
+      VJ_SENTRY_DSN: ${{ secrets.VJ_SENTRY_DSN }}
     steps:
       - uses: actions/checkout@v4
       - name: Install the build tools

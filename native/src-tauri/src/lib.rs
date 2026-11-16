@@ -1,6 +1,7 @@
 mod attach;
 mod embedded;
 mod images;
+mod telemetry;
 #[cfg(desktop)]
 mod tray;
 
@@ -137,6 +138,8 @@ const HIDDEN: &str = "--hidden";
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Off unless built with VJ_SENTRY_DSN; held until the app exits.
+    let _telemetry = telemetry::init();
     let builder = tauri::Builder::default();
     // Computers: one app per person, living in the tray. Launching it again
     // brings back the window instead of starting a second engine.
@@ -180,6 +183,7 @@ pub fn run() {
             embedded::embedded_start,
             embedded::embedded_login,
             embedded::embedded_set_folder,
+            telemetry::report_ui_error,
             #[cfg(desktop)]
             tray::set_unsaved,
             #[cfg(desktop)]

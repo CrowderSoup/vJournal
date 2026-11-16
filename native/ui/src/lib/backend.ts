@@ -133,3 +133,10 @@ export async function addAttachment(
     throw failure(error);
   }
 }
+
+/** An error the app didn't handle, for the app process to report
+ * (src-tauri/src/telemetry.rs). Nothing happens outside the native app. */
+export function reportError(message: string, stack: string | undefined) {
+  if (native())
+    void invoke('report_ui_error', { message, stack }).catch(() => {});
+}
