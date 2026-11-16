@@ -22,9 +22,12 @@ import sentry_sdk
 from asgiref.sync import iscoroutinefunction, markcoroutinefunction
 from sentry_sdk.integrations.mcp import MCPIntegration
 
-# Polled health checks, and live-update streams that stay open for minutes:
-# tracing them would bury the requests that matter.
-_UNTRACED = re.compile(r"^/(healthz|favicon\.ico)$|^/l/[0-9a-f-]+/events$")
+# Polled health checks, static files (whitenoise), the service worker, and
+# streams that stay open for minutes (a list's live updates, the native app's
+# sync stream): tracing them would bury the requests that matter.
+_UNTRACED = re.compile(
+    r"^/(healthz|favicon\.ico|sw\.js)$|^/static/|^/l/[0-9a-f-]+/events$|^/api/sync/stream/?$"
+)
 
 # Our own services; trace headers are never sent anywhere else (S3, Pocket ID).
 _DEFAULT_TRACE_TARGETS = [r"^https://vjournal\.crowdersoup\.com", r"^http://(localhost|127\.0\.0\.1)(:\d+)?/"]

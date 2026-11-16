@@ -41,6 +41,10 @@ def test_health_checks_and_live_streams_are_not_traced():
     sample = observability.traces_sampler
     assert sample({"asgi_scope": {"path": "/healthz"}}) == 0.0
     assert sample({"asgi_scope": {"path": "/l/0b0e7a5c-1f0e-4a8e-9a43-3c1d1b1e2f3a/events"}}) == 0.0
+    assert sample({"asgi_scope": {"path": "/static/web/app.93b19f53.js"}}) == 0.0
+    assert sample({"asgi_scope": {"path": "/sw.js"}}) == 0.0
+    assert sample({"asgi_scope": {"path": "/api/sync/stream"}}) == 0.0
+    assert sample({"asgi_scope": {"path": "/api/sync/changes"}}) == 1.0
     assert sample({"asgi_scope": {"path": "/notes/Groceries"}}) == 1.0
     assert sample({"parent_sampled": True, "asgi_scope": {"path": "/healthz"}}) == 1.0
 
