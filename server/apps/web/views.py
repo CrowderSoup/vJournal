@@ -608,7 +608,10 @@ def today(request):
     except (ValidationError, PermissionDenied) as exc:
         messages.error(request, _message(exc))
         return redirect("notes")
-    return redirect("note", file_id=file.id)
+    # Made just now: open it to write, like a new note, with the cursor at
+    # the end of whatever the template put in.
+    url = reverse("note", kwargs={"file_id": file.id})
+    return redirect(f"{url}?edit=1" if created else url)
 
 
 @login_required

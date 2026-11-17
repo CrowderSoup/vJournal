@@ -199,9 +199,10 @@ def test_no_note_today_makes_one_from_the_template(me, aaron):
     now = timezone.localdate()
     location = me.get("/today")["Location"]
     made = File.objects.get(owner=aaron, name=f"{now:%Y-%m-%d}.md", deleted_at__isnull=True)
-    assert location == f"/n/{made.id}/" and made.path == f"{now:%Y-%m-%d}.md"
+    # Just made, so it opens to write; after that, to read.
+    assert location == f"/n/{made.id}/?edit=1" and made.path == f"{now:%Y-%m-%d}.md"
     assert get_store().get(made.storage_key).decode() == f"# {now:%A}\n"
-    assert me.get("/today")["Location"] == location  # once
+    assert me.get("/today")["Location"] == f"/n/{made.id}/"  # once
 
 
 def test_tags_page_counts_notes(me, aaron, avery):
