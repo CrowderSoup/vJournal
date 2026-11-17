@@ -1,19 +1,22 @@
-"""What every signed-in page's frame needs: the drawer's tabs of recent
-notes, lists and what's shared. Computed only when a template reads it."""
+"""What every signed-in page's frame needs (vSuite Frame Design): the
+sidebar's places, and its Pinned, Recent and Shared sections. The sidebar
+is pinned beside the page on a wide screen and is the Browse sheet on a
+phone. Computed only when a template reads it."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import cached_property
 
-from apps.files import permissions, sharing
+from apps.files import permissions, pins, sharing
 from apps.files.models import File, NoteMeta
 from apps.files.notes import note_title
 from apps.files.paths import SHARED_ROOT
 from apps.web.titles import display_title, is_hidden
 
-# Recent notes and lists in the drawer. Twelve rows, plus the tabs and the
-# footer, is as much as a phone shows without the drawer becoming a long list.
+# Recent notes and lists, and what's shared, in the sidebar. Twelve rows a
+# section is as much as a phone's Browse sheet shows without becoming a long
+# list.
 SIDEBAR_CAP = 12
 
 
@@ -25,6 +28,7 @@ class NavItem:
     meta: str = ""
     current: bool = False
     kind: str = File.Kind.NOTE
+    icon: str = ""
 
 
 def _shared(entry: sharing.Entry) -> bool:
@@ -89,21 +93,38 @@ class Shell:
             )
         return items
 
-    @cached_property
-    def notes(self) -> list[NavItem]:
-        return self._items(self._own_notes)
+    @property
+    def places(self) -> list[NavItem]:
+        """Where you go, at the top of the sidebar. Someone who keeps only
+        lists gets Home and Lists, as the rest of the notes are left off."""
+        path = self.request.path
+        places = [NavItem("Home", "/", icon="home", current=path == "/")]
+        if self.has_notes:
+            places.append(NavItem("Today", "/today", icon="calendar", current=path == "/today"))
+            places.append(NavItem("Notes", "/notes/", icon="note", current=path in ("/notes/", "/tags/")))
+        places.append(NavItem("Lists", "/lists/", icon="list", current=path == "/lists/"))
+        return places
 
     @cached_property
-    def notes_more(self) -> bool:
-        return len(self._own_notes) > SIDEBAR_CAP
+    def pinned(self) -> list[NavItem]:
+        """Home's pins, in their order. Today's note is a place already."""
+        items = []
+        for pin in pins.resolve(self.user):
+            if pin.kind == pins.TODAY:
+                continue
+            url = f"/l/{pin.file.id}/" if pin.kind == File.Kind.LIST else f"/n/{pin.file.id}/"
+            name = pin.title if pin.kind == File.Kind.LIST else display_title(pin.file.name, pin.title)
+            items.append(NavItem(name=name, url=url, kind=pin.kind, current=self.request.path == url))
+        return items
 
     @cached_property
-    def lists(self) -> list[NavItem]:
-        return self._items(self._own_lists)
+    def recent(self) -> list[NavItem]:
+        """Your notes and lists together, newest change first."""
+        return self._items(self._own_notes + self._own_lists)
 
     @cached_property
-    def lists_more(self) -> bool:
-        return len(self._own_lists) > SIDEBAR_CAP
+    def recent_more(self) -> bool:
+        return len(self._own_notes) + len(self._own_lists) > SIDEBAR_CAP
 
     @cached_property
     def shared(self) -> list[NavItem]:
@@ -112,24 +133,6 @@ class Shell:
     @cached_property
     def shared_more(self) -> bool:
         return len(self._shared_files) > SIDEBAR_CAP
-
-    @property
-    def tabs(self) -> list[tuple[str, str, str]]:
-        """Notes, Lists and Shared, as in the app. Each is also a link to its
-        page, for a browser without JavaScript."""
-        return [("notes", "Notes", "/notes/"), ("lists", "Lists", "/lists/"), ("shared", "Shared", "/shared/")]
-
-    @cached_property
-    def tab(self) -> str:
-        """The tab the drawer opens on: the one holding the page you're on."""
-        path = self.request.path
-        if path.startswith("/shared/") or any(_url(e) == path for e in self._shared_files):
-            return "shared"
-        if path.startswith(("/lists/", "/l/")):
-            return "lists"
-        if path.startswith(("/notes/", "/n/")) or self.has_notes:
-            return "notes"
-        return "lists"
 
     @cached_property
     def has_notes(self) -> bool:

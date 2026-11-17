@@ -1,5 +1,5 @@
-<a class="nav-link" href="{{ item.url }}"{% if item.current %} aria-current="page"{% endif %}>
+<a class="frame-link" href="{{ item.url }}"{% if item.current %} aria-current="page"{% endif %}>
   {% if item.kind == "list" %}<svg class="i sm teal"><use href="#i-list"/></svg>{% else %}<svg class="i sm"><use href="#i-note"/></svg>{% endif %}
   <span class="name">{{ item.name }}</span>
-  {% if item.meta %}<span class="count">{{ item.meta }}</span>{% endif %}
+  {% if item.meta %}<span class="frame-count">{{ item.meta }}</span>{% endif %}
 </a>

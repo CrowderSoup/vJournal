@@ -1,44 +1,57 @@
-{% load static %}<nav class="sidebar" id="sidebar" aria-label="Lists">
-  <div class="brand-row">
-    <a class="brand" href="{% url 'home' %}"><img src="{% static 'web/icons/logo.svg' %}" alt="">vJournal</a>
-    <button class="round ghost" type="button" data-drawer-close aria-label="Close"><svg class="i"><use href="#i-close"/></svg></button>
+{% load static %}{# The sidebar (packages/theme/frame.css): pinned beside the page from 900px, the Browse sheet below that. #}
+<nav class="frame-sidebar" id="sidebar" aria-label="vJournal">
+  <div class="frame-handle"></div>
+  <div class="frame-brand">
+    <a href="{% url 'home' %}"><img src="{% static 'web/icons/logo.svg' %}" alt="">vJournal</a>
+    <button class="round ghost frame-phone-only" type="button" data-browse-close aria-label="Close"><svg class="i"><use href="#i-close"/></svg></button>
   </div>
 
-  <form class="searchbox compact" action="{% url 'search' %}" method="get" role="search">
+  <form class="frame-search" action="{% url 'search' %}" method="get" role="search">
     <svg class="i sm"><use href="#i-search"/></svg>
-    <input type="search" name="q" placeholder="Search" aria-label="{% if shell.has_notes %}Search notes and lists{% else %}Search lists{% endif %}" autocomplete="off" enterkeyhint="search">
+    <input type="search" name="q" placeholder="{% if shell.has_notes %}Search notes and lists{% else %}Search lists{% endif %}" aria-label="{% if shell.has_notes %}Search notes and lists{% else %}Search lists{% endif %}" autocomplete="off" enterkeyhint="search">
   </form>
 
-  <div class="tabs drawer-tabs" role="tablist" aria-label="Show">
-    {% for id, label, url in shell.tabs %}<a role="tab" href="{{ url }}" id="tab-{{ id }}" aria-controls="panel-{{ id }}" aria-selected="{% if shell.tab == id %}true{% else %}false{% endif %}" data-drawer-tab="{{ id }}">{{ label }}</a>{% endfor %}
+  <div class="frame-places">
+    {% for item in shell.places %}<a class="frame-link" href="{{ item.url }}"{% if item.current %} aria-current="page"{% endif %}><svg class="i sm"><use href="#i-{{ item.icon }}"/></svg><span class="name">{{ item.name }}</span></a>{% endfor %}
   </div>
 
-  <div class="nav-group" id="panel-notes" role="tabpanel" aria-labelledby="tab-notes"{% if shell.tab != "notes" %} hidden{% endif %}>
-    {% for item in shell.notes %}{% include "web/_nav_item.html" %}{% empty %}<p class="muted empty-tab">No notes yet.</p>{% endfor %}
-    {% if shell.notes_more %}<a class="nav-link more" href="{% url 'search' %}?type=notes">Show more</a>{% endif %}
-  </div>
+  {% if shell.pinned %}
+  <details class="frame-section" open data-section="pinned">
+    <summary>Pinned</summary>
+    {% for item in shell.pinned %}{% include "web/_nav_item.html" %}{% endfor %}
+  </details>
+  {% endif %}
 
-  <div class="nav-group" id="panel-lists" role="tabpanel" aria-labelledby="tab-lists"{% if shell.tab != "lists" %} hidden{% endif %}>
-    {% for item in shell.lists %}{% include "web/_nav_item.html" %}{% endfor %}
-    {% if shell.lists_more %}<a class="nav-link more" href="{% url 'lists' %}">Show more</a>{% endif %}
-    <a class="nav-link" href="{% url 'new' %}#list"><svg class="i sm"><use href="#i-plus"/></svg><span class="name">New list</span></a>
-  </div>
+  <details class="frame-section" open data-section="recent">
+    <summary>Recent</summary>
+    {% for item in shell.recent %}{% include "web/_nav_item.html" %}{% empty %}<p class="muted empty-tab">Nothing yet.</p>{% endfor %}
+    {% if shell.recent_more %}<a class="frame-link frame-add" href="{% url 'search' %}">Show more</a>{% endif %}
+    <a class="frame-link frame-add" href="{% url 'new' %}#list"><svg class="i sm"><use href="#i-plus"/></svg><span class="name">New list</span></a>
+  </details>
 
-  <div class="nav-group" id="panel-shared" role="tabpanel" aria-labelledby="tab-shared"{% if shell.tab != "shared" %} hidden{% endif %}>
+  <details class="frame-section" open data-section="shared">
+    <summary>Shared</summary>
     {% for item in shell.shared %}{% include "web/_nav_item.html" %}{% empty %}<p class="muted empty-tab">Nothing's shared with you yet.</p>{% endfor %}
-    {% if shell.shared_more %}<a class="nav-link more" href="{% url 'shared' %}">Show more</a>{% endif %}
-  </div>
+    {% if shell.shared_more %}<a class="frame-link frame-add" href="{% url 'shared' %}">Show more</a>{% endif %}
+    <a class="frame-link frame-add" href="{% url 'new' %}#folder"><svg class="i sm"><use href="#i-plus"/></svg><span class="name">New shared folder</span></a>
+  </details>
 
-  <div class="nav-foot">
-    <a class="nav-link" href="{% url 'home' %}"{% if request.path == "/" %} aria-current="page"{% endif %}><svg class="i sm"><use href="#i-home"/></svg><span class="name">Home</span></a>
-    <a class="nav-link" href="{% url 'notes' %}"{% if request.path == "/notes/" %} aria-current="page"{% endif %}><svg class="i sm"><use href="#i-note"/></svg><span class="name">Notes</span></a>
-    <a class="nav-link" href="{% url 'lists' %}"{% if request.path == "/lists/" %} aria-current="page"{% endif %}><svg class="i sm"><use href="#i-list"/></svg><span class="name">Lists</span></a>
-    <a class="nav-link" href="{% url 'shared' %}"{% if request.path == "/shared/" %} aria-current="page"{% endif %}><svg class="i sm"><use href="#i-people"/></svg><span class="name">Shared</span></a>
-    <a class="nav-link" href="{% url 'deleted' %}"{% if request.path == "/deleted" %} aria-current="page"{% endif %}><svg class="i sm"><use href="#i-restore"/></svg><span class="name">Recently deleted</span></a>
-    <a class="nav-link" href="{% url 'export' %}"{% if request.path == "/export/" or request.path == "/import/" %} aria-current="page"{% endif %}><svg class="i sm"><use href="#i-download"/></svg><span class="name">Export and import</span></a>
-    <form method="post" action="{% url 'logout' %}">{% csrf_token %}
-      <button class="nav-link" type="submit"><svg class="i sm"><use href="#i-logout"/></svg><span class="name">Sign out</span></button>
-    </form>
-    <span class="who">Signed in as {{ user.get_full_name|default:user.username }}</span>
-  </div>
+  <details class="sheet frame-account">
+    <summary aria-label="Account"><span class="avatar" aria-hidden="true">{{ user.get_full_name|default:user.username|slice:":1"|upper }}</span><span class="name">{{ user.get_full_name|default:user.username }}</span><svg class="i sm"><use href="#i-more-h"/></svg></summary>
+    <div class="sheet-panel" role="dialog" aria-label="Account">
+      <p class="sheet-title">{{ user.get_full_name|default:user.username }}</p>
+      <p class="muted" style="margin:0">Signed in as {{ user.get_full_name|default:user.username }}.</p>
+      <div class="theme-switch js-only" role="group" aria-label="Theme">
+        <button type="button" data-theme-choice="system" aria-pressed="true">Auto</button>
+        <button type="button" data-theme-choice="light" aria-pressed="false">Light</button>
+        <button type="button" data-theme-choice="dark" aria-pressed="false">Dark</button>
+      </div>
+      <div class="sheet-actions">
+        <a class="btn quiet" href="{% url 'pins' %}"><svg class="i"><use href="#i-pin"/></svg>Home pins</a>
+        <a class="btn quiet" href="{% url 'deleted' %}"><svg class="i"><use href="#i-restore"/></svg>Recently deleted</a>
+        <a class="btn quiet" href="{% url 'export' %}"><svg class="i"><use href="#i-download"/></svg>Export and import</a>
+        <form method="post" action="{% url 'logout' %}">{% csrf_token %}<button class="btn quiet" type="submit"><svg class="i"><use href="#i-logout"/></svg>Sign out</button></form>
+      </div>
+    </div>
+  </details>
 </nav>

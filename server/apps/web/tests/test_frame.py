@@ -45,15 +45,18 @@ def test_home_without_notes_is_about_lists(me, aaron):
     page = me.get("/").content.decode()
     assert 'class="wordmark"' in page and 'action="/search/"' in page
     assert "Search lists" in page and "Search notes" not in page
-    assert 'aria-label="Shared"' in page and 'aria-label="Tags"' not in page
+    shortcuts = page.split('class="shortcuts"')[1].split("</nav>")[0]
+    assert "<span>Shared</span>" in shortcuts and "<span>Tags</span>" not in shortcuts
+    assert "Recently deleted" not in shortcuts  # it's in the account menu
     assert 'class="pill"' not in page  # nothing pinned; today's note needs notes
 
 
 def test_home_with_notes_offers_the_tabs_today_and_tags(me, aaron):
     note(aaron, "Projects/Plan.md")
-    page = me.get("/").content.decode()
-    for label in ("Notes", "Lists", "Shared", "Today&#x27;s note", "Tags"):
-        assert f'aria-label="{label}"' in page, label
+    shortcuts = me.get("/").content.decode().split('class="shortcuts"')[1].split("</nav>")[0]
+    # Each says what it is, not only an icon.
+    for label in ("Today&#x27;s note", "Notes", "Lists", "Shared", "Tags"):
+        assert f"<span>{label}</span>" in shortcuts, label
 
 
 def test_every_page_has_the_drawer_and_the_bar(me, aaron):
@@ -227,20 +230,50 @@ def test_daily_notes_read_as_dates_newest_first(me, aaron, avery):
     assert main.index("Friday, Nov 6") < main.index("Thursday, Nov 5")
 
 
-def test_the_drawer_and_the_bar_have_the_tabs_and_no_folders(me, aaron):
+def sidebar(page: str) -> str:
+    return page.split('id="sidebar"')[1].split("</nav>")[0]
+
+
+def section(page: str, name: str) -> str:
+    """One of the sidebar's sections: pinned, recent or shared."""
+    return page.split(f'data-section="{name}"')[1].split("</details>")[0]
+
+
+def test_the_sidebar_and_the_bar(me, aaron):
     plan = note(aaron, "Projects/Gerald/Plan.md")
     page = me.get(f"/n/{plan.id}/").content.decode()
-    drawer = page.split('id="sidebar"')[1].split("</nav>")[0]
-    assert "Projects" not in drawer and "?path=" not in drawer
-    assert "Plan" in drawer and "Show more" not in drawer  # one note, so no cap
-    for url in ("/notes/", "/lists/", "/shared/"):
-        assert f'href="{url}"' in drawer, url
+    side = sidebar(page)
+    assert "Projects" not in side and "?path=" not in side  # no folders
+    assert "Plan" in section(page, "recent") and "Show more" not in side  # one note, so no cap
+    places = side.split('class="frame-places"')[1].split("</div>")[0]
+    for url in ("/", "/today", "/notes/", "/lists/"):
+        assert f'href="{url}"' in places, url
+    # The account menu holds what the drawer's foot and Home's More sheet had.
+    for url in ("/pins/", "/deleted", "/export/", "/logout/"):
+        assert url in side, url
+    assert 'data-theme-choice="light"' in side
     bar = page.split('class="bottombar"')[1].split("</nav>")[0]
     assert 'href="/notes/" aria-current="page"' in bar  # a note is on the Notes tab
-    # Home is in the bar, and every button but New says what it is.
-    for name in ("Home", "Notes", "Lists", "Search"):
+    for name in ("Home", "Notes", "Lists", "Browse"):
         assert f"<span>{name}</span>" in bar, name
+    assert "<span>Search</span>" not in bar  # in Browse, and on Home
+    assert 'data-new-open' in bar and 'id="new-sheet"' in page
     assert 'href="/" aria-current' not in bar
+
+
+def test_someone_with_only_lists_gets_home_and_lists(me, aaron):
+    services.create_list(aaron, "Groceries")
+    places = sidebar(me.get("/").content.decode()).split('class="frame-places"')[1].split("</div>")[0]
+    assert 'href="/lists/"' in places and 'href="/"' in places
+    assert 'href="/today"' not in places and 'href="/notes/"' not in places
+
+
+def test_a_list_page_has_no_bar_to_clear(me, aaron):
+    """A list's add box takes the bar's place on a phone (one +, Back to
+    leave); the bar is still in the page, hidden by .has-add-bar."""
+    state = services.create_list(aaron, "Groceries")
+    page = me.get(f"/l/{state.file.id}/").content.decode()
+    assert 'class="has-add-bar"' in page and "data-add-bar" in page and "data-back" in page
 
 
 def test_tab_pages_have_no_back(me):
@@ -252,12 +285,7 @@ def test_tab_pages_have_no_back(me):
         assert "data-back" not in topbar, url
 
 
-def drawer_panel(page: str, tab: str) -> str:
-    """One tab of the drawer, and whether it's the one showing."""
-    return page.split(f'id="panel-{tab}"')[1].split("</div>")[0]
-
-
-def test_the_drawer_has_notes_lists_and_shared_tabs(me, aaron, avery):
+def test_the_sidebar_has_pinned_recent_and_shared(me, aaron, avery):
     sharing.create_folder(aaron, "Household", usernames=["avery"])
     secret = note(aaron, "Household/Secret.md", "---\ntitle: Secret plan\n---\n")
     theirs = services.create_list(avery, "Their list")
@@ -266,57 +294,46 @@ def test_the_drawer_has_notes_lists_and_shared_tabs(me, aaron, avery):
     plan = note(aaron, "Plan.md")
 
     page = me.get("/").content.decode()
-    tabs = page.split('class="tabs drawer-tabs"')[1].split("</div>")[0]
-    assert 'href="/notes/"' in tabs and 'href="/lists/"' in tabs and 'href="/shared/"' in tabs
-    assert 'id="tab-notes" aria-controls="panel-notes" aria-selected="true"' in tabs  # home opens on Notes
-    notes_, lists_, shared_ = (drawer_panel(page, t) for t in ("notes", "lists", "shared"))
-    assert "Plan" in notes_ and "Secret plan" not in notes_
-    assert "Groceries" in lists_ and "Their list" not in lists_
+    assert "Pinned" not in sidebar(page)  # nothing pinned, no section
+    recent, shared_ = section(page, "recent"), section(page, "shared")
+    # Recent is yours, notes and lists together; shared is everything in Shared/.
+    assert "Plan" in recent and "Groceries" in recent
+    assert "Secret plan" not in recent and "Their list" not in recent
     assert "Secret plan" in shared_ and "Their list" in shared_ and ">avery<" in shared_
-    assert 'id="panel-lists" role="tabpanel" aria-labelledby="tab-lists" hidden' in page
 
-    # The drawer opens on the tab holding the page you're on.
-    def selected(url):
-        page = me.get(url).content.decode()
-        return page.split('aria-selected="true" data-drawer-tab="')[1].split('"')[0]
+    # Pins are in the order Home has them, and today's note is a place, not a pin.
+    from apps.files import pins
 
-    assert selected(f"/n/{plan.id}/") == "notes"
-    assert selected(f"/l/{mine.file.id}/") == "lists"
-    assert selected("/lists/") == "lists"
-    assert selected(f"/l/{theirs.file.id}/") == "shared"
-    assert selected(f"/n/{secret.id}/") == "shared"
-    assert selected("/shared/") == "shared"
+    pins.set_pins(aaron, [str(mine.file.id), pins.TODAY, str(plan.id)])
+    pinned = section(me.get("/").content.decode(), "pinned")
+    assert pinned.index("Groceries") < pinned.index("Plan") and "Today" not in pinned
+
+    # Where you are is marked, wherever it's listed.
+    for url in (f"/n/{plan.id}/", f"/l/{mine.file.id}/", f"/n/{secret.id}/"):
+        assert f'href="{url}" aria-current="page"' in sidebar(me.get(url).content.decode()), url
 
 
-def test_the_drawer_caps_recent_notes_and_lists(me, aaron, avery):
+def test_the_sidebar_caps_recent_and_shared(me, aaron, avery):
     for i in range(13):
         made = note(aaron, f"N{i:02d}.md", "---\ntitle: Note 12\n---\n" if i == 12 else "x")
         File.objects.filter(pk=made.pk).update(updated_at=timezone.now() - datetime.timedelta(days=13 - i))
-    notes_ = drawer_panel(me.get("/").content.decode(), "notes")
-    assert "Note 12" in notes_ and "N00" not in notes_
-    assert notes_.index("Note 12") < notes_.index("N11")
-    assert 'class="nav-link more" href="/search/?type=notes"' in notes_
-    newest = File.objects.get(owner=aaron, name="N12.md")
-    marked = drawer_panel(me.get(f"/n/{newest.id}/").content.decode(), "notes")
-    assert f'href="/n/{newest.id}/" aria-current="page"' in marked
+    recent = section(me.get("/").content.decode(), "recent")
+    assert "Note 12" in recent and "N00" not in recent
+    assert recent.index("Note 12") < recent.index("N11")
+    assert 'href="/search/">Show more' in recent
 
-    for i in range(12):
-        state = services.create_list(aaron, f"List {i:02d}")
-        File.objects.filter(pk=state.file.pk).update(updated_at=timezone.now() - datetime.timedelta(days=13 - i))
+    # A list shared with you is under Shared, not Recent.
     theirs = services.create_list(avery, "Their list")
     sharing.share(avery, theirs.file, "aaron", "edit")
-    lists_ = drawer_panel(me.get("/").content.decode(), "lists")
-    # A list shared with you is on the Shared tab, so your twelve all fit.
-    assert "Their list" not in lists_ and "List 00" in lists_
-    assert "Show more" not in lists_
+    assert "Their list" not in section(me.get("/").content.decode(), "recent")
 
+    # A list changed today goes to the top of Recent, past the notes.
     state = services.create_list(aaron, "List 12")
-    File.objects.filter(pk=state.file.pk).update(updated_at=timezone.now() - datetime.timedelta(days=1))
-    lists_ = drawer_panel(me.get("/").content.decode(), "lists")
-    assert "List 12" in lists_ and "List 00" not in lists_
-    assert 'class="nav-link more" href="/lists/"' in lists_
+    File.objects.filter(pk=state.file.pk).update(updated_at=timezone.now())
+    recent = section(me.get("/").content.decode(), "recent")
+    assert recent.index("List 12") < recent.index("Note 12")
     main = me.get("/lists/").content.decode().split('id="main"')[1]
-    assert main.index("List 12") < main.index("List 00")
+    assert "List 12" in main
 
 
 def test_the_notes_tab_is_flat_newest_first(me, aaron):

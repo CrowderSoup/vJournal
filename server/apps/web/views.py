@@ -53,18 +53,18 @@ def home(request):
     shell = Shell(request)
     if shell.has_notes:
         shortcuts = [
+            {"label": "Today's note", "icon": "calendar", "url": reverse("today")},
             {"label": "Notes", "icon": "note", "url": reverse("notes")},
             {"label": "Lists", "icon": "list", "url": reverse("lists")},
             {"label": "Shared", "icon": "people", "url": reverse("shared")},
-            {"label": "Today's note", "icon": "calendar", "url": reverse("today")},
             {"label": "Tags", "icon": "hash", "url": reverse("tags")},
         ]
     else:
+        # Recently deleted is in the account menu now.
         shortcuts = [
             {"label": "Lists", "icon": "list", "url": reverse("lists")},
             {"label": "New list", "icon": "plus", "url": reverse("new") + "#list"},
             {"label": "Shared", "icon": "people", "url": reverse("shared")},
-            {"label": "Recently deleted", "icon": "restore", "url": reverse("deleted")},
         ]
     return render(request, "web/home.html", {"shell": shell, "shortcuts": shortcuts, "pins": _pin_tiles(request.user, notes=shell.has_notes)})
 
@@ -464,7 +464,7 @@ def search(request):
     how recently it changed. Typing in the box or picking a filter fetches
     just the results (static/web/app.js), so they update as you go; without
     JavaScript it's a plain form. An empty search lists everything, most
-    recently changed first: the drawer's Show more lands here."""
+    recently changed first: the sidebar's Show more lands here."""
     get = request.GET
     params = {
         "query": get.get("q", "").strip(),

@@ -1,7 +1,8 @@
 /* vJournal. Sibling of vTodo: its paper, slate, and teal, with copper as
    vJournal's own note (the bookmark in the logo, callouts, the sun).
-   One frame at every width: a centred column, a floating bar at the
-   bottom, and a drawer you pull out. A simple notes app, not an IDE.
+   The frame is vSuite's (packages/theme/frame.css): from 900px a sidebar
+   beside a centred column; on a phone the column, a floating bar at the
+   bottom, and the sidebar as the Browse sheet. A simple notes app, not an IDE.
 
    The fonts, the colours and the editor's look are in theme.css, built from
    packages/theme and shared with the native app. This file is the web app's
@@ -27,21 +28,11 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .muted { color: var(--ink-soft); font-size: 0.94rem; }
 .error { color: var(--danger); }
 
-/* --- app frame --------------------------------------------------------------- */
+/* --- app frame (the rest is packages/theme/frame.css) -------------------------- */
 
-.app { min-height: 100dvh; }
 .main { width: 100%; max-width: calc(var(--content) + 2 * var(--gutter)); margin: 0 auto; padding: 12px var(--gutter) calc(var(--bar-h) + var(--bar-gap) + 32px); }
-
-.sidebar {
-  position: fixed; inset: 0 auto 0 0; z-index: 40; width: min(330px, 88vw);
-  display: flex; flex-direction: column; gap: 22px; padding: 18px 14px calc(18px + env(safe-area-inset-bottom, 0px));
-  background: var(--paper-2); box-shadow: var(--shadow-lg); overflow-y: auto; overscroll-behavior: contain;
-  transform: translateX(-104%); transition: transform 0.22s ease; visibility: hidden;
-}
-.scrim { position: fixed; inset: 0; z-index: 39; background: var(--scrim); opacity: 0; pointer-events: none; transition: opacity 0.2s ease; }
-html.drawer-open .sidebar { transform: none; visibility: visible; }
-html.drawer-open .scrim { opacity: 1; pointer-events: auto; }
-html.drawer-open { overflow: hidden; }
+html.js .js-only { display: revert; }
+.js-only { display: none; }
 
 /* top bar: round buttons either side of a title */
 .topbar { display: flex; align-items: center; gap: 12px; min-height: 56px; margin-bottom: 8px; }
@@ -51,33 +42,48 @@ html.drawer-open { overflow: hidden; }
 /* the floating bar */
 /* .bottombar is shared: packages/theme/components.css. */
 html.kb .bottombar { display: none; }
+/* Its + opens the New sheet (app.js), which closes from its scrim. */
+details.new-sheet:not([open]) { display: none; }
+/* A sheet opened from elsewhere: its summary is only the scrim that closes it. */
+summary.sheet-scrim-only { display: block; width: 0; height: 0; }
 
-/* --- sidebar contents -------------------------------------------------------- */
+/* --- the sidebar's contents ---------------------------------------------------- */
 
-.brand { display: flex; align-items: center; gap: 10px; padding: 0 8px; font-size: 1.3rem; font-weight: 800; letter-spacing: -0.02em; color: var(--ink); text-decoration: none; }
-.brand img, .brand svg { width: 26px; height: 29px; }
-.brand-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.nav-group { display: flex; flex-direction: column; gap: 2px; }
-.nav-group > .label { padding: 0 10px 6px; }
-.nav-link {
-  display: flex; align-items: center; gap: 12px; min-height: 42px; padding: 0 10px; border-radius: 12px;
-  color: var(--ink); text-decoration: none; font-size: 0.97rem;
+.frame-brand > a img { width: 26px; height: 29px; }
+.frame-link .name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.frame-link .i.teal { color: var(--teal); }
+.frame-search input[type=search] { min-height: 0; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; }
+.frame-search input[type=search]:focus { box-shadow: none; }
+.empty-tab { margin: 2px 10px 6px; font-size: 0.88rem; }
+/* The account chip opens its menu as a sheet (details.sheet, below). */
+.frame-account > summary {
+  display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 8px; border-radius: 10px;
+  font-size: 0.9rem; font-weight: 650; list-style: none; cursor: pointer;
 }
-.nav-link:hover { background: var(--line-soft); }
-.nav-link[aria-current="page"] { background: var(--teal-soft); font-weight: 700; }
-.nav-link .name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.nav-link .count { font-size: 0.8rem; color: var(--ink-subtle); font-variant-numeric: tabular-nums; }
-.nav-link .i { color: var(--ink-soft); }
-.nav-link .i.teal { color: var(--teal); }
-.nav-link.more { color: var(--teal); }
-.tabs.drawer-tabs { display: flex; margin: 4px 0 8px; }
-.drawer-tabs a { flex: 1; display: grid; place-items: center; min-height: 36px; padding: 0 8px; border-radius: 10px; color: var(--ink-soft); font-weight: 650; text-decoration: none; }
-.drawer-tabs a[aria-selected=true] { background: var(--card); color: var(--ink); box-shadow: var(--shadow-sm); }
-.empty-tab { margin: 4px 8px; }
-.nav-foot { margin-top: auto; display: flex; flex-direction: column; gap: 2px; padding-top: 12px; border-top: 1px solid var(--line); }
-.nav-foot form { margin: 0; }
-.nav-foot button.nav-link { width: 100%; border: 0; background: transparent; cursor: pointer; text-align: left; }
-.who { padding: 6px 10px; font-size: 0.85rem; color: var(--ink-subtle); }
+.frame-account > summary::-webkit-details-marker { display: none; }
+.frame-account > summary:hover { background: var(--line-soft); }
+.frame-account > summary .name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.frame-account > summary .i { color: var(--ink-soft); }
+.avatar { width: 28px; height: 28px; flex: none; display: grid; place-items: center; border-radius: 50%; background: var(--teal-soft); color: var(--teal); font-weight: 800; font-size: 0.8rem; }
+/* Auto, Light or Dark (static/web/scheme.js). */
+.theme-switch { grid-template-columns: repeat(3, 1fr); gap: 2px; padding: 3px; border-radius: 14px; background: var(--line-soft); }
+html.js .theme-switch { display: grid; }
+.theme-switch button { min-height: 38px; border: 0; border-radius: 11px; background: none; color: var(--ink-soft); font-weight: 650; cursor: pointer; }
+.theme-switch button[aria-pressed=true] { background: var(--card); color: var(--ink); box-shadow: var(--shadow-sm); }
+
+/* The New sheet: what + offers. */
+.new-options { display: grid; gap: 8px; }
+.new-option { display: flex; align-items: center; gap: 14px; min-height: 64px; padding: 8px 14px; border-radius: 16px; border: 1px solid var(--line); background: var(--card); color: var(--ink); text-decoration: none; }
+.new-option:hover { border-color: var(--teal); }
+.new-option strong { display: block; font-weight: 700; }
+.new-option .muted { display: block; font-size: 0.86rem; }
+.new-icon { width: 40px; height: 40px; flex: none; display: grid; place-items: center; border-radius: 12px; background: var(--teal-soft); color: var(--teal); }
+
+/* From 900px the sidebar is beside the page and there's no bar to clear. */
+@media (min-width: 900px) {
+  .main { padding-bottom: 48px; }
+  .frame-sidebar .frame-section:first-of-type { margin-top: 2px; }
+}
 
 /* --- controls --------------------------------------------------------------- */
 
@@ -153,13 +159,16 @@ details.sheet > .sheet-panel::before { content: ""; justify-self: center; width:
 body.scene { background: linear-gradient(180deg, var(--sky-top) 0%, var(--paper) 46%, var(--sky-low) 72%, var(--paper) 100%) fixed; }
 .hills { position: fixed; left: 0; right: 0; bottom: 0; z-index: -1; width: 100%; height: 38vh; min-height: 220px; pointer-events: none; }
 .hills .h1 { fill: var(--hill-1); } .hills .h2 { fill: var(--hill-2); } .hills .h3 { fill: var(--hill-3); } .hills .sun { fill: var(--sun); }
-/* Fills the screen between the top bar (12px + 64px) and the room .main keeps for the floating bar. */
-.home { display: flex; flex-direction: column; align-items: stretch; min-height: calc(100dvh - 76px - var(--bar-h) - var(--bar-gap) - 32px); max-width: 36rem; margin: 0 auto; }
+/* Fills the screen above the room .main keeps for the floating bar. */
+.home { display: flex; flex-direction: column; align-items: stretch; min-height: calc(100dvh - 12px - var(--bar-h) - var(--bar-gap) - 32px); max-width: 36rem; margin: 0 auto; }
+@media (min-width: 900px) { .home { min-height: calc(100dvh - 60px); } }
 .hero { display: grid; gap: 20px; justify-items: center; margin-top: clamp(40px, 16vh, 170px); }
 .wordmark { display: flex; align-items: center; gap: 12px; margin: 0; font-size: clamp(2.3rem, 9vw, 2.75rem); font-weight: 800; letter-spacing: -0.035em; line-height: 1; }
 .wordmark img { width: 40px; height: 44px; }
-.shortcuts { display: grid; grid-template-columns: repeat(var(--n, 5), minmax(0, 1fr)); gap: 10px; width: 100%; }
-.shortcuts a { display: grid; place-items: center; gap: 2px; height: 56px; border-radius: 15px; border: 1px solid var(--line); background: var(--glass); color: var(--ink); text-decoration: none; }
+/* What Home's shortcuts are, said, not only drawn: chips that wrap. */
+.shortcuts { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; width: 100%; }
+.shortcuts a { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 14px; border-radius: 14px; border: 1px solid var(--line); background: var(--glass); color: var(--ink); text-decoration: none; font-size: 0.92rem; font-weight: 650; }
+.shortcuts a .i { width: 18px; height: 18px; color: var(--teal); }
 .shortcuts a:hover { border-color: var(--teal); color: var(--teal); }
 .quick { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: auto; padding-top: 40px; }
 .greeting { margin: -6px 0 0; color: var(--ink-soft); font-weight: 600; }
@@ -171,13 +180,19 @@ body.scene { background: linear-gradient(180deg, var(--sky-top) 0%, var(--paper)
 .page-head .muted { margin: 0; }
 /* The list itself (items, add box, item sheet) is @vjournal/list's view,
    styled in the shared theme (components.css). Here, only where it sits. */
+/* A list's add box takes the floating bar's place: one + on the screen, and
+   Back (top left) to leave. */
 .add-bar {
-  position: fixed; left: var(--gutter); right: var(--gutter); bottom: calc(var(--bar-h) + var(--bar-gap) + 14px); z-index: 25;
+  position: fixed; left: var(--gutter); right: var(--gutter); bottom: var(--bar-gap); z-index: 25;
   max-width: var(--content); margin: 0 auto;
 }
-/* --add-h follows the bar as it grows (app.js), so the last item clears it. */
-.has-add-bar .main { padding-bottom: calc(var(--bar-h) + var(--bar-gap) + var(--add-h, 58px) + 52px); }
+.has-add-bar .bottombar { display: none; }
+/* --add-h follows the box as it grows (app.js), so the last item clears it. */
+.has-add-bar .main { padding-bottom: calc(var(--bar-gap) + var(--add-h, 58px) + 32px); }
 html.kb .add-bar { bottom: 8px; }
+@media (min-width: 900px) {
+  .add-bar { left: calc(var(--sidebar-w) + var(--gutter)); bottom: 24px; }
+}
 .busy { opacity: 0.6; pointer-events: none; }
 
 /* --- notes (search results, folders, a rendered note) ------------------------ */
