@@ -845,7 +845,9 @@ export function mountList(
   // An empty list (one just made, most often) is opened to add to it, so
   // start in the add box instead of making the person find it first.
   if (!readonly && !working.items.length) {
-    bar.querySelector<HTMLTextAreaElement>('textarea[name=text]')?.focus({ preventScroll: true });
+    bar
+      .querySelector<HTMLTextAreaElement>('textarea[name=text]')
+      ?.focus({ preventScroll: true });
   }
 
   return {
