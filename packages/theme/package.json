@@ -2,6 +2,9 @@
   "name": "@vjournal/theme",
   "private": true,
   "version": "0.1.0",
+  "scripts": {
+    "test": "node --test"
+  },
   "exports": {
     "./theme.css": "./theme.css",
     "./fonts.css": "./fonts.css",
@@ -10,6 +13,7 @@
     "./icons.svg": "./icons.svg",
     "./logo.svg": "./logo.svg",
     "./fonts/LICENSE.md": "./fonts/LICENSE.md",
-    "./components.css": "./components.css"
+    "./components.css": "./components.css",
+    "./frame.css": "./frame.css"
   }
 }
