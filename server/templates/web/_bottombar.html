@@ -1,7 +1,14 @@
+{# The floating bar, on a phone (hidden from 900px, where the sidebar is): place · place · New · place · Browse. #}
 {% with here=request.path %}<nav class="bottombar" aria-label="App">
   <a href="{% url 'home' %}"{% if here == '/' or here == '/shared/' or here|slice:':7' == '/share/' or here == '/pins/' %} aria-current="page"{% endif %}><svg class="i lg"><use href="#i-home"/></svg><span>Home</span></a>
   <a href="{% url 'notes' %}"{% if here == '/notes/' or here|slice:':3' == '/n/' or here == '/tags/' or here == '/today' %} aria-current="page"{% endif %}><svg class="i lg"><use href="#i-note"/></svg><span>Notes</span></a>
-  <a class="new" href="{% url 'new' %}" aria-label="New"><svg class="i lg"><use href="#i-plus"/></svg></a>
+  {# Opens the New sheet (app.js); without JavaScript, the New page. #}
+  <a class="new" href="{% url 'new' %}" data-new-open aria-controls="new-sheet" aria-label="New"><svg class="i lg"><use href="#i-plus"/></svg></a>
   <a href="{% url 'lists' %}"{% if here == '/lists/' or here|slice:':3' == '/l/' %} aria-current="page"{% endif %}><svg class="i lg"><use href="#i-list"/></svg><span>Lists</span></a>
-  <a href="{% url 'search' %}"{% if here == '/search/' %} aria-current="page"{% endif %}><svg class="i lg"><use href="#i-search"/></svg><span>Search</span></a>
+  <a href="{% url 'search' %}" data-browse-open aria-controls="sidebar"{% if here == '/search/' %} aria-current="page"{% endif %}><svg class="i lg"><use href="#i-grid"/></svg><span>Browse</span></a>
 </nav>{% endwith %}
+{# Outside the bar: the bar is transformed, which would pin a fixed sheet to it. #}
+<details class="sheet new-sheet" id="new-sheet">
+  <summary class="sheet-scrim-only" aria-label="Close"></summary>
+  {% include "web/_new_sheet.html" %}
+</details>

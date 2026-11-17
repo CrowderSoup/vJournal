@@ -1,40 +1,60 @@
 // vJournal's page behaviour. Every page works without it: links are links,
 // forms post, sheets are <details>. This makes it feel like an app.
 
-// --- the frame: drawer, sheets, back, keyboard, "/" ----------------------------
+// --- the frame: Browse, sheets, back, keyboard, "/" ----------------------------
+// The sidebar (packages/theme/frame.css) is pinned beside the page from
+// 900px. On a phone it's the Browse sheet: html.frame-browse-open.
 (() => {
   const root = document.documentElement;
   root.classList.add("js");
   const sidebar = document.getElementById("sidebar");
 
-  const openDrawer = () => {
-    root.classList.add("drawer-open");
+  const openBrowse = () => {
+    root.classList.add("frame-browse-open");
     if (!sidebar) return;
     // Open at the top, or centred on the list or note you're on.
-    const current = sidebar.querySelector(".nav-group [aria-current=page]");
+    const current = sidebar.querySelector(".frame-section [aria-current=page]");
     if (current) current.scrollIntoView({ block: "center" }); else sidebar.scrollTop = 0;
-    sidebar.querySelector("[data-drawer-close]")?.focus({ preventScroll: true });
+    sidebar.querySelector("[data-browse-close]")?.focus({ preventScroll: true });
   };
-  const closeDrawer = () => root.classList.remove("drawer-open");
+  const closeBrowse = () => root.classList.remove("frame-browse-open");
+
+  // The theme switch in the account menu (static/web/scheme.js).
+  const syncTheme = () => {
+    const chosen = window.vjournalTheme?.choice() || "system";
+    for (const button of document.querySelectorAll("[data-theme-choice]")) {
+      button.setAttribute("aria-pressed", String(button.dataset.themeChoice === chosen));
+    }
+  };
+  syncTheme();
+
+  // A section of the sidebar remembers being closed, in this browser.
+  const SECTIONS = "vjournal-sidebar-closed";
+  const closedSections = () => {
+    try { return JSON.parse(localStorage.getItem(SECTIONS) || "[]"); } catch (_) { return []; }
+  };
+  for (const section of document.querySelectorAll(".frame-section[data-section]")) {
+    if (closedSections().includes(section.dataset.section)) section.open = false;
+    section.addEventListener("toggle", () => {
+      const closed = new Set(closedSections());
+      if (section.open) closed.delete(section.dataset.section); else closed.add(section.dataset.section);
+      try { localStorage.setItem(SECTIONS, JSON.stringify([...closed])); } catch (_) { /* this page only */ }
+    });
+  }
 
   document.addEventListener("click", (event) => {
-    const opener = event.target.closest("[data-drawer-open]");
-    if (opener && sidebar) { event.preventDefault(); openDrawer(); return; }
-    if (event.target.closest("[data-drawer-close]")) { event.preventDefault(); closeDrawer(); return; }
-    // The drawer's tabs switch in place. Without JavaScript they're links.
-    const tab = event.target.closest("[data-drawer-tab]");
-    if (tab && sidebar) {
-      event.preventDefault();
-      for (const other of sidebar.querySelectorAll("[data-drawer-tab]")) {
-        const on = other === tab;
-        other.setAttribute("aria-selected", String(on));
-        const panel = document.getElementById(other.getAttribute("aria-controls"));
-        if (panel) panel.hidden = !on;
-      }
-      return;
-    }
+    const opener = event.target.closest("[data-browse-open]");
+    // Browse is a link to search, for a browser without JavaScript.
+    if (opener && sidebar) { event.preventDefault(); openBrowse(); return; }
+    if (event.target.closest("[data-browse-close]")) { event.preventDefault(); closeBrowse(); return; }
+    // + opens the New sheet. It's a link to the New page without JavaScript.
+    const newOpener = event.target.closest("[data-new-open]");
+    const newSheet = document.getElementById("new-sheet");
+    if (newOpener && newSheet) { event.preventDefault(); newSheet.open = true; return; }
+    const theme = event.target.closest("[data-theme-choice]");
+    if (theme) { window.vjournalTheme?.set(theme.dataset.themeChoice); syncTheme(); return; }
 
-    // Back: go back if we came from here, otherwise follow the link (a fresh tab).
+  // Back: go back if we came from here, otherwise follow the link (a fresh tab).
     const back = event.target.closest("[data-back]");
     if (back && history.length > 1 && document.referrer) {
       try {
@@ -65,14 +85,16 @@
     if (event.key === "Escape") {
       const open = document.querySelector("details.sheet[open]");
       if (open) { open.open = false; open.querySelector("summary")?.focus(); return; }
-      if (root.classList.contains("drawer-open")) closeDrawer();
+      if (root.classList.contains("frame-browse-open")) closeBrowse();
       return;
     }
     // "/" jumps to search, unless you're typing.
     if (event.key === "/" && !event.metaKey && !event.ctrlKey && !event.altKey) {
       const typing = event.target.closest?.("input, textarea, select, [contenteditable]");
       if (typing) return;
-      const box = document.querySelector("[data-live-search] input[name=q], .hero input[name=q]");
+      // The page's own search, or the sidebar's where it's showing.
+      const box = document.querySelector("[data-live-search] input[name=q], .hero input[name=q]")
+        || [...document.querySelectorAll(".frame-search input[name=q]")].find((input) => input.offsetParent);
       event.preventDefault();
       if (box) { box.focus(); box.select(); } else { location.href = "/search/"; }
     }

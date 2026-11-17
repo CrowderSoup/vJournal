@@ -31,7 +31,7 @@ def display_title(path: str, title: str) -> str:
 
 def is_hidden(path: str) -> bool:
     """A note or list whose name starts with "_" is left out of what the app
-    lists: the drawer, the Notes, Lists and Shared pages, search and tags.
+    lists: the sidebar, the Notes, Lists and Shared pages, search and tags.
     It's for files tools keep for themselves. It still opens by its link,
     syncs, and shows to the API and MCP."""
     return path.rsplit("/", 1)[-1].startswith("_")

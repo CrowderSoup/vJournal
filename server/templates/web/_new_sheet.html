@@ -1,0 +1,10 @@
+{# What + offers: the New page's forms, one tap closer. Each is a plain link, so it works without JavaScript. #}
+<div class="sheet-panel" role="dialog" aria-label="New">
+  <p class="sheet-title">New</p>
+  <div class="new-options">
+    {% if shell.has_notes %}<a class="new-option" href="{% url 'today' %}"><span class="new-icon"><svg class="i"><use href="#i-calendar"/></svg></span><span><strong>Today's note</strong><span class="muted">Open it to write, made from your daily template</span></span></a>{% endif %}
+    <a class="new-option" href="{% url 'new' %}#note"><span class="new-icon"><svg class="i"><use href="#i-note"/></svg></span><span><strong>Note</strong><span class="muted">Name it, then start writing</span></span></a>
+    <a class="new-option" href="{% url 'new' %}#list"><span class="new-icon"><svg class="i"><use href="#i-list"/></svg></span><span><strong>List</strong><span class="muted">Shopping, packing, chores</span></span></a>
+    <a class="new-option" href="{% url 'new' %}#folder"><span class="new-icon"><svg class="i"><use href="#i-folder"/></svg></span><span><strong>Shared folder</strong><span class="muted">Everything in it is shared</span></span></a>
+  </div>
+</div>
