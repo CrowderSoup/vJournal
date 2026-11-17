@@ -17,6 +17,8 @@ needs it back. Appends need none, so two of them never collide.
 from __future__ import annotations
 
 import datetime
+import logging
+import time
 import uuid
 from functools import wraps
 
@@ -25,7 +27,7 @@ from asgiref.sync import sync_to_async
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import close_old_connections, transaction
+from django.db import OperationalError, close_old_connections, connection, transaction
 from django.urls import reverse
 from apps.files.syncjournal import sync_atomic
 from mcp.server.auth.middleware.auth_context import get_access_token
@@ -50,6 +52,8 @@ from apps.files.paths import (
 )
 
 from .auth import SCOPE, DjangoTokenVerifier
+
+log = logging.getLogger(__name__)
 
 INSTRUCTIONS = """\
 vJournal holds plain-text lists (groceries, packing, household chores) that \
@@ -100,6 +104,8 @@ def tool(annotations: ToolAnnotations):
     caller's user as its first argument and expected failures turned into
     messages an agent can act on."""
 
+    read_only = bool(annotations.read_only_hint)
+
     def decorate(fn):
         @wraps(fn)
         async def run(*args, **kwargs):
@@ -110,7 +116,7 @@ def tool(annotations: ToolAnnotations):
             # The span (observability/) wraps the thread hop, so the tool's SQL
             # nests under it in the trace.
             with sentry_sdk.start_span(op="mcp.tool", name=fn.__name__):
-                return await sync_to_async(_call, thread_sensitive=False)(fn, args, kwargs)
+                return await sync_to_async(_call, thread_sensitive=False)(fn, args, kwargs, read_only)
 
         # MCPServer reads the signature and docstring; hide the user parameter.
         import inspect
@@ -122,26 +128,47 @@ def tool(annotations: ToolAnnotations):
     return decorate
 
 
-def _call(fn, args, kwargs):
+def _call(fn, args, kwargs, read_only):
     # Tools run in a worker thread, outside Django's request cycle, so do what
     # that cycle does: drop connections that are stale or past CONN_MAX_AGE
     # before and after, or an idle connection the database has since closed
     # breaks the next call.
     close_old_connections()
+    start = time.monotonic()
     try:
-        return _run(fn, args, kwargs)
+        return _run(fn, args, kwargs, read_only)
     finally:
         close_old_connections()
+        # GlitchTip keeps only aggregate timings, so the tool span alone can't
+        # say which call was slow. This log line, with its trace id, can.
+        seconds = time.monotonic() - start
+        if seconds >= settings.MCP_SLOW_TOOL_SECONDS:
+            log.warning("MCP tool %s took %.1fs", fn.__name__, seconds)
 
 
-def _run(fn, args, kwargs):
+def _run(fn, args, kwargs, read_only):
     user = current_user()
     observability.set_user(user)
     try:
         # One transaction per tool call: a tool that does two things (create a
         # folder, then share it) does both or neither.
-        with sync_atomic():
-            return fn(user, *args, **kwargs)
+        with transaction.atomic():
+            if read_only:
+                # Reads don't take native sync's clock: it's one lock for every
+                # write by everyone, held to the commit, and a slow search
+                # holding it stalled every other client's calls.
+                return fn(user, *args, **kwargs)
+            _limit_lock_waits()
+            with sync_atomic():
+                return fn(user, *args, **kwargs)
+    except OperationalError as exc:
+        if getattr(getattr(exc, "__cause__", None), "sqlstate", None) != LOCK_NOT_AVAILABLE:
+            sentry_sdk.capture_exception()
+            raise
+        log.warning("MCP tool %s gave up waiting for a lock", fn.__name__)
+        raise ToolError(
+            "vJournal is busy saving other changes right now. Nothing was changed; try again in a moment."
+        ) from None
     except services.Conflict as exc:
         raise ToolError(
             f"It changed since the revision you sent; it's now at revision {exc.current_revision}. "
@@ -166,6 +193,19 @@ def _run(fn, args, kwargs):
         # an error result, so nothing else would report it.
         sentry_sdk.capture_exception()
         raise
+
+
+LOCK_NOT_AVAILABLE = "55P03"
+
+
+def _limit_lock_waits():
+    """Give up on a lock after settings.MCP_LOCK_TIMEOUT_SECONDS, for the rest
+    of this transaction, so a client gets "busy, try again" before its own
+    timeout instead of no answer at all."""
+    if connection.vendor == "postgresql":
+        ms = int(settings.MCP_LOCK_TIMEOUT_SECONDS * 1000)
+        with connection.cursor() as cursor:
+            cursor.execute(f"SET LOCAL lock_timeout = {ms}")
 
 
 def _list_result(user, state) -> dict:

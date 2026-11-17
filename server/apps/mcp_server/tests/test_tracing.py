@@ -117,3 +117,18 @@ def test_pages_load_the_browser_sdk_only_with_a_dsn(client, monkeypatch, sent):
     assert 'data-dsn="https://pub@errors.example.test/2"' in page
     # The page load continues this request's trace.
     assert '<meta name="sentry-trace" content="' in page
+
+
+def test_a_slow_tool_call_is_logged_by_name(aaron, settings, caplog):
+    # GlitchTip keeps only aggregate timings; this line (with its trace id)
+    # is what says which call was slow.
+    settings.MCP_SLOW_TOOL_SECONDS = 0
+    with caplog.at_level("WARNING", logger="apps.mcp_server.tools"):
+        post(oauth_token(aaron), "tools/call", {"name": "list_files", "arguments": {}})
+    assert any(r.getMessage().startswith("MCP tool list_files took ") for r in caplog.records)
+
+
+def test_a_quick_tool_call_is_not(aaron, caplog):
+    with caplog.at_level("WARNING", logger="apps.mcp_server.tools"):
+        post(oauth_token(aaron), "tools/call", {"name": "list_files", "arguments": {}})
+    assert not [r for r in caplog.records if r.name == "apps.mcp_server.tools"]
