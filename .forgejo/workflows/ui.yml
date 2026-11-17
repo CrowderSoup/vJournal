@@ -41,6 +41,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: npm ci
+      # The theme's promises CSS can't check itself: the two dark blocks
+      # match, and frame.css only styles frame- classes.
+      - name: Shared theme
+        run: npm -w @vjournal/theme test
       - name: Shared editor
         run: |
           npm -w @vjournal/editor run format:check

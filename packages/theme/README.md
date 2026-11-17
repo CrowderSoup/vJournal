@@ -12,6 +12,19 @@ What every vJournal app looks like, in one place:
   filters (`.filters`, `.chip.pick`).
 - `icons.svg`: the icon set, one `<symbol id="i-name">` each.
 - `logo.svg`.
+- `frame.css`: the frame around both apps (vSuite Frame Design). A sidebar
+  pinned beside the page from 900px; below that, the floating `.bottombar`
+  with the same sidebar as a sheet from the bottom (Browse). Every class is
+  `frame-`, so adding it changes nothing until an app uses the markup at the
+  top of the file.
+
+`tokens.css` is light by default and dark when the device asks, unless the
+page says `<html data-theme="light">`; `data-theme="dark"` is always dark. An
+app offers Auto / Light / Dark by setting no attribute, or one of the two.
+vTodo uses the same tokens, so its own colours (marigold) live here too.
+
+`npm -w @vjournal/theme test` checks what CSS can't: the two dark blocks
+match, and `frame.css` only uses `frame-` classes and defined variables.
 
 `theme.css` is the four stylesheets together. Each app adds only its own layout
 on top. When both apps show the same thing, give them the same markup and put
