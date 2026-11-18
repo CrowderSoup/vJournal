@@ -27,7 +27,8 @@ it('puts the badge in order of what matters most', () => {
     dot: 'off',
   });
   expect(badge('syncing', 3, false).text).toBe('Syncing…');
-  expect(badge('paused', 2, false).text).toBe('Waiting to sync');
+  expect(badge('paused', 2, false).text).toBe('Sync paused');
+  expect(badge('idle', 2, false).text).toBe('Waiting to sync');
   expect(badge('paused', 0, false)).toEqual({
     text: 'Sync paused',
     dot: 'off',

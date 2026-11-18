@@ -311,6 +311,35 @@ async fn path_collision_fails_closed_without_overwrite() {
     assert_eq!(e.index.cursor().unwrap(), 0);
     assert_eq!(fs::read(d.path().join("note.md")).unwrap(), b"local\n");
 }
+/// Today's note made here while another device made its own: the server
+/// keeps both, numbering the later one, so neither device is stuck.
+#[tokio::test]
+async fn new_local_file_makes_way_for_a_remote_one_at_its_path() {
+    let h = Harness::new().await;
+    h.server.seed("Notes/Other.md", Kind::Note, b"other\n");
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    e.sync_once().await.unwrap();
+    fs::write(d.path().join("Notes/2026-11-18.md"), b"from the phone\n").unwrap();
+    let remote = h
+        .server
+        .seed("Notes/2026-11-18.md", Kind::Note, b"from the desktop\n");
+    let r = e.sync_once().await.unwrap();
+    assert_eq!(r.pushed, 1);
+    assert_eq!(
+        fs::read(d.path().join("Notes/2026-11-18.md")).unwrap(),
+        b"from the desktop\n"
+    );
+    assert_eq!(
+        fs::read(d.path().join("Notes/2026-11-18 2.md")).unwrap(),
+        b"from the phone\n"
+    );
+    assert_eq!(
+        h.server.document(remote.meta.id).content,
+        b"from the desktop\n"
+    );
+    assert_eq!(e.sync_once().await.unwrap().pushed, 0, "settled");
+}
 #[tokio::test]
 async fn sse_nudge_and_paginated_committed_watermark() {
     let h = Harness::new().await;
