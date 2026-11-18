@@ -26,7 +26,7 @@
 {#snippet branch(node: Tree)}
   {#each node.children as child (child.path)}
     <details open={expand || selected.startsWith(child.path + '/')}>
-      <summary class="nav-link"
+      <summary class="frame-link"
         ><Icon name="folder" size="sm" tone="copper" /><span class="name"
           >{child.label}</span
         ><span class="count">{child.files.length || ''}</span></summary
@@ -36,7 +36,7 @@
   {/each}
   {#each node.files as entry (entry.id)}
     <button
-      class="nav-link"
+      class="frame-link"
       aria-current={selected === entry.path ? 'page' : undefined}
       onclick={() => onopen(entry)}
       title={entry.path}

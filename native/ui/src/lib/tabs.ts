@@ -1,6 +1,8 @@
-// The drawer's three tabs, the same views the web app has. A tab comes from
-// the file's kind and whose it is, never from its folder: folders only show
-// under Shared.
+// Where a file belongs in the sidebar (vSuite Frame Design): Recent holds
+// your notes and lists together, Shared everything shared. Notes and Lists
+// are also places, each the whole kind in the main pane (Show more). A tab
+// comes from the file's kind and whose it is, never from its folder: folders
+// only show under Shared. The web app has the same sections.
 import { buildTree, type Tree } from './tree';
 import type { Entry } from './types';
 
@@ -40,8 +42,9 @@ export function tabOf(entry: Entry): Tab {
   return entry.kind === 'list' ? 'lists' : 'notes';
 }
 
-/** Recent notes and lists in the drawer. Twelve rows fit a phone; the rest
- * open from Show more. A filter shows every match instead of the cap. */
+/** Recent notes and lists in the sidebar. Twelve rows fit a phone's Browse
+ * sheet; the rest open from Show more. A filter shows every match instead
+ * of the cap. */
 export const SIDEBAR_CAP = 12;
 
 const byName = (a: Entry, b: Entry) => label(a).localeCompare(label(b));
@@ -90,4 +93,29 @@ export function sidebarMore(entries: Entry[], tab: Tab, filter = ''): boolean {
 /** Every note or list on a tab, newest edit first. Show more opens this. */
 export function allRecent(entries: Entry[], tab: Tab): Entry[] {
   return listed(entries, tab, '').sort(byRecent);
+}
+
+/** The sidebar's Recent: your notes and lists together, newest edit first,
+ * the twelve newest. A filter shows every match, by name. */
+export function recentTree(entries: Entry[], filter = ''): Tree {
+  const filtering = filter.trim().length > 0;
+  const picked = [
+    ...listed(entries, 'notes', filter),
+    ...listed(entries, 'lists', filter),
+  ];
+  picked.sort(filtering ? byName : byRecent);
+  const files =
+    filtering || picked.length <= SIDEBAR_CAP
+      ? picked
+      : picked.slice(0, SIDEBAR_CAP);
+  return { label: '', path: '', children: [], files };
+}
+
+/** Whether Recent has more than it shows. */
+export function recentMore(entries: Entry[], filter = ''): boolean {
+  if (filter.trim()) return false;
+  return (
+    listed(entries, 'notes', '').length + listed(entries, 'lists', '').length >
+    SIDEBAR_CAP
+  );
 }

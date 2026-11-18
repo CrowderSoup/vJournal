@@ -1,14 +1,10 @@
-/* The native app's own layout: a centred column, and a drawer for the notes
-   that stays open as a sidebar on a wide window. The fonts, the colours, the
+/* The native app's own layout: vSuite's frame (packages/theme/frame.css), a
+   sidebar beside a centred column from 900px and, on a phone, the floating
+   bar with the sidebar as the Browse sheet. The fonts, the colours, the
    editor's look and the components both apps draw with (cards of rows, chips,
    round buttons, the search box, the search filters) come from
    @vjournal/theme (packages/theme), loaded before this in +layout.svelte and
    shared with the web app. Change those there, never here. */
-
-/* The app's own measure. Colours and type are the shared theme's. */
-:root {
-  --sidebar: 300px;
-}
 
 /* --- base ------------------------------------------------------------------ */
 
@@ -97,7 +93,7 @@ code {
   font-size: 0.94rem;
 }
 
-/* --- frame: drawer, column, floating bar --------------------------------- */
+/* --- the page column and the floating bar ---------------------------------- */
 
 .main {
   width: 100%;
@@ -110,66 +106,17 @@ code {
   padding-bottom: calc(var(--bar-h) + var(--bar-gap) + 32px);
 }
 
-.sidebar {
-  position: fixed;
-  inset: 0 auto 0 0;
-  z-index: 40;
-  width: min(var(--sidebar), 88vw);
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-  padding: calc(18px + env(safe-area-inset-top, 0px)) 14px
-    calc(14px + env(safe-area-inset-bottom, 0px));
-  background: var(--paper-2);
-  box-shadow: var(--shadow-lg);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  transform: translateX(-104%);
-  transition: transform 0.22s ease;
-  visibility: hidden;
-}
-.scrim {
-  position: fixed;
-  inset: 0;
-  z-index: 39;
-  background: var(--scrim);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.2s ease;
-}
-.drawer-open .sidebar {
-  transform: none;
-  visibility: visible;
-}
-.drawer-open .scrim {
-  opacity: 1;
-  pointer-events: auto;
-}
-/* Only on a phone-sized window: on a wide one the notes stay alongside. */
+/* Only on a phone-sized window, or only on a wide one: the frame's
+   breakpoint (packages/theme/frame.css). */
 .wide-only {
   display: none !important;
 }
-@media (min-width: 1000px) {
-  .sidebar {
-    transform: none;
-    visibility: visible;
-    box-shadow: none;
-    border-right: 1px solid var(--line);
-    width: var(--sidebar);
-    transition: none;
-  }
-  .scrim,
+@media (min-width: 900px) {
   .narrow-only {
     display: none !important;
   }
   .wide-only {
     display: revert !important;
-  }
-  .stage {
-    margin-left: var(--sidebar);
-  }
-  .bottombar {
-    margin-left: calc(var(--sidebar) / 2);
   }
 }
 
@@ -209,98 +156,105 @@ code {
 
 /* .bottombar is shared: packages/theme/components.css. */
 
-/* --- sidebar contents ------------------------------------------------------ */
+/* --- sidebar contents (the slots are packages/theme/frame.css) ------------ */
 
-.brand {
+/* The logo is a button here (home), and frame.css pushes a brand row's
+   buttons to the right for its close button: keep this one on the left. */
+.frame-brand .brand {
+  margin-left: 0;
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 0 8px;
+  padding: 6px 8px;
   border: 0;
+  border-radius: 10px;
   background: none;
-  font-size: 1.3rem;
+  font-size: 1.125rem;
   font-weight: 800;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.01em;
   color: var(--ink);
+  cursor: pointer;
 }
-.brand img {
+.frame-brand .brand img {
   width: 26px;
   height: 29px;
 }
-.brand-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.nav-group {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.nav-group > .label {
-  padding: 0 10px 6px;
-}
-.nav-link {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  width: 100%;
-  min-height: 42px;
-  padding: 0 10px;
+.frame-search input[type='search'] {
+  min-height: 0;
+  padding: 0;
   border: 0;
-  border-radius: 12px;
-  background: transparent;
-  color: var(--ink);
-  text-align: left;
-  text-decoration: none;
-  font-size: 0.97rem;
+  background: none;
+  box-shadow: none;
 }
-.nav-link:hover {
-  background: var(--line-soft);
-}
-.nav-link[aria-current='page'] {
-  background: var(--teal-soft);
-  font-weight: 700;
-}
-.nav-link .name {
+.frame-link .name {
   flex: 1;
   min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.nav-link .count {
+.frame-link .count {
   font-size: 0.8rem;
   color: var(--ink-subtle);
   font-variant-numeric: tabular-nums;
 }
-.nav-link .i {
-  color: var(--ink-soft);
-}
-.nav-link .i.teal {
+.frame-link .i.teal {
   color: var(--teal);
 }
-.nav-link .i.copper {
+.frame-link .i.copper {
   color: var(--copper);
 }
-.nav-link.more {
-  color: var(--teal);
+.frame-link:disabled {
+  cursor: default;
+  opacity: 0.7;
+}
+.frame-section > .label {
+  padding: 0 10px 6px;
+}
+/* Shared's folders, one level in. */
+.frame-section details > summary {
+  list-style: none;
   cursor: pointer;
 }
-.nav-foot {
-  margin-top: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding-top: 12px;
-  border-top: 1px solid var(--line);
+.frame-section details > summary::-webkit-details-marker {
+  display: none;
 }
-.who {
-  padding: 6px 10px;
-  font-size: 0.85rem;
-  color: var(--ink-subtle);
-  overflow-wrap: anywhere;
+.frame-section .children {
+  padding-left: 14px;
+}
+.frame-account .name {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.empty-tab {
+  margin: 2px 10px 6px;
+  font-size: 0.88rem;
+}
+/* Auto, Light or Dark, in the account menu (#lib/theme.ts). */
+.theme-switch {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 2px;
+  padding: 3px;
+  border-radius: 14px;
+  background: var(--line-soft);
+}
+.theme-switch button {
+  min-height: 38px;
+  border: 0;
+  border-radius: 11px;
+  background: none;
+  color: var(--ink-soft);
+  font-weight: 650;
+  cursor: pointer;
+}
+.theme-switch button[aria-pressed='true'] {
+  background: var(--card);
+  color: var(--ink);
+  box-shadow: var(--shadow-sm);
 }
 
 /* --- controls ---------------------------------------------------------------- */
@@ -550,17 +504,6 @@ textarea.input:focus {
   background: var(--card);
   color: var(--ink);
   box-shadow: var(--shadow-sm);
-}
-.drawer-tabs {
-  display: flex;
-  margin: 0 0 8px;
-}
-.drawer-tabs button {
-  flex: 1;
-  padding: 0 8px;
-}
-.empty-tab {
-  margin: 4px 8px;
 }
 .notice {
   display: grid;
