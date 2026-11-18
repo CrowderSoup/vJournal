@@ -85,3 +85,14 @@ def test_actual_cli_device_login_refresh_byte_exact_pull_and_merge(
     assert "Plan.md" in cli("search", "web")
     assert cli("conflicts").strip() == ""
     cli("status", "--scan")
+
+    # Today's note made here and on the web before this device synced: the
+    # server numbers the second, and the device isn't stuck on the clash.
+    (vault / "Notes" / "2026-11-18.md").write_bytes(b"from the phone\n")
+    web = editing.create_note(user, "2026-11-18.md", "from the web\n")
+    cli("sync")
+    assert (vault / "Notes" / "2026-11-18.md").read_bytes() == b"from the web\n"
+    assert (vault / "Notes" / "2026-11-18 2.md").read_bytes() == b"from the phone\n"
+    phone = File.objects.get(owner=user, name="2026-11-18 2.md")
+    assert get_store().get(phone.storage_key) == b"from the phone\n"
+    assert File.objects.get(pk=web.file.id).name == "2026-11-18.md"

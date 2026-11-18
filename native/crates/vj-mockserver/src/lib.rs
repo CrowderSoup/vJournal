@@ -268,6 +268,42 @@ fn error(status: StatusCode) -> Response {
     )
         .into_response()
 }
+/// `path`, or the first numbered version of it ("Plan 2.md") no other live
+/// file has. The server's `names.free_name`, per folder, which is all the
+/// tests need.
+fn free_path(s: &Store, id: Uuid, path: &str) -> String {
+    let taken = |p: &str| {
+        let key = path::collision_key(p).ok();
+        s.files.values().any(|d| {
+            d.meta.id != id && !d.meta.deleted && path::collision_key(&d.meta.path).ok() == key
+        })
+    };
+    if !taken(path) {
+        return path.to_owned();
+    }
+    let (dir, name) = path.rsplit_once('/').map_or(("", path), |(d, n)| (d, n));
+    let (stem, suffix) = match name.rfind('.') {
+        Some(dot) if dot > 0 => name.split_at(dot),
+        _ => (name, ""),
+    };
+    let (base, start) = match stem.rsplit_once(' ') {
+        Some((base, n)) if !base.is_empty() && n.parse::<u32>().is_ok() => {
+            (base, n.parse::<u32>().unwrap() + 1)
+        }
+        _ => (stem, 2),
+    };
+    (start..)
+        .map(|n| {
+            let name = format!("{base} {n}{suffix}");
+            if dir.is_empty() {
+                name
+            } else {
+                format!("{dir}/{name}")
+            }
+        })
+        .find(|p| !taken(p))
+        .unwrap()
+}
 fn permitted(s: &Store) -> bool {
     !s.unauthorized
 }
@@ -491,14 +527,16 @@ async fn put_file(
     } else if base != 0 {
         return error(StatusCode::NOT_FOUND);
     }
-    let key = path::collision_key(&path).unwrap();
-    if s.files.values().any(|d| {
-        d.meta.id != id
-            && !d.meta.deleted
-            && path::collision_key(&d.meta.path).ok().as_ref() == Some(&key)
-    }) {
-        return error(StatusCode::UNPROCESSABLE_ENTITY);
-    }
+    // As the server's names.free_name: a new, moved or restored file whose
+    // name is taken gets a number; a file that stays put keeps its name.
+    let stays = old
+        .as_ref()
+        .is_some_and(|d| d.meta.path == path && !d.meta.deleted);
+    let path = if stays {
+        path
+    } else {
+        free_path(&s, id, &path)
+    };
     if let Some(old) = &old {
         if !old.meta.deleted && old.meta.path == path && old.content == body.content {
             return Json(old).into_response();

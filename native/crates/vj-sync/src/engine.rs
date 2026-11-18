@@ -570,7 +570,11 @@ impl Engine {
                 || f.meta.path != f.base_path
         });
         let selected = self.selected(&meta.path).ok();
-        match step(old.as_ref(), &meta, edited, selected)? {
+        let next = step(old.as_ref(), &meta, edited, selected)?;
+        if matches!(next, Step::Fetch | Step::Track) {
+            self.make_way(&meta, report).await?;
+        }
+        match next {
             Step::Stale | Step::Unchanged => return Ok(()),
             Step::Forget => return self.forget(&meta, old, local, edited, report),
             Step::Restore => {
@@ -660,6 +664,26 @@ impl Engine {
         }
         report.pulled += 1;
         Ok(())
+    }
+    /// A remote file arrives at a path a file made here holds, one never
+    /// uploaded (today's note, made on two devices before either synced).
+    /// Upload it first: the server gives it a free name ("2026-11-18 2.md"),
+    /// its local copy moves there, and the path is the remote file's. Without
+    /// this the pull stops at the collision and, since pushes wait for the
+    /// pull, so does every sync after it. A file the server wouldn't take
+    /// (outside its layout) still stops it, as before.
+    async fn make_way(&mut self, meta: &FileMeta, report: &mut SyncReport) -> Result<()> {
+        let Some(local) = self.index.by_path(&meta.path)? else {
+            return Ok(());
+        };
+        if local.meta.id == meta.id
+            || local.meta.revision != 0
+            || !fits_layout(&local.meta.path, local.meta.kind)
+        {
+            return Ok(());
+        }
+        // push answers a 409 through apply_remote, which brings us here.
+        Box::pin(self.push(local, report)).await
     }
     /// The file is no longer this device's to hold: keep any edits as a
     /// conflict copy, then drop the file and its row.

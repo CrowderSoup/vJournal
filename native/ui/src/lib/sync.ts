@@ -39,9 +39,11 @@ export type Badge = { text: string; dot: '' | 'busy' | 'off' };
 export function badge(state: SyncState, waiting: number, demo: boolean): Badge {
   if (state === 'disconnected') return { text: 'Not syncing', dot: 'off' };
   if (state === 'syncing') return { text: 'Syncing…', dot: 'busy' };
+  // A failed sync says so, changes waiting or not: "Waiting to sync" over a
+  // sync that keeps failing reads as one about to happen.
+  if (state === 'paused') return { text: 'Sync paused', dot: 'off' };
   if (state === 'queued' || waiting)
     return { text: 'Waiting to sync', dot: 'busy' };
-  if (state === 'paused') return { text: 'Sync paused', dot: 'off' };
   return { text: demo ? 'Demo vault' : 'Synced', dot: '' };
 }
 
