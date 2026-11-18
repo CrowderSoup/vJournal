@@ -134,6 +134,17 @@ class Shell:
     def shared_more(self) -> bool:
         return len(self._shared_files) > SIDEBAR_CAP
 
+    @property
+    def apps(self) -> list[dict]:
+        """The app switcher by the logo: vJournal, and vTodo when it has an
+        address (VTODO_URL). vHub joins when there is one."""
+        from django.conf import settings
+
+        apps = [{"name": "vJournal", "url": "/", "current": True}]
+        if settings.VTODO_URL.strip("/"):
+            apps.append({"name": "vTodo", "url": settings.VTODO_URL, "current": False})
+        return apps
+
     @cached_property
     def has_notes(self) -> bool:
         return bool(self._notes)

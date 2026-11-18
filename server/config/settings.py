@@ -24,6 +24,10 @@ CSRF_TRUSTED_ORIGINS = env("CSRF_TRUSTED_ORIGINS")
 # The OAuth issuer is PUBLIC_URL/o and the MCP endpoint is PUBLIC_URL/mcp.
 PUBLIC_URL = env("PUBLIC_URL", default="http://localhost:8000").rstrip("/")
 MCP_RESOURCE_URL = f"{PUBLIC_URL}/mcp"
+
+# The vSuite app switcher by the logo: vJournal's siblings, by their address.
+# Empty leaves an app out of the menu.
+VTODO_URL = env("VTODO_URL", default="https://vtodo.crowdersoup.com/").rstrip("/") + "/"
 # A writing MCP tool waits this long for a lock (native sync's clock, a
 # list's row) before telling the agent to try again, well inside a client's
 # own timeout. A tool call this slow or slower is logged with its name.
