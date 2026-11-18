@@ -51,9 +51,12 @@ FETCH_HEADER = "fetch"  # X-Requested-With from static/web/app.js
 @login_required
 def home(request):
     shell = Shell(request)
+    tiles = _pin_tiles(request.user, notes=shell.has_notes)
     if shell.has_notes:
+        # Today's note pinned is already a tile: one way to it, not two.
+        today_pinned = any(tile["key"] == pins.TODAY for tile in tiles)
         shortcuts = [
-            {"label": "Today's note", "icon": "calendar", "url": reverse("today")},
+            *([] if today_pinned else [{"label": "Today's note", "icon": "calendar", "url": reverse("today")}]),
             {"label": "Notes", "icon": "note", "url": reverse("notes")},
             {"label": "Lists", "icon": "list", "url": reverse("lists")},
             {"label": "Shared", "icon": "people", "url": reverse("shared")},
@@ -66,7 +69,7 @@ def home(request):
             {"label": "New list", "icon": "plus", "url": reverse("new") + "#list"},
             {"label": "Shared", "icon": "people", "url": reverse("shared")},
         ]
-    return render(request, "web/home.html", {"shell": shell, "shortcuts": shortcuts, "pins": _pin_tiles(request.user, notes=shell.has_notes)})
+    return render(request, "web/home.html", {"shell": shell, "shortcuts": shortcuts, "pins": tiles})
 
 
 def _pin_tiles(user, *, notes: bool = True) -> list[dict]:

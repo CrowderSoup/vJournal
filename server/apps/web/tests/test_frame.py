@@ -53,6 +53,9 @@ def test_home_without_notes_is_about_lists(me, aaron):
 
 def test_home_with_notes_offers_the_tabs_today_and_tags(me, aaron):
     note(aaron, "Projects/Plan.md")
+    from apps.files import pins
+
+    pins.set_pins(aaron, [])  # so today's note is a shortcut, not a tile
     shortcuts = me.get("/").content.decode().split('class="shortcuts"')[1].split("</nav>")[0]
     # Each says what it is, not only an icon.
     for label in ("Today&#x27;s note", "Notes", "Lists", "Shared", "Tags"):
@@ -237,6 +240,21 @@ def sidebar(page: str) -> str:
 def section(page: str, name: str) -> str:
     """One of the sidebar's sections: pinned, recent or shared."""
     return page.split(f'data-section="{name}"')[1].split("</details>")[0]
+
+
+def test_home_offers_todays_note_once(me, aaron):
+    """Pinned, today's note is a tile; the shortcut would say it twice."""
+    from apps.files import pins
+
+    note(aaron, "Plan.md")
+    shortcuts = lambda: me.get("/").content.decode().split('class="shortcuts"')[1].split("</nav>")[0]  # noqa: E731
+    # Pinned, as it is for a new account: the tile only.
+    page = me.get("/").content.decode()
+    assert "Today&#x27;s note" not in shortcuts()
+    assert page.split('class="quick"')[1].count("Today&#x27;s note") == 1
+    # Unpinned: the shortcut is the way to it.
+    pins.set_pins(aaron, [])
+    assert "Today&#x27;s note" in shortcuts()
 
 
 def test_the_sidebar_and_the_bar(me, aaron):
