@@ -491,6 +491,8 @@ def test_the_app_switcher_goes_to_vtodo(me, settings):
     switcher = sidebar(me.get("/").content.decode()).split('class="app-switcher"')[1].split("</details>")[0]
     assert 'href="https://vtodo.example.test/"' in switcher and ">vTodo<" in switcher
     assert 'href="/" aria-current="true"' in switcher  # vJournal, where you are
+    # The other app opens in a new tab, so you keep your place here.
+    assert 'href="https://vtodo.example.test/" target="_blank" rel="noopener"' in switcher
     # With nowhere to switch to, no switcher.
     settings.VTODO_URL = "/"
     assert "app-switcher" not in me.get("/").content.decode()

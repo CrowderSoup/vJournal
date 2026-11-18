@@ -73,11 +73,13 @@ html.js .theme-switch { display: grid; }
 
 /* The app switcher by the logo: vJournal and its siblings. A <details>, so it
    works without JavaScript; it closes by its own button or by picking. */
-.app-switcher { position: relative; }
+/* The menu hangs from the whole brand row, not the button, so it stays inside the sidebar (which clips what overflows it). */
+.frame-brand { position: relative; }
+.app-switcher { position: static; }
 .app-switcher > summary { list-style: none; width: 32px; height: 32px; min-height: 0; color: var(--ink-subtle); cursor: pointer; }
 .app-switcher > summary::-webkit-details-marker { display: none; }
 .app-switcher-menu {
-  position: absolute; top: calc(100% + 6px); left: 0; z-index: 70; min-width: 12rem;
+  position: absolute; top: calc(100% + 6px); left: 0; right: 0; z-index: 70;
   display: flex; flex-direction: column; gap: 2px; padding: 6px;
   border: 1px solid var(--line); border-radius: 16px; background: var(--paper-2); box-shadow: var(--shadow-lg);
 }
