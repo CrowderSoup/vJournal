@@ -5,7 +5,20 @@
   import Icon from '#lib/Icon.svelte';
   import ListView from '#lib/ListView.svelte';
   import Tree from '#lib/Tree.svelte';
-  import { TABS, sidebarMore, tabOf, tabTree, type Tab } from '#lib/tabs.ts';
+  import {
+    recentMore,
+    recentTree,
+    tabOf,
+    tabTree,
+    type Tab,
+  } from '#lib/tabs.ts';
+  import {
+    THEME_CHOICES,
+    applyTheme,
+    keepTheme,
+    readTheme,
+    type ThemeChoice,
+  } from '#lib/theme.ts';
   import { ftsQuery, newListText } from '#lib/list.ts';
   import { LinkResolver } from '#lib/links.ts';
   import {
@@ -83,8 +96,12 @@
   let folder = $state('');
   let login = $state<LoginStep | null>(null);
   let starting = $state('');
-  // The notes drawer, on windows too narrow to keep it open alongside.
+  // The sidebar as the Browse sheet, on a window too narrow to keep it
+  // beside the page (packages/theme/frame.css: html.frame-browse-open).
   let drawer = $state(false);
+  // The account menu at the sidebar's foot, and the theme it sets.
+  let account = $state(false);
+  let theme = $state<ThemeChoice>('system');
   let entries = $state<Entry[]>([]);
   let status = $state<Status>({
     cursor: 0,
@@ -112,7 +129,7 @@
   // sent it: that echo isn't someone else's edit.
   const written: Record<string, string> = {};
   let filter = $state('');
-  // The drawer's tab: Notes, Lists or Shared, as in the web app.
+  // Which kind Show more and the Notes and Lists places open.
   let tab = $state<Tab>('notes');
   // Show more: the whole tab, newest edit first, in the main pane.
   let browse = $state<Tab | null>(null);
@@ -213,17 +230,17 @@
         ?.replace(/\.(md|list)$/, '') ||
       'Your next thought',
   );
-  const tree = $derived(
-    conflictOnly
-      ? {
-          label: '',
-          path: '',
-          children: [],
-          files: entries.filter((entry) => conflictPaths.has(entry.path)),
-        }
-      : tabTree(entries, tab, filter),
-  );
-  const more = $derived(!conflictOnly && sidebarMore(entries, tab, filter));
+  const conflictTree = $derived({
+    label: '',
+    path: '',
+    children: [],
+    files: entries.filter((entry) => conflictPaths.has(entry.path)),
+  });
+  // The sidebar's sections: Recent (yours, notes and lists together) and
+  // Shared (a tree by person). Pinned is the home screen's pins.
+  const recent = $derived(recentTree(entries, filter));
+  const recentHasMore = $derived(recentMore(entries, filter));
+  const sharedTree = $derived(tabTree(entries, 'shared', filter));
   /** The rest of this tab, as the empty search does: newest edit first. */
   function showMore() {
     flushSave();
@@ -246,6 +263,9 @@
   }
   const folderOf = (path: string) => path.split('/').slice(0, -1);
   const homeTiles = $derived(pinTiles(homePins, entries, new Date()));
+  const sidebarPins = $derived(
+    homeTiles.filter((tile) => tile.kind !== 'today'),
+  );
   const pinned = $derived(current ? homePins.includes(current.id) : false);
   const syncInfo = $derived(badge(syncState, status.queued, demo));
   /** Back to the home screen. Unsaved text stays in its draft. */
@@ -281,6 +301,31 @@
     tab = next;
     showMore();
   }
+  /** Today: today's daily note, made the first time it's opened. */
+  function openToday() {
+    const path = todayPath(new Date());
+    const made = entries.find((entry) => entry.path === path);
+    void openTile({
+      key: TODAY,
+      kind: 'today',
+      title: "Today's note",
+      entry: made,
+    });
+  }
+  function chooseTheme(next: ThemeChoice) {
+    theme = next;
+    keepTheme(localStorage, next);
+    applyTheme(
+      document.documentElement,
+      document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]'),
+      next,
+      matchMedia('(prefers-color-scheme: dark)').matches,
+    );
+  }
+  // The Browse sheet is html.frame-browse-open (packages/theme/frame.css).
+  $effect(() => {
+    document.documentElement.classList.toggle('frame-browse-open', drawer);
+  });
   // New, from the bar: a note or a list, by name.
   let creating = $state<'note' | 'list' | null>(null);
   let newName = $state('');
@@ -898,6 +943,15 @@
     }
   }
   onMount(() => {
+    // Light, Dark or Auto, as chosen in the account menu.
+    const device = matchMedia('(prefers-color-scheme: dark)');
+    const metas = () =>
+      document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]');
+    theme = readTheme(localStorage);
+    applyTheme(document.documentElement, metas(), theme, device.matches);
+    device.addEventListener('change', () =>
+      applyTheme(document.documentElement, metas(), theme, device.matches),
+    );
     demo = !native();
     if (demo) void connect();
     else
@@ -1217,113 +1271,140 @@
     </main>
   </div>
 {:else}
-  <div class="app panelled" class:drawer-open={drawer} class:has-bar={!note}>
-    <nav class="sidebar" id="sidebar" aria-label="Notes">
-      <div class="brand-row">
+  <div class="app panelled frame" class:has-bar={!note}>
+    <!-- The sidebar (packages/theme/frame.css): beside the page from 900px,
+         the Browse sheet below that. The web app has the same slots. -->
+    <nav class="frame-sidebar" id="sidebar" aria-label="vJournal">
+      <div class="frame-handle"></div>
+      <div class="frame-brand">
         <button class="brand" onclick={home}
           ><img src={logo} alt="" />vJournal</button
         ><button
-          class="round ghost narrow-only"
+          class="round ghost frame-phone-only"
           aria-label="Close"
           onclick={() => (drawer = false)}><Icon name="close" /></button
         >
       </div>
-      <label class="searchbox compact"
+      <label class="frame-search"
         ><Icon name="search" size="sm" /><input
           type="search"
           bind:value={filter}
-          aria-label="Filter {TABS.find(
-            (t) => t.id === tab,
-          )?.label.toLowerCase()}"
-          placeholder="Filter {TABS.find(
-            (t) => t.id === tab,
-          )?.label.toLowerCase()}"
+          aria-label="Filter notes and lists"
+          placeholder="Filter notes and lists"
           autocomplete="off"
         /></label
       >
-      <div class="nav-group">
+      <div class="frame-places">
         <button
-          class="nav-link"
-          aria-current={!note && !conflictOnly ? 'page' : undefined}
+          class="frame-link"
+          aria-current={!note && !conflictOnly && !browse ? 'page' : undefined}
           onclick={() => {
             conflictOnly = false;
             home();
           }}
           ><Icon name="home" size="sm" /><span class="name">Home</span></button
         >
-        <button class="nav-link" onclick={find}
+        <button class="frame-link" onclick={openToday}
+          ><Icon name="calendar" size="sm" /><span class="name">Today</span
+          ></button
+        >
+        <button
+          class="frame-link"
+          aria-current={browse === 'notes' && !note ? 'page' : undefined}
+          onclick={() => browseTab('notes')}
+          ><Icon name="note" size="sm" /><span class="name">Notes</span></button
+        >
+        <button
+          class="frame-link"
+          aria-current={browse === 'lists' && !note ? 'page' : undefined}
+          onclick={() => browseTab('lists')}
+          ><Icon name="list" size="sm" /><span class="name">Lists</span></button
+        >
+        <button class="frame-link" onclick={find}
           ><Icon name="search" size="sm" /><span class="name">Find a note</span
-          ><span class="count wide-only">Ctrl K</span></button
+          ><span class="frame-count frame-pinned-only">Ctrl K</span></button
         >
         {#if conflicts.length || conflictOnly}<button
-            class="nav-link"
+            class="frame-link"
             aria-current={conflictOnly ? 'page' : undefined}
             onclick={() => (conflictOnly = !conflictOnly)}
             ><Icon name="alert" size="sm" tone="copper" /><span class="name"
               >Conflicts</span
-            ><span class="count">{conflicts.length}</span></button
+            ><span class="frame-count">{conflicts.length}</span></button
           >{/if}
       </div>
-      <div class="nav-group">
-        {#if conflictOnly}<span class="label"
-            >Conflict copies <span class="count">{tree.files.length}</span
-            ></span
-          >{:else}<div
-            class="tabs drawer-tabs"
-            role="tablist"
-            aria-label="Show"
-          >
-            {#each TABS as t (t.id)}<button
-                role="tab"
-                aria-selected={tab === t.id}
-                onclick={() => (tab = t.id)}>{t.label}</button
+      {#if conflictOnly}
+        <div class="frame-section">
+          <span class="label">Conflict copies</span>
+          <Tree
+            tree={conflictTree}
+            selected={note?.path ?? ''}
+            expand
+            onopen={(entry) => void open(entry)}
+          />
+        </div>
+      {:else}
+        {#if sidebarPins.length && !filter}<details class="frame-section" open>
+            <summary>Pinned</summary>
+            {#each sidebarPins as tile (tile.key)}<button
+                class="frame-link"
+                aria-current={note?.path === tile.entry?.path
+                  ? 'page'
+                  : undefined}
+                onclick={() => void openTile(tile)}
+                ><Icon
+                  name={tile.kind}
+                  size="sm"
+                  tone={tile.kind === 'list' ? 'teal' : undefined}
+                /><span class="name">{tile.title}</span></button
               >{/each}
-          </div>{/if}
-        {#if !tree.children.length && !tree.files.length}<p
-            class="muted empty-tab"
-          >
-            {filter
-              ? 'Nothing matches.'
-              : tab === 'shared'
-                ? "Nothing's shared with you yet."
-                : tab === 'lists'
-                  ? 'No lists yet.'
-                  : 'No notes yet.'}
-          </p>{/if}
-        <Tree
-          {tree}
-          selected={note?.path ?? ''}
-          expand={!!filter || conflictOnly}
-          onopen={(entry) => void open(entry)}
-        />
-        {#if more}<button class="nav-link more" onclick={showMore}
-            >Show more</button
-          >{/if}
-      </div>
-      <div class="nav-foot">
-        <button class="nav-link" onclick={() => void sync()}
+          </details>{/if}
+        <details class="frame-section" open>
+          <summary>Recent</summary>
+          {#if !recent.files.length}<p class="muted empty-tab">
+              {filter ? 'Nothing matches.' : 'No notes or lists yet.'}
+            </p>{/if}
+          <Tree
+            tree={recent}
+            selected={note?.path ?? ''}
+            onopen={(entry) => void open(entry)}
+          />
+          {#if recentHasMore}<button
+              class="frame-link frame-add"
+              onclick={() => browseTab('notes')}>Show more</button
+            >{/if}
+        </details>
+        <details class="frame-section" open>
+          <summary>Shared</summary>
+          {#if !sharedTree.children.length && !sharedTree.files.length}<p
+              class="muted empty-tab"
+            >
+              {filter ? 'Nothing matches.' : "Nothing's shared with you yet."}
+            </p>{/if}
+          <Tree
+            tree={sharedTree}
+            selected={note?.path ?? ''}
+            expand={!!filter}
+            onopen={(entry) => void open(entry)}
+          />
+        </details>
+      {/if}
+      <div class="frame-account">
+        <button aria-label="Sync and settings" onclick={() => (account = true)}
           ><span class="live-dot {syncInfo.dot}"></span><span class="name"
-            >{syncInfo.text}</span
-          ><Icon name="refresh" size="sm" /></button
-        >
-        <button class="nav-link" onclick={() => (settings = true)}
-          ><Icon name="sliders" size="sm" /><span class="name"
-            >Sync settings</span
-          ></button
-        >
-        <span class="who"
-          >{demo
-            ? 'Browser demo · memory only'
-            : connectedVault.split(/[\\/]/).at(-1) || 'Your vault'}</span
+            >{demo
+              ? 'Browser demo'
+              : connectedVault.split(/[\\/]/).at(-1) || 'Your vault'}</span
+          ><Icon name="more-h" size="sm" /></button
         >
       </div>
     </nav>
     <div
-      class="scrim"
+      class="frame-scrim"
       role="presentation"
       onclick={() => (drawer = false)}
     ></div>
-    <div class="stage">
+    <div class="stage frame-main">
       {#if note}
         <main class="main">
           <div class="topbar sticky">
@@ -1617,22 +1698,8 @@
         <div class="scene home-scene" class:searching={viewing}>
           {#if !viewing}{@render hills()}{/if}
           <main class="main home" class:searching={viewing}>
-            <!-- As the web's home: the menu (Shared, folders, every note)
-                 and settings, where a phone can reach them. -->
-            {#if !viewing}<div class="topbar narrow-only">
-                <button
-                  class="round"
-                  aria-label="Menu"
-                  aria-controls="sidebar"
-                  onclick={() => (drawer = true)}
-                  ><Icon name="sidebar" /></button
-                ><span class="title">Home</span><button
-                  class="round"
-                  aria-label="Settings"
-                  onclick={() => (settings = true)}
-                  ><Icon name="sliders" /></button
-                >
-              </div>{/if}
+            <!-- No top bar, as on the web: the sidebar and its sync and
+                 settings menu are Browse, in the bar. -->
             {@render messages()}
             <div class="hero">
               {#if !viewing}<h1 class="wordmark">
@@ -1702,9 +1769,10 @@
             onclick={() => browseTab('lists')}
             ><Icon name="list" size="lg" /><span>Lists</span></button
           ><button
-            aria-current={viewing && !!query.trim() ? 'page' : undefined}
-            onclick={find}
-            ><Icon name="search" size="lg" /><span>Search</span></button
+            aria-controls="sidebar"
+            aria-expanded={drawer}
+            onclick={() => (drawer = true)}
+            ><Icon name="grid" size="lg" /><span>Browse</span></button
           >
         </nav>
       {/if}
@@ -1776,6 +1844,44 @@
         >{creating === 'list' ? 'Start the list' : 'Start writing'}</button
       >
     </form>
+  </dialog>{/if}
+{#if account}<dialog
+    class="sheet"
+    use:modal
+    oncancel={() => (account = false)}
+    onclick={(event) => {
+      if (event.target === event.currentTarget) account = false;
+    }}
+    aria-label="Sync and settings"
+  >
+    <p class="sheet-title">
+      {demo
+        ? 'Browser demo'
+        : connectedVault.split(/[\\/]/).at(-1) || 'Your vault'}
+    </p>
+    <div class="theme-switch" role="group" aria-label="Theme">
+      {#each THEME_CHOICES as choice (choice.id)}<button
+          type="button"
+          aria-pressed={theme === choice.id}
+          onclick={() => chooseTheme(choice.id)}>{choice.label}</button
+        >{/each}
+    </div>
+    <div class="sheet-actions">
+      <button
+        class="btn quiet"
+        onclick={() => {
+          account = false;
+          void sync();
+        }}><span class="live-dot {syncInfo.dot}"></span>{syncInfo.text}</button
+      >
+      <button
+        class="btn quiet"
+        onclick={() => {
+          account = false;
+          settings = true;
+        }}><Icon name="sliders" />Sync settings</button
+      >
+    </div>
   </dialog>{/if}
 {#if settings}<dialog
     class="sheet"
@@ -1939,13 +2045,9 @@
     justify-self: center;
     font-size: 0.8rem;
   }
-  .nav-group > .label {
+  .frame-section > .label {
     display: flex;
     justify-content: space-between;
-  }
-  .nav-group > .label .count {
-    font-weight: 600;
-    letter-spacing: 0;
   }
   .home-scene {
     position: relative;

@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { allRecent, isHidden, sidebarMore, tabOf, tabTree } from './tabs';
+import {
+  allRecent,
+  isHidden,
+  recentMore,
+  recentTree,
+  sidebarMore,
+  tabOf,
+  tabTree,
+} from './tabs';
 import type { Entry } from './types';
 
 const entry = (
@@ -81,6 +89,35 @@ describe('tabs', () => {
       'Notes/N00.md',
     ]);
     expect(sidebarMore(notes, 'notes', 'n00')).toBe(false);
+  });
+
+  it('puts your notes and lists together in Recent, newest first, twelve of them', () => {
+    const mixed = [
+      ...Array.from({ length: 7 }, (_, i) =>
+        entry(`Notes/N${i}.md`, 'note', 'owner', i * 2),
+      ),
+      ...Array.from({ length: 7 }, (_, i) =>
+        entry(`Lists/L${i}.list`, 'list', 'owner', i * 2 + 1),
+      ),
+      entry('Notes/photo.png', 'attachment', 'owner', 100),
+      entry('Shared/alex/Trips/Packing.list', 'list', 'edit', 200),
+    ];
+    const shown = recentTree(mixed).files.map((e) => e.path);
+    expect(shown).toHaveLength(12);
+    expect(shown.slice(0, 3)).toEqual([
+      'Lists/L6.list',
+      'Notes/N6.md',
+      'Lists/L5.list',
+    ]);
+    // Not an attachment, and not something shared: that's under Shared.
+    expect(shown).not.toContain('Notes/photo.png');
+    expect(shown).not.toContain('Shared/alex/Trips/Packing.list');
+    expect(recentMore(mixed)).toBe(true);
+    // A filter shows every match by name, past the cap.
+    expect(recentTree(mixed, 'l0').files.map((e) => e.path)).toEqual([
+      'Lists/L0.list',
+    ]);
+    expect(recentMore(mixed, 'l0')).toBe(false);
   });
 
   it('groups shared folders by person, yours too, keeping their folders', () => {
