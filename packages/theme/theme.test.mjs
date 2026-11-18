@@ -46,3 +46,16 @@ test("frame.css only styles frame- classes, so it can't change what an app alrea
   const allowed = (name) => name.startsWith('frame') || name === 'bottombar' || name === 'i';
   assert.deepEqual([...classes].filter((name) => !allowed(name)), []);
 });
+
+test('a sheet lets go after a long drag or a quick flick, not a nudge', async () => {
+  const { shouldClose, CLOSE_DISTANCE } = await import('./sheet.ts');
+  assert.equal(shouldClose(CLOSE_DISTANCE, 2000), true); // a slow, long drag
+  assert.equal(shouldClose(40, 40), true); // a flick
+  assert.equal(shouldClose(40, 400), false); // a slow nudge springs back
+  assert.equal(shouldClose(10, 5), false); // a twitch, however fast
+});
+
+test('the pinned sidebar sits above the page, so the home hills stay behind it', () => {
+  const desktop = frame.slice(frame.indexOf('@media (min-width: 900px)'));
+  assert.match(desktop.slice(0, desktop.indexOf('}', desktop.indexOf('.frame-sidebar {'))), /z-index:\s*1;/);
+});

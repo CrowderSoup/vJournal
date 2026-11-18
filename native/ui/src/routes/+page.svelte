@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import logo from '@vjournal/theme/logo.svg';
+  import { swipeSheetsClosed } from '@vjournal/theme/sheet.ts';
   import Editor from '#lib/Editor.svelte';
   import Icon from '#lib/Icon.svelte';
   import ListView from '#lib/ListView.svelte';
@@ -973,7 +974,23 @@
         unsaved === 1 ? '1 unsaved note' : `${unsaved} unsaved notes`;
       if (confirm(`Quit vJournal? ${notes} will be lost.`)) quitApp();
     });
+    // Swipe a sheet down to close it: the dialogs that rise from the bottom
+    // (not Find a note, which drops from the top), and Browse.
+    const stopSwipe = swipeSheetsClosed([
+      {
+        find: (target) =>
+          target.closest<HTMLElement>('dialog.sheet[open]:not(.top)'),
+        // As Escape does: each dialog's oncancel closes it.
+        close: (sheet) => sheet.dispatchEvent(new Event('cancel')),
+      },
+      {
+        find: (target) =>
+          drawer ? target.closest<HTMLElement>('.frame-sidebar') : null,
+        close: () => (drawer = false),
+      },
+    ]);
     return () => {
+      stopSwipe();
       void unlisten.then((stop) => stop());
       document.removeEventListener('visibilitychange', hidden);
       window.removeEventListener('pagehide', flushSave);

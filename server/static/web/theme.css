@@ -1763,6 +1763,7 @@ dialog.sheet::before {
   .frame-sidebar {
     position: sticky;
     top: 0;
+    z-index: 1;
     height: 100dvh;
     border-right: 1px solid var(--line);
   }
