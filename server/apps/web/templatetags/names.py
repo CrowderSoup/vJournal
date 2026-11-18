@@ -23,15 +23,18 @@ def stripsuffix(value, suffix: str) -> str:
 
 
 @register.filter
-def changed(value) -> str:
+def changed(value, mid=False) -> str:
     """When something last changed, short: "Today", "Yesterday", "Nov 6",
-    or "Nov 6, 2025" for another year."""
+    or "Nov 6, 2025" for another year. vTodo says dates the same way
+    (apps/tasks/templatetags/dates.py there).
+
+    `changed:"mid"` is for the middle of a sentence ("Edited today")."""
     if not value:
         return ""
     day = timezone.localtime(value).date() if isinstance(value, datetime.datetime) else value
     today = timezone.localdate()
     if day == today:
-        return "Today"
+        return "today" if mid else "Today"
     if day == today - datetime.timedelta(days=1):
-        return "Yesterday"
+        return "yesterday" if mid else "Yesterday"
     return date_format(day, "M j" if day.year == today.year else "M j, Y")
