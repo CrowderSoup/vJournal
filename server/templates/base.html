@@ -22,6 +22,7 @@
   <script src="{% static 'web/telemetry.js' %}" defer data-dsn="{{ telemetry.dsn }}" data-release="{{ telemetry.release }}" data-environment="{{ telemetry.environment }}"></script>
   {% endif %}
   <script src="{% static 'web/app.js' %}" defer></script>
+  <script src="{% static 'web/sheet.js' %}" defer></script>
   {% block head %}{% endblock %}
 </head>
 <body class="{% block body_class %}{% endblock %}">

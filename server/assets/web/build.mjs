@@ -48,6 +48,17 @@ await esbuild.build({
   target: ["es2022"],
 });
 
+// sheet.js: swipe a sheet down to close it, as the native app does.
+await esbuild.build({
+  entryPoints: ["src/sheet.js"],
+  bundle: true,
+  format: "iife",
+  outfile: `${web}/sheet.js`,
+  minify: true,
+  legalComments: "none",
+  target: ["es2022"],
+});
+
 // theme.css: fonts, tokens and the editor's look in one request. The fonts
 // land beside it under their own names; Django's manifest storage hashes them.
 await esbuild.build({
