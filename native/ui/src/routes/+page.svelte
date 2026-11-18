@@ -267,7 +267,9 @@
     homeTiles.filter((tile) => tile.kind !== 'today'),
   );
   const pinned = $derived(current ? homePins.includes(current.id) : false);
-  const syncInfo = $derived(badge(syncState, status.queued, demo));
+  const syncInfo = $derived(
+    badge(syncState, status.queued, demo, embedded?.paused ?? null),
+  );
   /** Back to the home screen. Unsaved text stays in its draft. */
   function home() {
     flushSave();
@@ -738,8 +740,15 @@
     }
   }
   function event(message: DaemonEvent) {
-    if (message.type === 'sync_status')
+    if (message.type === 'sync_status') {
       syncState = reported(syncState, message.state);
+      // Why it paused lives with the embedded engine; ask it, through the
+      // app, not the network. A sync from another daemon has no answer.
+      if (syncState === 'paused' && embedded)
+        void embeddedInfo().then((info) => {
+          if (info) embedded = info;
+        });
+    }
     if (message.type === 'file_changed' || message.type === 'conflict')
       void reloadClean(message.path);
     // Syncing and queued change no file or count: only a sync ending does.
@@ -1390,7 +1399,12 @@
         </details>
       {/if}
       <div class="frame-account">
-        <button aria-label="Sync and settings" onclick={() => (account = true)}
+        <button
+          aria-label="Sync and settings"
+          title={syncInfo.detail
+            ? `${syncInfo.text}: ${syncInfo.detail}`
+            : undefined}
+          onclick={() => (account = true)}
           ><span class="live-dot {syncInfo.dot}"></span><span class="name"
             >{demo
               ? 'Browser demo'
@@ -1732,7 +1746,10 @@
                   {status.files}
                   {status.files === 1 ? 'note' : 'notes'}{#if dirtyCount}
                     · {dirtyCount} unsaved{/if}
-                </p>{/if}
+                </p>
+                {#if syncInfo.detail}<p class="muted status-detail">
+                    {syncInfo.detail}
+                  </p>{/if}{/if}
             </div>
             {#if !viewing && homeTiles.length}<div class="quick">
                 {#each homeTiles as tile (tile.key)}<button
@@ -1869,6 +1886,7 @@
     <div class="sheet-actions">
       <button
         class="btn quiet"
+        title={syncInfo.detail}
         onclick={() => {
           account = false;
           void sync();
@@ -1895,7 +1913,11 @@
     <p class="sheet-title">Sync settings</p>
     <dl class="props">
       <dt>Status</dt>
-      <dd>{syncInfo.text}</dd>
+      <dd>
+        {syncInfo.text}{#if syncInfo.detail}<span class="muted status-detail"
+            >{syncInfo.detail}</span
+          >{/if}
+      </dd>
       <dt>Notes</dt>
       <dd>{status.files} ({status.metadata_only} not downloaded)</dd>
       <dt>Waiting to upload</dt>
@@ -2097,6 +2119,13 @@
     align-items: center;
     gap: 8px;
     margin: 0;
+  }
+  /* The engine's error under "Sync paused": one long line, so it wraps. */
+  .status-detail {
+    display: block;
+    margin: 4px 0 0;
+    font-size: 0.85em;
+    overflow-wrap: anywhere;
   }
   .quick {
     display: grid;

@@ -25,4 +25,9 @@ vault on the real server. Do not retire existing backups yet.
 
 For a suspected data-loss bug: stop the daemon, privately back up the entire vault including
 `.vj`, and follow docs/RECOVERY.md. Do not paste note bodies, credentials or `.vj` archives
-into public issues. No automated external telemetry or crash upload is included.
+into public issues. Only app builds made with `VJ_SENTRY_DSN` set (CI release builds) send
+error reports to GlitchTip: panics, errors the webview didn't handle, and the engine's error
+text for a sync that failed three times in a row (once per distinct error, at most ten per
+run). See src-tauri/src/telemetry.rs. Note text, the vault folder, the server URL, tokens and
+the device's name are not sent; a sync error that names a note's path does include that path.
+The `vj` CLI and daemon send nothing.

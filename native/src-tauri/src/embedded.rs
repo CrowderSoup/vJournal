@@ -23,6 +23,7 @@ const INTERVAL: u64 = 300;
 pub struct Embedded {
     inner: Mutex<Inner>,
     problem: Arc<Mutex<Option<String>>>,
+    paused: Arc<Mutex<Option<String>>>,
 }
 #[derive(Default)]
 struct Inner {
@@ -39,6 +40,9 @@ pub struct Info {
     running: bool,
     /// The last reason the engine stopped or paused, for the UI to show.
     problem: Option<String>,
+    /// Why the last sync failed, while the engine waits to retry it; cleared
+    /// by the next sync that goes through. The engine's own error text.
+    paused: Option<String>,
     mobile: bool,
 }
 
@@ -113,6 +117,7 @@ pub fn embedded_info(app: AppHandle, state: State<'_, Embedded>) -> Result<Info,
         server: config.map(|c| c.server),
         running: inner.running.as_ref().is_some_and(|t| !t.is_finished()),
         problem: state.problem.lock().unwrap().clone(),
+        paused: state.paused.lock().unwrap().clone(),
         mobile: cfg!(mobile),
     })
 }
@@ -139,10 +144,13 @@ pub fn start(app: &AppHandle, state: &Embedded) -> Result<(), Failure> {
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let problem = state.problem.clone();
     *problem.lock().unwrap() = None;
+    let paused = state.paused.clone();
+    *paused.lock().unwrap() = None;
     let thread = std::thread::Builder::new()
         .name("vj-engine".into())
         .spawn(move || {
             let report = |message: String| *problem.lock().unwrap() = Some(message);
+            let failures = std::cell::RefCell::new(crate::telemetry::SyncFailures::default());
             let runtime = match tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -159,14 +167,23 @@ pub fn start(app: &AppHandle, state: &Embedded) -> Result<(), Failure> {
                         let _ = stopped.await;
                     },
                     |notice| match notice {
-                        vj_daemon::Notice::Paused(error) => report(format!("Sync paused: {error}")),
-                        vj_daemon::Notice::Synced(report_) if !report_.skipped.is_empty() => {
-                            report(format!(
-                                "Skipped {} file(s) this phone can't name",
-                                report_.skipped.len()
-                            ))
+                        vj_daemon::Notice::Paused(error) => {
+                            crate::telemetry::sync_failed(&mut failures.borrow_mut(), &error);
+                            *paused.lock().unwrap() = Some(error.clone());
+                            report(format!("Sync paused: {error}"));
                         }
-                        vj_daemon::Notice::Synced(_) => *problem.lock().unwrap() = None,
+                        vj_daemon::Notice::Synced(report_) => {
+                            failures.borrow_mut().synced();
+                            *paused.lock().unwrap() = None;
+                            if report_.skipped.is_empty() {
+                                *problem.lock().unwrap() = None;
+                            } else {
+                                report(format!(
+                                    "Skipped {} file(s) this phone can't name",
+                                    report_.skipped.len()
+                                ));
+                            }
+                        }
                         vj_daemon::Notice::WatcherUnavailable => {}
                     },
                 )
