@@ -52,7 +52,7 @@
       <div class="card">{% for note in notes %}
         <a class="row-link" href="{% url 'note' note.id %}">
           <span class="badge"><svg class="i sm"><use href="#i-note"/></svg></span>
-          <span class="text"><span class="title">{{ note.title }}</span><span class="meta">Edited {{ note.updated_at|date:"M j, Y" }}{% if note.read_only %} · read-only{% endif %}</span></span>
+          <span class="text"><span class="title">{{ note.title }}</span><span class="meta">Edited {{ note.updated_at|changed:"mid" }}{% if note.read_only %} · read-only{% endif %}</span></span>
         </a>
       {% endfor %}</div>
     </div>
