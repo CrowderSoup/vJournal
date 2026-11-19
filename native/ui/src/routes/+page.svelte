@@ -376,19 +376,29 @@
   async function rpc<T>(call: Parameters<typeof request<T>>[1]) {
     return await request<T>(connectedVault, call);
   }
-  async function refresh() {
+  // Whether the file list may be out of date: a file_changed, conflict or
+  // lagged event came since it was read. Most syncs change no file (a
+  // nudge, the pins), and an imported vault's list is thousands of entries
+  // to send over IPC and draw again.
+  let filesStale = true;
+  async function refresh(files = true) {
     const own = session;
+    const readFiles = files || filesStale;
+    filesStale = false;
     const [nextStatus, nextEntries, nextConflicts, nextPins] =
       await Promise.all([
         rpc<Status>({ method: 'status' }),
-        rpc<Entry[]>({ method: 'files' }),
+        readFiles ? rpc<Entry[]>({ method: 'files' }) : null,
         rpc<Conflict[]>({ method: 'conflicts' }),
         // A daemon from before pins: show today's note, as a new account does.
         rpc<string[]>({ method: 'get_home_pins' }).catch(() => [TODAY]),
-      ]);
+      ]).catch((cause) => {
+        if (readFiles) filesStale = true;
+        throw cause;
+      });
     if (own !== session) return;
     status = nextStatus;
-    entries = nextEntries;
+    if (nextEntries) entries = nextEntries;
     conflicts = nextConflicts;
     homePins = nextPins;
   }
@@ -741,8 +751,11 @@
   function event(message: DaemonEvent) {
     if (message.type === 'sync_status')
       syncState = reported(syncState, message.state);
-    if (message.type === 'file_changed' || message.type === 'conflict')
+    if (message.type === 'file_changed' || message.type === 'conflict') {
+      filesStale = true;
       void reloadClean(message.path);
+    }
+    if (message.type === 'lagged') filesStale = true;
     // Syncing and queued change no file or count: only a sync ending does.
     if (
       message.type === 'sync_status' &&
@@ -752,7 +765,7 @@
       return;
     if (refreshTimer) clearTimeout(refreshTimer);
     refreshTimer = setTimeout(() => {
-      void refresh()
+      void refresh(false)
         .then(() => (note ? getBacklinks(note.path) : undefined))
         .catch((cause) => {
           error = describe(cause);

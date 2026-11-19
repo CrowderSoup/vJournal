@@ -140,6 +140,29 @@ def display_paths(user, files) -> dict:
     }
 
 
+def shared_folder_paths(user, folders) -> dict:
+    """{folder id: path as this person sees it} for the folders that are in
+    a share, theirs or another's; the rest are left out. Like display_path
+    and in_share for each folder, in two queries rather than a few per
+    folder."""
+    folders = list(folders)
+    owners = {f.owner_id for f in folders}
+    if not owners:
+        return {}
+    every = {f.pk: f for f in Folder.objects.filter(owner_id__in=owners).select_related("owner")}
+    shared_ids = set(Share.objects.filter(folder_id__in=every.keys()).values_list("folder_id", flat=True))
+    found = {}
+    for folder in folders:
+        chain, current = [], folder.pk
+        while current is not None:
+            chain.append(every[current])
+            current = every[current].parent_id
+        shared = shared_part(chain, shared_ids)
+        if shared is not None:
+            found[folder.pk] = "/".join([SHARED_ROOT, every[folder.pk].owner.username, *shared])
+    return found
+
+
 def in_share(folder: Folder | None) -> bool:
     """Whether the folder, or one above it, is shared with anyone."""
     if folder is None:

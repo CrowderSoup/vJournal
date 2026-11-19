@@ -46,26 +46,27 @@ class Shell:
         self.user = request.user
 
     @cached_property
-    def _lists(self) -> list[sharing.Entry]:
-        return [e for e in sharing.visible_files(self.user) if not is_hidden(e.path)]
+    def _shared_visible(self) -> list[sharing.Entry]:
+        """What's under Shared/ (others' files, and yours in shared
+        folders). Not the rest of your vault: an imported one is thousands
+        of notes, and this runs on every page."""
+        return sharing.visible_files(self.user, kinds=(File.Kind.LIST, File.Kind.NOTE), shared_only=True)
 
     @cached_property
-    def _notes(self) -> list[sharing.Entry]:
-        return [e for e in sharing.visible_files(self.user, kinds=(File.Kind.NOTE,)) if not is_hidden(e.path)]
-
-    @cached_property
-    def _own_lists(self) -> list[sharing.Entry]:
-        """Your lists. A list in a shared folder, or shared with you, is under Shared."""
-        return [e for e in self._lists if e.role == permissions.OWNER and not _shared(e)]
-
-    @cached_property
-    def _own_notes(self) -> list[sharing.Entry]:
-        """Your notes. A note in a shared folder is under Shared."""
-        return [e for e in self._notes if e.role == permissions.OWNER and not _shared(e)]
+    def _own_recent(self) -> list[sharing.Entry]:
+        """Your newest notes and lists, one more than the sidebar shows (so
+        it knows whether there's more). A list in a shared folder, or shared
+        with you, is under Shared."""
+        return sharing.newest_own(
+            self.user,
+            (File.Kind.NOTE, File.Kind.LIST),
+            SIDEBAR_CAP + 1,
+            keep=lambda e: not is_hidden(e.path) and not _shared(e),
+        )
 
     @cached_property
     def _shared_files(self) -> list[sharing.Entry]:
-        return [e for e in self._lists + self._notes if _shared(e)]
+        return [e for e in self._shared_visible if not is_hidden(e.path) and _shared(e)]
 
     def _items(self, entries: list[sharing.Entry]) -> list[NavItem]:
         """The newest twelve, with notes by their title."""
@@ -120,11 +121,11 @@ class Shell:
     @cached_property
     def recent(self) -> list[NavItem]:
         """Your notes and lists together, newest change first."""
-        return self._items(self._own_notes + self._own_lists)
+        return self._items(self._own_recent)
 
     @cached_property
     def recent_more(self) -> bool:
-        return len(self._own_notes) + len(self._own_lists) > SIDEBAR_CAP
+        return len(self._own_recent) > SIDEBAR_CAP
 
     @cached_property
     def shared(self) -> list[NavItem]:
@@ -147,7 +148,12 @@ class Shell:
 
     @cached_property
     def has_notes(self) -> bool:
-        return bool(self._notes)
+        """Any note to open, yours or shared ("_" ones are left out). A
+        question for the database, not a read of every note."""
+        own = File.objects.filter(owner=self.user, kind=File.Kind.NOTE, deleted_at__isnull=True)
+        if own.exclude(name__startswith="_").exists():
+            return True
+        return any(e.file.kind == File.Kind.NOTE and not is_hidden(e.path) for e in self._shared_visible)
 
 
 def _recent(entries: list[sharing.Entry]) -> list[sharing.Entry]:

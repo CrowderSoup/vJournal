@@ -66,10 +66,13 @@ INSTALLED_APPS = [
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
+    # Below WhiteNoise, which answers for static files before this runs.
+    "apps.web.compression.TextGZipMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "apps.files.sharing.RequestMemoMiddleware",
     "observability.UserMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
@@ -102,6 +105,18 @@ ASGI_APPLICATION = "config.asgi.application"
 DATABASES = {
     "default": env.db("DATABASE_URL", default=f"sqlite:///{BASE_DIR / 'db.sqlite3'}"),
 }
+# A small pool of connections per process. Under uvicorn (ASGI) Django can't
+# keep a connection between requests, so without one every request opens a
+# new TLS connection to the managed cluster before its first query. The
+# cluster has about 22 connections for every app on it (vTodo too): WEB_WORKERS
+# (2) x DB_POOL_MAX (3), plus each process's LISTEN connection (apps/files/
+# events.py), is 8. Connections idle past 10 minutes close down to DB_POOL_MIN.
+if DATABASES["default"]["ENGINE"] == "django.db.backends.postgresql":
+    DATABASES["default"].setdefault("OPTIONS", {})["pool"] = {
+        "min_size": env.int("DB_POOL_MIN", default=1),
+        "max_size": env.int("DB_POOL_MAX", default=3),
+        "timeout": env.int("DB_POOL_TIMEOUT", default=10),
+    }
 
 AUTH_USER_MODEL = "users.User"
 AUTHENTICATION_BACKENDS = [

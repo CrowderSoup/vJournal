@@ -237,9 +237,11 @@ edits made while PUT is in flight. Its state and revision history disappear on r
   revoked device's family. A device registered before that binding has no family and
   keeps registry-only revocation. GET-by-ID and ACK/pin/folder snapshot are
   implemented; no GET device-list yet.
-- SSE sends a nudge/keepalive each second, rechecks token authorization every poll
-  and closes after 30 seconds. Run under ASGI; clients reconnect. It uses a global
-  watermark nudge (no other principal's metadata), not an event/content stream.
+- SSE sends a nudge when the caller's own change feed moves past `Last-Event-ID`
+  (`id`/`data` is the newest seq in their feed), and a keepalive every 5 seconds
+  otherwise. It rechecks token authorization at each, and closes after 30 seconds.
+  Run under ASGI; clients reconnect. Another person's change doesn't nudge. It is a
+  nudge (no metadata), not an event/content stream.
 - Error envelopes are `{"error":"message"}` except file PUT/DELETE409's direct current
   Document. Device ACK409 is an ordinary error envelope.
   Invalid integer/cursor/JSON: 400; auth: 401; forbidden: 403; absent/uninitialized:404;
