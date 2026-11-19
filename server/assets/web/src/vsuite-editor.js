@@ -33,7 +33,8 @@ const theme = (minHeight) =>
   EditorView.theme({
     "&": { backgroundColor: "transparent", color: "inherit", height: "auto", fontSize: "1rem" },
     "&.cm-focused": { outline: "none" },
-    ".cm-scroller": { fontFamily: "var(--font-read)", lineHeight: "1.6", height: "auto", overflow: "auto" },
+    // A host without vJournal's reading font sets --editor-font (vTodo: its UI font).
+    ".cm-scroller": { fontFamily: "var(--editor-font, var(--font-read))", lineHeight: "1.6", height: "auto", overflow: "auto" },
     ".cm-content": { caretColor: "var(--teal)", padding: "12px 14px 16px", minHeight },
     ".cm-line": { padding: "0" },
     ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--teal)" },
