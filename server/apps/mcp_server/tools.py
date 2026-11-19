@@ -37,7 +37,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
 import observability
-from apps.files import daily, editing, exporting, item_notes, listfmt, services, sharing
+from apps.files import daily, editing, exporting, item_notes, listfmt, memory, services, sharing
 from apps.files import notefmt, permissions, reading
 from apps.files import tags as file_tags
 from apps.files import search as note_search
@@ -69,7 +69,9 @@ search, open one with read_note, and see what links to it with backlinks. To \
 jot something down for today, use append_to_daily. To change a note, prefer \
 append_to_note; update_note replaces the whole text and needs the revision \
 from read_note. Write Markdown with [[wikilinks]] to other notes, #tags, \
-and frontmatter between --- lines."""
+and frontmatter between --- lines. For long-term agent memories across \
+conversations, use remember, recall, and forget: any note tagged \
+#agent-memory is a memory, visible and editable like any other note."""
 
 server = MCPServer(
     "vjournal",
@@ -445,6 +447,72 @@ def list_templates(user) -> dict:
     """The note templates you can pass to create_note: your notes tagged
     #template."""
     return {"templates": daily.templates(user)}
+
+
+# --- agent memory ------------------------------------------------------------
+
+
+@tool(EDIT)
+def remember(
+    user,
+    topic: str,
+    text: str = "",
+    tags: list[str] | None = None,
+    heading: str | None = None,
+    replace: bool = False,
+    base_revision: int | None = None,
+) -> dict:
+    """Save or update an agent memory as a normal vJournal note tagged
+    #agent-memory.
+
+    `topic` is the note's name ("Coffee preferences"), a shared path
+    ("Shared/aaron/Household/Wi-Fi"), or an existing note's id. If a matching
+    note already exists, `text` is appended to it (at the end or under
+    `heading`) — or replaces its text when `replace=true` — and #agent-memory
+    (plus any extra `tags`) is added if not already present. Omit `text` to
+    tag an existing note as a memory without changing its body. If no note
+    matches, a new note is created (`text` is required). Pass `base_revision`
+    (from recall or read_note) to guard an update against concurrent edits."""
+    return memory.remember(
+        user,
+        topic,
+        text,
+        tags=tags,
+        heading=heading,
+        replace=replace,
+        base_revision=base_revision,
+    ).as_dict()
+
+
+@tool(READ_ONLY)
+def recall(
+    user,
+    query: str = "",
+    tags: list[str] | None = None,
+    limit: int = memory.DEFAULT_RECALL_LIMIT,
+) -> dict:
+    """Recall agent memories: searches notes tagged #agent-memory (including
+    nested tags like #agent-memory/preferences) by words and meaning, and
+    returns each match with its full text so you don't need follow-up
+    read_note calls.
+
+    Leave `query` empty to list the most recently updated memories. Pass
+    extra `tags` to narrow further (e.g. ["preferences"] or
+    ["agent-memory/work"]). `limit` is 1 to 20 (default 5)."""
+    hits = memory.recall(user, query, tags=tags, limit=limit)
+    return {"memories": [hit.as_dict() for hit in hits]}
+
+
+@tool(DESTRUCTIVE)
+def forget(user, note: str, delete: bool = False) -> dict:
+    """Forget an agent memory (named as for read_note: path, name, wikilink,
+    or id).
+
+    By default, removes #agent-memory (and any nested #agent-memory/... tags)
+    from the note while keeping the note itself and its other tags. Pass
+    `delete=true` to soft-delete the note instead (owner only; reversible
+    with restore_note)."""
+    return memory.forget(user, note, delete=delete)
 
 
 # --- lists -------------------------------------------------------------------
