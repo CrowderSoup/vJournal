@@ -180,10 +180,20 @@ def _uses_postgres() -> bool:
 
 
 def _conninfo() -> str:
+    """Where the listener connects. LISTEN needs a connection of its own for
+    as long as it listens, which PgBouncer's transaction pool can't give, so
+    behind one (settings.PGBOUNCER) it's the direct port: DATABASE_DIRECT_URL,
+    or else the same server, user and database on 25060. A DO pool has its
+    database's name, so only the port differs."""
     import psycopg.conninfo
+    from django.conf import settings
 
+    if settings.DATABASE_DIRECT_URL:
+        return settings.DATABASE_DIRECT_URL
     params = connections["default"].get_connection_params()
     plain = {k: v for k, v in params.items() if isinstance(v, (str, int)) and v != ""}
+    if settings.PGBOUNCER and str(plain.get("port")) == "25061":
+        plain["port"] = 25060
     return psycopg.conninfo.make_conninfo(**plain)
 
 
