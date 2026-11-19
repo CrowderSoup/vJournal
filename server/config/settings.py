@@ -24,6 +24,10 @@ CSRF_TRUSTED_ORIGINS = env("CSRF_TRUSTED_ORIGINS")
 # The OAuth issuer is PUBLIC_URL/o and the MCP endpoint is PUBLIC_URL/mcp.
 PUBLIC_URL = env("PUBLIC_URL", default="http://localhost:8000").rstrip("/")
 MCP_RESOURCE_URL = f"{PUBLIC_URL}/mcp"
+
+# The vSuite app switcher by the logo: vJournal's siblings, by their address.
+# Empty leaves an app out of the menu.
+VTODO_URL = env("VTODO_URL", default="https://vtodo.crowdersoup.com/").rstrip("/") + "/"
 # A writing MCP tool waits this long for a lock (native sync's clock, a
 # list's row) before telling the agent to try again, well inside a client's
 # own timeout. A tool call this slow or slower is logged with its name.
@@ -62,10 +66,13 @@ INSTALLED_APPS = [
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
+    # Below WhiteNoise, which answers for static files before this runs.
+    "apps.web.compression.TextGZipMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "apps.files.sharing.RequestMemoMiddleware",
     "observability.UserMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
@@ -98,6 +105,40 @@ ASGI_APPLICATION = "config.asgi.application"
 DATABASES = {
     "default": env.db("DATABASE_URL", default=f"sqlite:///{BASE_DIR / 'db.sqlite3'}"),
 }
+# DATABASE_PORT moves the connection to another port of the same server: 25061
+# is DigitalOcean's PgBouncer pool, which is named after its database and
+# takes the same login (crowder-cloud's docs/database-users.md). It's set in
+# config/deploy.yml, so moving onto the pool or off it is a commit, not a
+# change to the DATABASE_URL secret.
+if env("DATABASE_PORT", default=""):
+    DATABASES["default"]["PORT"] = env.int("DATABASE_PORT")
+# A small pool of connections per process. Under uvicorn (ASGI) Django can't
+# keep a connection between requests, so without one every request opens a
+# new TLS connection to the managed cluster before its first query. The
+# cluster has about 22 connections for every app on it. Directly, that's
+# WEB_WORKERS (2) x DB_POOL_MAX (3), plus each process's LISTEN connection
+# (apps/files/events.py): 8. Behind PgBouncer these 6 are clients of the
+# pool, which shares its own few. Connections idle past 10 minutes close down
+# to DB_POOL_MIN.
+if DATABASES["default"]["ENGINE"] == "django.db.backends.postgresql":
+    DATABASES["default"].setdefault("OPTIONS", {})["pool"] = {
+        "min_size": env.int("DB_POOL_MIN", default=1),
+        "max_size": env.int("DB_POOL_MAX", default=3),
+        "timeout": env.int("DB_POOL_TIMEOUT", default=10),
+    }
+
+# Behind DigitalOcean's PgBouncer pool (port 25061, transaction mode; see
+# crowder-cloud's docs/database-users.md), each transaction may run on a
+# different server connection, so nothing may outlive one: no server-side
+# cursors (.iterator()), and no prepared statements, which psycopg makes of a
+# query it has run 5 times. LISTEN can't go through it either: apps/files/
+# events.py listens on the direct port (DATABASE_DIRECT_URL, or this URL on
+# 25060). Turning PGBOUNCER on without a pool costs nothing.
+PGBOUNCER = env.bool("PGBOUNCER", default=str(DATABASES["default"].get("PORT", "")) == "25061")
+DATABASE_DIRECT_URL = env("DATABASE_DIRECT_URL", default="")
+if PGBOUNCER:
+    DATABASES["default"]["DISABLE_SERVER_SIDE_CURSORS"] = True
+    DATABASES["default"].setdefault("OPTIONS", {})["prepare_threshold"] = None
 
 AUTH_USER_MODEL = "users.User"
 AUTHENTICATION_BACKENDS = [

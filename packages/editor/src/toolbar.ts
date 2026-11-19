@@ -12,6 +12,7 @@ import { insertFiles } from './uploads';
 import {
   cycleHeading,
   insertLink,
+  insertUrlLink,
   toggleBold,
   toggleBullet,
   toggleCode,
@@ -85,12 +86,28 @@ function followKeyboard(dom: HTMLElement) {
   };
 }
 
-function panel(view: EditorView): Panel {
+export interface ToolbarOptions {
+  /** What Link inserts: a [[note]] link (vJournal, the default) or a web
+   * link, [text](address), for a host with no notes (vTodo). */
+  links?: 'notes' | 'urls';
+}
+
+const WEB_LINK: Tool = { icon: 'link', label: 'Link', run: insertUrlLink };
+
+function tools(options: ToolbarOptions): Tool[] {
+  if (options.links !== 'urls') return TOOLS;
+  return TOOLS.map((tool) => (tool.run === insertLink ? WEB_LINK : tool));
+}
+
+const panelFor = (options: ToolbarOptions) => (view: EditorView) =>
+  panel(view, tools(options));
+
+function panel(view: EditorView, list: Tool[]): Panel {
   const dom = document.createElement('div');
   dom.className = 'cm-toolbar';
   dom.setAttribute('role', 'toolbar');
   dom.setAttribute('aria-label', 'Formatting');
-  for (const tool of TOOLS)
+  for (const tool of list)
     dom.append(
       button(tool.icon, tool.label, () => {
         tool.run(view);
@@ -118,10 +135,11 @@ function panel(view: EditorView): Panel {
 }
 
 // The toolbar, for an editable note. A read-only note has none.
-export function toolbar() {
+export function toolbar(options: ToolbarOptions = {}) {
+  const make = panelFor(options);
   return [
     showPanel.compute([EditorView.editable], (state) =>
-      state.facet(EditorView.editable) ? panel : null,
+      state.facet(EditorView.editable) ? make : null,
     ),
 
     EditorView.updateListener.of((update) => {

@@ -16,7 +16,7 @@
       <ul class="plain card">{% for file in deleted_notes %}
         <li class="row-link">
           <span class="badge"><svg class="i sm"><use href="#i-note"/></svg></span>
-          <span class="text"><span class="title">{{ file.name|stripsuffix:".md" }}</span><span class="meta">{% if file.folder %}{{ file.folder.path }} · {% endif %}Deleted {{ file.deleted_at|date:"M j, Y" }}</span></span>
+          <span class="text"><span class="title">{{ file.name|stripsuffix:".md" }}</span><span class="meta">{% if file.folder %}{{ file.folder.path }} · {% endif %}Deleted {{ file.deleted_at|changed:"mid" }}</span></span>
           <form method="post" action="{% url 'restore-note' file.id %}">{% csrf_token %}
             <button class="btn quiet" type="submit"><svg class="i sm"><use href="#i-restore"/></svg>Restore</button>
           </form>
@@ -30,7 +30,7 @@
       <ul class="plain card">{% for file in deleted %}
         <li class="row-link">
           <span class="badge"><svg class="i sm"><use href="#i-list"/></svg></span>
-          <span class="text"><span class="title">{{ file.name|stripsuffix:".list" }}</span><span class="meta">{% if file.folder %}{{ file.folder.path }} · {% endif %}Deleted {{ file.deleted_at|date:"M j, Y" }}</span></span>
+          <span class="text"><span class="title">{{ file.name|stripsuffix:".list" }}</span><span class="meta">{% if file.folder %}{{ file.folder.path }} · {% endif %}Deleted {{ file.deleted_at|changed:"mid" }}</span></span>
           <form method="post" action="{% url 'restore-list' file.id %}">{% csrf_token %}
             <button class="btn quiet" type="submit"><svg class="i sm"><use href="#i-restore"/></svg>Restore</button>
           </form>

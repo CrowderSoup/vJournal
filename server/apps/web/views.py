@@ -37,7 +37,7 @@ from apps.files import search as note_search
 from apps.files import tags as file_tags
 from apps.files.models import File, Folder, Link, NoteMeta, Share, Tag
 from apps.files.notes import content_type_for, note_title
-from apps.files.paths import PathNotFound, display_path, folder_tag, in_share, resolve_folder
+from apps.files.paths import PathNotFound, display_path, folder_tag, in_share, resolve_folder, shared_folder_paths
 from apps.files.storage import get_store, revision_key
 
 from . import markdown, pwa
@@ -790,11 +790,13 @@ def shared(request):
     ]
 
     by_target: dict = {}
-    shares = (
+    shares = list(
         Share.objects.filter(Q(file__owner=user, file__deleted_at__isnull=True) | Q(folder__owner=user))
         .select_related("file", "folder", "user")
         .order_by("user__username")
     )
+    # Every shared folder's path at once, not two queries a folder.
+    folder_paths = shared_folder_paths(user, [s.folder for s in shares if s.folder_id])
     for share in shares:
         target = share.target
         row = by_target.get(target.pk)
@@ -804,7 +806,8 @@ def shared(request):
                 name = target.name.removesuffix(".list") if kind == File.Kind.LIST else target.name.removesuffix(".md")
                 url = reverse("list" if kind == File.Kind.LIST else "note", args=[target.id])
             else:
-                kind, name, url = "folder", target.name, _folder_url(user, target)
+                path = folder_paths.get(target.pk) or display_path(user, target)
+                kind, name, url = "folder", target.name, _shared_url(path)
             row = by_target[target.pk] = {"kind": kind, "name": name, "url": url, "people": []}
         row["people"].append(share.user.username + (" (read-only)" if share.role == Share.Role.READ else ""))
     you_share = sorted(by_target.values(), key=lambda r: r["name"].lower())

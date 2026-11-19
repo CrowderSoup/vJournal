@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% load names %}
 {% block title %}{{ title }} · vJournal{% endblock %}
 {% block topbar %}
   <div class="topbar">
@@ -48,7 +49,7 @@
         <h1{% if title_in_text %} data-title-in-text{% endif %}>{{ title }}</h1>
         <div class="tags">
           {% for name in tags %}<a class="tag" href="{% url 'search' %}?tag={{ name|urlencode }}">#{{ name }}</a>{% endfor %}
-          <span class="chip plain"><time datetime="{{ entry.file.updated_at|date:'c' }}">Edited {{ entry.file.updated_at|date:"M j, Y" }}</time></span>
+          <span class="chip plain"><time datetime="{{ entry.file.updated_at|date:'c' }}">Edited {{ entry.file.updated_at|changed:"mid" }}</time></span>
           {% if entry.role == "read" %}<span class="chip copper">Read-only · {{ entry.file.owner.username }}'s</span>{% elif entry.role == "edit" %}<span class="chip copper">{{ entry.file.owner.username }}'s</span>{% endif %}
         </div>
       </header>

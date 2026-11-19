@@ -431,6 +431,39 @@ def test_retired_uuid_cannot_overwrite_immutable_storage(owner):
 
 
 @pytest.mark.django_db(transaction=True)
+def test_sse_wakes_on_your_change_and_not_on_someone_elses(owner, reader, monkeypatch):
+    """The stream waits for an event, not a timer: another person's edit
+    doesn't nudge this device, and your own does at once."""
+    import asyncio
+
+    from asgiref.sync import sync_to_async
+
+    from apps.files import syncapi
+    from apps.files.models import ChangeLog
+
+    editing.create_note(owner, "Before.md", "x")
+    cursor = ChangeLog.objects.filter(user=owner).order_by("-seq").values_list("seq", flat=True).first()
+    c = authenticated(owner)
+    response = c.get("/api/sync/stream", headers={"Last-Event-ID": str(cursor)})
+    # Far longer than the test may take: a nudge has to come from the event.
+    monkeypatch.setattr(syncapi, "CHECK_SECONDS", 30)
+
+    async def consume():
+        iterator = response.streaming_content
+        pending = asyncio.ensure_future(anext(iterator))
+        await asyncio.sleep(0.2)
+        await sync_to_async(editing.create_note)(reader, "Theirs.md", "y")
+        done, _ = await asyncio.wait({pending}, timeout=0.5)
+        assert not done, "someone else's note nudged this device"
+        await sync_to_async(editing.create_note)(owner, "Mine.md", "z")
+        data = await asyncio.wait_for(pending, timeout=2)
+        assert b"event: change" in data
+        await iterator.aclose()
+
+    asyncio.run(consume())
+
+
+@pytest.mark.django_db(transaction=True)
 def test_sse_nudge_and_midstream_oauth_revocation(owner, monkeypatch):
     import asyncio
     from asgiref.sync import sync_to_async
@@ -441,10 +474,8 @@ def test_sse_nudge_and_midstream_oauth_revocation(owner, monkeypatch):
     response = c.get("/api/sync/stream", headers={"Last-Event-ID": "0"})
     assert response.status_code == 200 and response.is_async
 
-    async def no_wait(_):
-        pass
-
-    monkeypatch.setattr(syncapi.asyncio, "sleep", no_wait)
+    # The stream checks between wake-ups; don't wait the real interval.
+    monkeypatch.setattr(syncapi, "CHECK_SECONDS", 0.01)
 
     async def consume():
         iterator = response.streaming_content

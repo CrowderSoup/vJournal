@@ -417,6 +417,29 @@ test('the toolbar turns lines into headings, bullets and checkboxes, and back', 
   assert.equal(empty.selection.main.head, 6);
 });
 
+test('a web link wraps the selection and waits for the address', async () => {
+  const { insertUrlLink } = await import('./keys');
+  const run = (doc: string, from: number, to = from) => {
+    let state = EditorState.create({
+      doc,
+      selection: EditorSelection.range(from, to),
+    });
+    insertUrlLink({
+      state,
+      dispatch: (tr: Transaction) => {
+        state = tr.state;
+      },
+    });
+    return state;
+  };
+  const picked = run('see docs', 4, 8);
+  assert.equal(picked.doc.toString(), 'see [docs]()');
+  assert.equal(picked.selection.main.head, 11);
+  const empty = run('see ', 4);
+  assert.equal(empty.doc.toString(), 'see []()');
+  assert.equal(empty.selection.main.head, 5);
+});
+
 test('text past the first parse takes its reading shape when the parse catches up', () => {
   // The first parse stops near the viewport; the rest arrives later as a
   // transaction with a new tree and no edit or cursor move.

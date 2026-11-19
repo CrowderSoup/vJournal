@@ -13,7 +13,7 @@ TOOLS = {
     "remove_item", "clear_checked", "delete_list", "restore_list", "share", "unshare", "list_shared",
     "create_shared_folder", "search", "read_note", "backlinks", "create_note", "append_to_note",
     "append_to_daily", "update_note", "move_note", "delete_note", "restore_note", "list_templates",
-    "note_for_item", "export_notes", "tag_file",
+    "note_for_item", "export_notes", "tag_file", "remember", "recall", "forget",
 }
 
 
@@ -95,8 +95,10 @@ def test_all_the_tools_are_there(aaron, connect):
     assert {t["name"] for t in tools} == TOOLS
     by_name = {t["name"]: t for t in tools}
     assert by_name["get_list"]["annotations"]["readOnlyHint"] is True
+    assert by_name["recall"]["annotations"]["readOnlyHint"] is True
     assert by_name["clear_checked"]["annotations"]["destructiveHint"] is True
     assert by_name["delete_list"]["annotations"]["destructiveHint"] is True
+    assert by_name["forget"]["annotations"]["destructiveHint"] is True
     assert "user" not in by_name["add_items"]["inputSchema"]["properties"]
 
 
@@ -502,3 +504,61 @@ def test_tag_file_tags_images_and_search_finds_them(aaron, connect):
     assert [(r["path"], r["kind"]) for r in found] == [("beach.jpg", "attachment")]
     with pytest.raises(McpError, match="not a file"):
         c.call("tag_file", file="Trip", add=["x"])
+
+
+# --- agent memory ---------------------------------------------------------------
+
+
+def test_remember_recall_and_forget_through_mcp(aaron, avery, connect):
+    mine = connect(aaron)
+    # Create a new memory note.
+    made = mine.call("remember", topic="Coffee preferences", text="Light roast pour-over.", tags=["preferences"])
+    assert made["created"] is True
+    assert made["path"] == "Coffee preferences.md"
+    assert made["tags"] == ["agent-memory", "preferences"]
+
+    # Upsert by topic appends and keeps #agent-memory.
+    updated = mine.call("remember", topic="Coffee preferences", text="Oat milk only.", heading="Milk")
+    assert updated["created"] is False and updated["revision"] == 2
+
+    # Any existing note can become a memory by tagging it via remember or manually.
+    mine.call("create_note", path="Homelab", text="# Homelab\nRuns on a NUC.\n")
+    promoted = mine.call("remember", topic="Homelab")
+    assert promoted["created"] is False and promoted["tags"] == ["agent-memory"]
+    mine.call("create_note", path="Manual", text="Tagged by hand #agent-memory/work\n")
+    mine.call("create_note", path="Plain", text="Not a memory.\n")
+
+    # Recall returns only #agent-memory notes with full text.
+    recalled = mine.call("recall")["memories"]
+    assert {m["path"] for m in recalled} == {"Coffee preferences.md", "Homelab.md", "Manual.md"}
+    coffee = next(m for m in recalled if m["path"] == "Coffee preferences.md")
+    assert "Light roast pour-over." in coffee["text"] and "Oat milk only." in coffee["text"]
+
+    # Extra tags and query narrow recall.
+    assert [m["path"] for m in mine.call("recall", tags=["preferences"])["memories"]] == ["Coffee preferences.md"]
+    assert [m["path"] for m in mine.call("recall", query="Homelab")["memories"]] == ["Homelab.md"]
+
+    # Replace with stale base_revision reports a conflict.
+    with pytest.raises(McpError, match="now at revision 2"):
+        mine.call("remember", topic="Coffee preferences", text="Stale", replace=True, base_revision=1)
+    replaced = mine.call(
+        "remember", topic="Coffee preferences", text="Espresso now.", replace=True, base_revision=2
+    )
+    assert replaced["revision"] == 3
+    assert "Espresso now." in mine.call("recall", query="Coffee")["memories"][0]["text"]
+
+    # Forget untags without deleting by default; delete=true soft-deletes.
+    untagged = mine.call("forget", note="Homelab")
+    assert untagged["deleted"] is False and untagged["changed"] is True
+    assert "Runs on a NUC." in mine.call("read_note", note="Homelab")["text"]
+    assert "Homelab.md" not in {m["path"] for m in mine.call("recall")["memories"]}
+
+    deleted = mine.call("forget", note="Manual", delete=True)
+    assert deleted["deleted"] is True
+    with pytest.raises(McpError, match="Nothing there"):
+        mine.call("read_note", note="Manual")
+
+    # Private memories are invisible to others.
+    assert connect(avery).call("recall")["memories"] == []
+    with pytest.raises(McpError, match="Nothing there"):
+        connect(avery).call("forget", note="Shared/aaron/Coffee preferences")

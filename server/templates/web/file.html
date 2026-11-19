@@ -13,7 +13,7 @@
     <header class="note-head">
       <h1>{{ entry.file.name }}</h1>
       <div class="tags">
-        <span class="chip plain"><time datetime="{{ entry.file.updated_at|date:'c' }}">Added {{ entry.file.updated_at|date:"M j, Y" }}</time></span>
+        <span class="chip plain"><time datetime="{{ entry.file.updated_at|date:'c' }}">Added {{ entry.file.updated_at|changed:"mid" }}</time></span>
         {% if size %}<span class="chip plain">{{ size|filesizeformat }}</span>{% endif %}
         {% if entry.role == "read" %}<span class="chip copper">Read-only · {{ entry.file.owner.username }}'s</span>{% elif entry.role == "edit" %}<span class="chip copper">{{ entry.file.owner.username }}'s</span>{% endif %}
       </div>

@@ -484,3 +484,15 @@ def test_underscore_names_stay_out_of_what_the_app_lists(me, aaron):
     assert "Groceries" in me.get("/lists/").content.decode()
     assert me.get(f"/n/{hidden_note.id}/").status_code == 200
     assert me.get(f"/l/{hidden_list.file.id}/").status_code == 200
+
+
+def test_the_app_switcher_goes_to_vtodo(me, settings):
+    settings.VTODO_URL = "https://vtodo.example.test/"
+    switcher = sidebar(me.get("/").content.decode()).split('class="app-switcher"')[1].split("</details>")[0]
+    assert 'href="https://vtodo.example.test/"' in switcher and ">vTodo<" in switcher
+    assert 'href="/" aria-current="true"' in switcher  # vJournal, where you are
+    # The other app opens in a new tab, so you keep your place here.
+    assert 'href="https://vtodo.example.test/" target="_blank" rel="noopener"' in switcher
+    # With nowhere to switch to, no switcher.
+    settings.VTODO_URL = "/"
+    assert "app-switcher" not in me.get("/").content.decode()

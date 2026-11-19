@@ -3,6 +3,14 @@
   <div class="frame-handle"></div>
   <div class="frame-brand">
     <a href="{% url 'home' %}"><img src="{% static 'web/icons/logo.svg' %}" alt="">vJournal</a>
+    {% if shell.apps|length > 1 %}
+    <details class="app-switcher">
+      <summary class="round ghost" aria-label="Switch app" title="Switch app"><svg class="i sm"><use href="#i-switch"/></svg></summary>
+      <div class="app-switcher-menu" role="menu" aria-label="Apps">
+        {% for app in shell.apps %}<a class="frame-link" role="menuitem" href="{{ app.url }}"{% if app.current %} aria-current="true"{% else %} target="_blank" rel="noopener" title="Opens in a new tab" aria-label="{{ app.name }} (opens in a new tab)"{% endif %}><span class="name">{{ app.name }}</span>{% if app.current %}<svg class="i sm"><use href="#i-check"/></svg>{% endif %}</a>{% endfor %}
+      </div>
+    </details>
+    {% endif %}
     <button class="round ghost frame-phone-only" type="button" data-browse-close aria-label="Close"><svg class="i"><use href="#i-close"/></svg></button>
   </div>
 

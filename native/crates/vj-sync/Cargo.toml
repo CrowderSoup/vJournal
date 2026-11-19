@@ -11,6 +11,7 @@ vj-model.workspace = true
 vj-index.workspace = true
 vj-vault.workspace = true
 vj-api.workspace = true
+futures-util.workspace = true
 diffy.workspace = true
 tokio.workspace = true
 serde_yaml.workspace = true

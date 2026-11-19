@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import logo from '@vjournal/theme/logo.svg';
+  import { swipeSheetsClosed } from '@vjournal/theme/sheet.ts';
   import Editor from '#lib/Editor.svelte';
   import Icon from '#lib/Icon.svelte';
   import ListView from '#lib/ListView.svelte';
@@ -268,7 +269,14 @@
   );
   const pinned = $derived(current ? homePins.includes(current.id) : false);
   const syncInfo = $derived(
-    badge(syncState, status.queued, demo, embedded?.paused ?? null),
+    badge(
+      syncState,
+      status.queued,
+      demo,
+      embedded?.running && embedded.vault === connectedVault
+        ? embedded.paused
+        : null,
+    ),
   );
   /** Back to the home screen. Unsaved text stays in its draft. */
   function home() {
@@ -377,19 +385,29 @@
   async function rpc<T>(call: Parameters<typeof request<T>>[1]) {
     return await request<T>(connectedVault, call);
   }
-  async function refresh() {
+  // Whether the file list may be out of date: a file_changed, conflict or
+  // lagged event came since it was read. Most syncs change no file (a
+  // nudge, the pins), and an imported vault's list is thousands of entries
+  // to send over IPC and draw again.
+  let filesStale = true;
+  async function refresh(files = true) {
     const own = session;
+    const readFiles = files || filesStale;
+    filesStale = false;
     const [nextStatus, nextEntries, nextConflicts, nextPins] =
       await Promise.all([
         rpc<Status>({ method: 'status' }),
-        rpc<Entry[]>({ method: 'files' }),
+        readFiles ? rpc<Entry[]>({ method: 'files' }) : null,
         rpc<Conflict[]>({ method: 'conflicts' }),
         // A daemon from before pins: show today's note, as a new account does.
         rpc<string[]>({ method: 'get_home_pins' }).catch(() => [TODAY]),
-      ]);
+      ]).catch((cause) => {
+        if (readFiles) filesStale = true;
+        throw cause;
+      });
     if (own !== session) return;
     status = nextStatus;
-    entries = nextEntries;
+    if (nextEntries) entries = nextEntries;
     conflicts = nextConflicts;
     homePins = nextPins;
   }
@@ -744,13 +762,20 @@
       syncState = reported(syncState, message.state);
       // Why it paused lives with the embedded engine; ask it, through the
       // app, not the network. A sync from another daemon has no answer.
-      if (syncState === 'paused' && embedded)
+      if (
+        syncState === 'paused' &&
+        embedded &&
+        embedded.vault === connectedVault
+      )
         void embeddedInfo().then((info) => {
           if (info) embedded = info;
         });
     }
-    if (message.type === 'file_changed' || message.type === 'conflict')
+    if (message.type === 'file_changed' || message.type === 'conflict') {
+      filesStale = true;
       void reloadClean(message.path);
+    }
+    if (message.type === 'lagged') filesStale = true;
     // Syncing and queued change no file or count: only a sync ending does.
     if (
       message.type === 'sync_status' &&
@@ -760,7 +785,7 @@
       return;
     if (refreshTimer) clearTimeout(refreshTimer);
     refreshTimer = setTimeout(() => {
-      void refresh()
+      void refresh(false)
         .then(() => (note ? getBacklinks(note.path) : undefined))
         .catch((cause) => {
           error = describe(cause);
@@ -982,7 +1007,23 @@
         unsaved === 1 ? '1 unsaved note' : `${unsaved} unsaved notes`;
       if (confirm(`Quit vJournal? ${notes} will be lost.`)) quitApp();
     });
+    // Swipe a sheet down to close it: the dialogs that rise from the bottom
+    // (not Find a note, which drops from the top), and Browse.
+    const stopSwipe = swipeSheetsClosed([
+      {
+        find: (target) =>
+          target.closest<HTMLElement>('dialog.sheet[open]:not(.top)'),
+        // As Escape does: each dialog's oncancel closes it.
+        close: (sheet) => sheet.dispatchEvent(new Event('cancel')),
+      },
+      {
+        find: (target) =>
+          drawer ? target.closest<HTMLElement>('.frame-sidebar') : null,
+        close: () => (drawer = false),
+      },
+    ]);
     return () => {
+      stopSwipe();
       void unlisten.then((stop) => stop());
       document.removeEventListener('visibilitychange', hidden);
       window.removeEventListener('pagehide', flushSave);
