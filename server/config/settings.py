@@ -105,6 +105,13 @@ ASGI_APPLICATION = "config.asgi.application"
 DATABASES = {
     "default": env.db("DATABASE_URL", default=f"sqlite:///{BASE_DIR / 'db.sqlite3'}"),
 }
+# DATABASE_PORT moves the connection to another port of the same server: 25061
+# is DigitalOcean's PgBouncer pool, which is named after its database and
+# takes the same login (crowder-cloud's docs/database-users.md). It's set in
+# config/deploy.yml, so moving onto the pool or off it is a commit, not a
+# change to the DATABASE_URL secret.
+if env("DATABASE_PORT", default=""):
+    DATABASES["default"]["PORT"] = env.int("DATABASE_PORT")
 # A small pool of connections per process. Under uvicorn (ASGI) Django can't
 # keep a connection between requests, so without one every request opens a
 # new TLS connection to the managed cluster before its first query. The
