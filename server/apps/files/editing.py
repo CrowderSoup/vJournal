@@ -88,6 +88,12 @@ def update_note(user, file_id, text: str, *, base_revision: int) -> NoteState:
     return NoteState(file=file, path=display_path(user, file), text=data.decode(), changed=result.changed)
 
 
+def append_text(current: str, text: str, *, heading: str | None = None) -> str:
+    """`current` with `text` added on new lines at the end, or at the end of
+    the section under `heading` (added at the end if missing)."""
+    return _under_heading(current, heading, text) if heading and heading.strip("# ") else _joined(current, text)
+
+
 def append_to_note(user, file_id, text: str, *, heading: str | None = None) -> NoteState:
     """Add `text` on its own line(s): at the end, or with `heading` ("Notes"
     or "## Notes"), at the end of that section. A missing heading is added
@@ -98,7 +104,7 @@ def append_to_note(user, file_id, text: str, *, heading: str | None = None) -> N
         file = _get(file_id, lock=True)
         _require_edit(user, file)
         current = get_store().get(file.storage_key).decode("utf-8", errors="replace")
-        updated = _under_heading(current, heading, text) if heading and heading.strip("# ") else _joined(current, text)
+        updated = append_text(current, text, heading=heading)
         data = _encode(updated)
         notes.write_file(file.id, data, author=user, ops=[APPEND_OP])
         _relink(file.owner)

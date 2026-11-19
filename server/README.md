@@ -29,6 +29,8 @@ MCP first, UI second. The spec lives in the vault (`Projects/vJournal spec`).
   revision, append, move, delete, restore), with permissions.
 - `apps/files/reading.py`: reading a note and its backlinks, over what
   the person can open.
+- `apps/files/memory.py`: agent memories (`remember`, `recall`, `forget`)
+  backed by ordinary notes tagged `#agent-memory`.
 - `apps/web/markdown.py`: rendering notes for the web UI (`/notes/`):
   CommonMark plus wikilinks, embeds, tags, and callouts. Raw HTML in a
   note is shown as text, never rendered.
@@ -175,6 +177,9 @@ through the same services as everything else. The tools:
   (needs the revision from `read_note`), `move_note`, `delete_note`,
   `restore_note`, `list_templates`. Changes reach the vault on the next
   push.
+- Agent memory: `remember` (create or update a note tagged `#agent-memory`),
+  `recall` (search `#agent-memory` notes and return their full text),
+  `forget` (untag `#agent-memory`, or soft-delete with `delete=true`).
 - Lists: `create_list`, `add_items`, `check_item`, `uncheck_item`,
   `update_item` (rename or move), `remove_item`, `clear_checked`,
   `delete_list` (owner only), `restore_list` (owner only)
