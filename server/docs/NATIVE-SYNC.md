@@ -84,8 +84,11 @@ Enable `NATIVE_SYNC_ENABLED`, set actual `PUBLIC_URL`, run `register_native_clie
 Native tokens explicitly request `<base>/api/sync`; DOT permits legacy empty-resource
 tokens as unrestricted and checks configured nonempty audiences. Tightening legacy
 unbound tokens is a separate policy decision.
-SSE runs under **ASGI**, polls/rechecks token authorization each second, emits only
-watermark nudges and closes after30 seconds. HTTP polling remains the correctness path.
+SSE runs under **ASGI**. It wakes when the person's own journal rows commit
+(syncjournal publishes their newest seq through apps/files/events.py, LISTEN/NOTIFY
+across processes), and otherwise checks every 5 seconds; each check rechecks token
+authorization. It emits only that person's seq as a nudge and closes after 30 seconds.
+HTTP polling remains the correctness path.
 Revoking a device (`DELETE api/devices/{uuid}`) revokes the refresh-token family it
 registered with, and the bearer check rejects any token in a revoked device's family.
 Devices registered before that binding have no family and keep registry-only revocation.

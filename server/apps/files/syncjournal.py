@@ -517,8 +517,17 @@ class _Writes:
             self.changed.append(old)
 
     def flush(self):
+        from . import events
         from .models import ChangeLog, SyncFileState
 
+        newest: dict = {}
+        for log in self.logs:
+            newest[log.user_id] = max(newest.get(log.user_id, 0), log.seq)
+        # Wake those people's devices (syncapi._stream) once this commits.
+        for user_id, seq in newest.items():
+            transaction.on_commit(
+                lambda user_id=user_id, seq=seq: events.publish(events.user_key(user_id), seq), robust=True
+            )
         ChangeLog.objects.bulk_create(self.logs, batch_size=500)
         SyncFileState.objects.bulk_create(self.new, batch_size=500)
         SyncFileState.objects.bulk_update(self.changed, ["metadata"], batch_size=500)

@@ -15,6 +15,7 @@ import binascii
 import hashlib
 import json
 import re
+import time
 import unicodedata
 from functools import wraps
 
@@ -33,7 +34,6 @@ from . import editing, events, item_notes, listfmt, names, notes, permissions, p
 from .models import (
     ChangeLog,
     File,
-    SyncClock,
     SyncDevice,
     SyncFileIdentity,
     SyncFileState,
@@ -643,29 +643,58 @@ def acknowledge(request, user, device_id):
         return JsonResponse(_device_image(device))
 
 
+# A stream lasts this long; the client reconnects (Last-Event-ID is its cursor).
+STREAM_SECONDS = 30
+# Between wake-ups, how often a stream checks anyway: the token still
+# stands, and nothing was missed while the listener reconnected.
+CHECK_SECONDS = 5
+
+
 async def _stream(user_id, cursor, request):
-    # Bounded connection; clients reconnect. Polling is a fallback, not a correctness cursor.
-    for _ in range(30):
-        await asyncio.sleep(1)
+    """Nudge the device when its own change feed has moved past `cursor`.
 
-        def watermark():
+    It waits on events.publish (syncjournal publishes each person's newest
+    seq when their journal rows commit), so it neither polls the database
+    every second nor wakes for other people's changes. Each check is one
+    token lookup and one indexed read, and gives the connection back."""
+
+    def newest():
+        close_old_connections()
+        try:
+            active = oauth_user(request)
+            if active is None or active.pk != user_id:
+                return None
+            seq = (
+                ChangeLog.objects.filter(user_id=user_id, seq__gt=cursor)
+                .order_by("-seq")
+                .values_list("seq", flat=True)
+                .first()
+            )
+            return seq or 0
+        finally:
             close_old_connections()
-            try:
-                active = oauth_user(request)
-                if active is None or active.pk != user_id:
-                    return None
-                return SyncClock.objects.get(pk=1).watermark
-            finally:
-                close_old_connections()
 
-        current = await sync_to_async(watermark)()
-        if current is None:
-            return
-        if current > cursor:
-            yield f"event: change\nid: {current}\ndata: {current}\n\n"
-            cursor = current
-        else:
-            yield ": keepalive\n\n"
+    deadline = time.monotonic() + STREAM_SECONDS
+    async with events.subscribe(events.user_key(user_id)) as queue:
+        first = True
+        while True:
+            # A revoked token ends the stream at the next check.
+            latest = await sync_to_async(newest)()
+            if latest is None:
+                return
+            if latest > cursor:
+                yield f"event: change\nid: {latest}\ndata: {latest}\n\n"
+                cursor = latest
+            elif not first:
+                yield ": keepalive\n\n"
+            first = False
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            try:
+                await asyncio.wait_for(queue.get(), timeout=min(CHECK_SECONDS, remaining))
+            except TimeoutError:
+                pass
 
 
 @api

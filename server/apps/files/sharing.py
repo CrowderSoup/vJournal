@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from .syncjournal import sync_atomic
 
+from contextvars import ContextVar
 from dataclasses import dataclass
 
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -22,7 +23,7 @@ from django.db.models import F
 
 from . import permissions
 from .models import File, Folder, Share, validate_name
-from .paths import SHARED_ROOT, UnknownUser, display_path, display_paths, find_user, in_share
+from .paths import SHARED_ROOT, UnknownUser, display_paths, find_user, in_share, shared_folder_paths
 
 __all__ = ["SHARED_ROOT", "UnknownUser", "find_user"]
 
@@ -104,15 +105,74 @@ class Entry:
         }
 
 
-def visible_files(user, kinds=(File.Kind.LIST,)) -> list[Entry]:
+# visible_files' answers for the request being served (RequestMemoMiddleware):
+# a note page, its related notes and search each ask more than once, and with
+# an imported vault every answer is thousands of rows. None outside a request.
+_memo: ContextVar[dict | None] = ContextVar("vjournal_visible_files", default=None)
+
+
+def visible_files(user, kinds=(File.Kind.LIST,), *, shared_only: bool = False) -> list[Entry]:
+    """_visible_files, read once per request."""
+    memo = _memo.get()
+    if memo is None or getattr(user, "pk", None) is None:
+        return _visible_files(user, kinds, shared_only=shared_only)
+    wanted = set(kinds)
+    key = (user.pk, tuple(sorted(wanted)), shared_only)
+    if key not in memo:
+        # Notes alone, after notes and files were read: the same rows, fewer.
+        wider = next(
+            (k for k in memo if k[0] == user.pk and k[2] == shared_only and wanted <= set(k[1])),
+            None,
+        )
+        if wider is not None:
+            memo[key] = [e for e in memo[wider] if e.file.kind in wanted]
+        else:
+            memo[key] = _visible_files(user, kinds, shared_only=shared_only)
+    return list(memo[key])
+
+
+def forget_visible_files(*args, **kwargs) -> None:
+    """A signal receiver: a file, folder or share changed, so read again."""
+    memo = _memo.get()
+    if memo is not None:
+        memo.clear()
+
+
+class RequestMemoMiddleware:
+    """Lets a GET or HEAD request read visible_files once. Writes (POST and
+    the rest) always read afresh, since a bulk update doesn't send the save
+    signals that clear the memo."""
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        if request.method not in ("GET", "HEAD"):
+            return self.get_response(request)
+        token = _memo.set({})
+        try:
+            return self.get_response(request)
+        finally:
+            _memo.reset(token)
+
+
+def _visible_files(user, kinds=(File.Kind.LIST,), *, shared_only: bool = False) -> list[Entry]:
     """Everything of these kinds this person can open: their own files, then
     what others share with them under Shared/<owner>/. Deleted files are left
     out.
 
     Lists only by default: the home page and the MCP list_files tool open
     lists, and an imported vault would bury them under thousands of notes.
+
+    shared_only: just what's under Shared/, which is what others share and
+    your own files in shared folders. The sidebar's Shared section wants
+    that, without reading the rest of an imported vault on every page.
     """
-    own = list(File.objects.filter(owner=user, deleted_at__isnull=True, kind__in=kinds).select_related("owner"))
+    own_files = File.objects.filter(owner=user, deleted_at__isnull=True, kind__in=kinds).select_related("owner")
+    if shared_only:
+        in_shares = shared_folder_paths(user, Folder.objects.filter(owner=user))
+        own_files = own_files.filter(folder_id__in=in_shares.keys())
+    own = list(own_files)
 
     direct = {
         s.file_id: s.role for s in Share.objects.filter(user=user, file__isnull=False).exclude(file__owner=user)
@@ -146,6 +206,28 @@ def visible_files(user, kinds=(File.Kind.LIST,)) -> list[Entry]:
     return entries
 
 
+def newest_own(user, kinds, limit: int, *, keep=lambda entry: True) -> list[Entry]:
+    """Your own files of these kinds, newest change first, that `keep`
+    allows: at most `limit` of them. Read newest first, a page at a time, so
+    an imported vault isn't read whole to show the first few."""
+    found: list[Entry] = []
+    files = File.objects.filter(owner=user, deleted_at__isnull=True, kind__in=kinds).select_related("owner")
+    page, start = max(limit * 2, 25), 0
+    while len(found) < limit:
+        batch = list(files.order_by("-updated_at", "pk")[start : start + page])
+        if not batch:
+            break
+        paths = display_paths(user, batch)
+        for f in batch:
+            entry = Entry(file=f, path=paths[f.pk], role=permissions.OWNER)
+            if keep(entry):
+                found.append(entry)
+                if len(found) == limit:
+                    break
+        start += page
+    return found
+
+
 def _folder_roles_for(user) -> dict:
     """Every folder this person gets through a folder share, including
     subfolders, mapped to the strongest role that reaches it."""
@@ -175,15 +257,10 @@ def _require_owner(user, target):
 def addable_folders(user) -> list[tuple[Folder, str]]:
     """Folders this person can create files in, with the path they see:
     their own shared folders, then folders shared with them for editing."""
-    own = [
-        (f, display_path(user, f))
-        for f in Folder.objects.filter(owner=user).select_related("parent", "owner")
-        if in_share(f)
-    ]
     edit_ids = [fid for fid, role in _folder_roles_for(user).items() if role == permissions.EDIT]
-    shared = [
-        (f, display_path(user, f))
-        for f in Folder.objects.filter(pk__in=edit_ids).select_related("owner", "parent")
-        if in_share(f)
-    ]
+    own_folders = list(Folder.objects.filter(owner=user))
+    their_folders = list(Folder.objects.filter(pk__in=edit_ids))
+    paths = shared_folder_paths(user, own_folders + their_folders)
+    own = [(f, paths[f.pk]) for f in own_folders if f.pk in paths]
+    shared = [(f, paths[f.pk]) for f in their_folders if f.pk in paths]
     return sorted(own, key=lambda p: p[1].lower()) + sorted(shared, key=lambda p: p[1].lower())

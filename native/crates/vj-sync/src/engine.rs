@@ -28,6 +28,13 @@ const PINS_FRESH: Duration = Duration::from_secs(30);
 /// How long an unchanged device ACK goes unsent. The server only shows when
 /// a device was last seen.
 const ACK_FRESH: Duration = Duration::from_secs(300);
+/// How many file revisions a pull fetches at once. One at a time, a new
+/// device's first sync of an imported vault is thousands of round trips in
+/// a row; more at once would crowd the server's small connection pool.
+const PREFETCH: usize = 4;
+/// How many changes are prefetched and then applied together: a snapshot is
+/// taken in pages of this size so it never holds every file in memory.
+const PREFETCH_PAGE: usize = 100;
 pub struct Engine {
     pub index: Index,
     pub vault: Vault,
@@ -40,6 +47,9 @@ pub struct Engine {
     stamps: HashMap<String, (Stamp, String)>,
     /// When the server's home pins were last taken.
     pins_at: Option<Instant>,
+    /// Revisions fetched ahead by `prefetch`, by (id, revision), waiting for
+    /// `apply_remote`. Only ever holds one page of the feed.
+    prefetched: HashMap<(Uuid, u64), Document>,
     /// The last ACK the server kept, and when.
     acked: Option<(vj_model::DeviceAck, Instant)>,
 }
@@ -86,6 +96,7 @@ impl Engine {
             _lock: lock,
             stamps: HashMap::new(),
             pins_at: None,
+            prefetched: HashMap::new(),
             acked: None,
         };
         engine.recover_pending()?;
@@ -316,9 +327,17 @@ impl Engine {
             }
             let mut changes: Vec<_> = latest.into_values().collect();
             changes.sort_by_key(|c| c.seq);
-            for change in changes {
-                self.apply_remote(change.file, report).await?;
+            let metas: Vec<FileMeta> = changes.iter().map(|c| c.file.clone()).collect();
+            self.prefetch(&metas).await;
+            let applied = async {
+                for change in changes {
+                    self.apply_remote(change.file, report).await?;
+                }
+                Ok::<_, anyhow::Error>(())
             }
+            .await;
+            self.prefetched.clear();
+            applied?;
             // Files and index are durable before cursor advancement; replay is idempotent.
             self.index.set_cursor(batch.cursor)?;
             cursor = batch.cursor;
@@ -530,12 +549,62 @@ impl Engine {
                 bail!("snapshot omitted previously known {}; server must include tombstone/revocation metadata",f.meta.id);
             }
         }
-        for file in snapshot.files {
-            self.apply_remote(file, report).await?;
+        for page in snapshot.files.chunks(PREFETCH_PAGE) {
+            self.prefetch(page).await;
+            let applied = async {
+                for file in page {
+                    self.apply_remote(file.clone(), report).await?;
+                }
+                Ok::<_, anyhow::Error>(())
+            }
+            .await;
+            self.prefetched.clear();
+            applied?;
         }
         self.index.set_cursor(snapshot.cursor)?;
         report.snapshot = true;
         Ok(())
+    }
+    /// Fetch, `PREFETCH` at a time, the revisions `apply_remote` is about to
+    /// download one by one: new or changed files in selected folders. A
+    /// guess, not a decision: anything it misses or gets wrong (a 403, a
+    /// network error) is fetched or reported by `apply_remote` as before,
+    /// and everything fetched is checked by `verify` all the same.
+    async fn prefetch(&mut self, metas: &[FileMeta]) {
+        use futures_util::stream::{self, StreamExt};
+
+        let mut wanted = Vec::new();
+        for meta in metas {
+            if meta.deleted || meta.role == Role::Revoked || path::normalize(&meta.path).is_err() {
+                continue;
+            }
+            if !self.selected(&meta.path).unwrap_or(false) {
+                continue;
+            }
+            let old = self.index.get(&meta.id.to_string()).ok().flatten();
+            let have = old.is_some_and(|f| {
+                f.state != State::MetadataOnly && f.meta.revision >= meta.revision
+            });
+            if !have {
+                wanted.push((meta.id, meta.revision));
+            }
+        }
+        if wanted.len() < 2 {
+            return; // nothing to overlap
+        }
+        let api = &self.api;
+        let fetched: Vec<_> = stream::iter(wanted)
+            .map(|(id, revision)| async move {
+                (id, revision, api.revision(&id.to_string(), revision).await)
+            })
+            .buffer_unordered(PREFETCH)
+            .collect()
+            .await;
+        for (id, revision, document) in fetched {
+            if let Ok(document) = document {
+                self.prefetched.insert((id, revision), document);
+            }
+        }
     }
     async fn fetch(&self, meta: &FileMeta) -> Result<Document> {
         path::normalize(&meta.path)?;
@@ -543,6 +612,10 @@ impl Engine {
             .api
             .revision(&meta.id.to_string(), meta.revision)
             .await?;
+        Self::verify(meta, document)
+    }
+    /// The server's revision is the one the feed promised, byte for byte.
+    fn verify(meta: &FileMeta, document: Document) -> Result<Document> {
         if document.meta.id != meta.id
             || document.meta.revision != meta.revision
             || hash(&document.content) != meta.content_hash
@@ -605,7 +678,15 @@ impl Engine {
             }
             Step::Fetch => {}
         }
-        let remote = match self.fetch(&meta).await {
+        let ahead = self.prefetched.remove(&(meta.id, meta.revision));
+        let fetched = match ahead {
+            Some(document) => {
+                path::normalize(&meta.path)?;
+                Self::verify(&meta, document)
+            }
+            None => self.fetch(&meta).await,
+        };
+        let remote = match fetched {
             Ok(remote) => remote,
             Err(error)
                 if error
