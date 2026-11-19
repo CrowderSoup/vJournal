@@ -25,6 +25,19 @@ await esbuild.build({
   target: ["es2022"],
 });
 
+// vsuite-editor.js: the same editor for another vSuite app to mount (vTodo
+// copies it for task notes and comments). It isn't served by vJournal.
+await esbuild.build({
+  entryPoints: ["src/vsuite-editor.js"],
+  bundle: true,
+  format: "iife",
+  globalName: "vsuiteEditor",
+  outfile: `${web}/vsuite-editor.js`,
+  minify: true,
+  legalComments: "none",
+  target: ["es2022"],
+});
+
 // list.js: the list page, drawn by @vjournal/list as the native app draws it.
 await esbuild.build({
   entryPoints: ["src/list.js"],

@@ -285,3 +285,26 @@ export const insertLink: StateCommand = ({ state, dispatch }) => {
   );
   return true;
 };
+
+/** A web link, for a host with no notes to link to (vTodo): the selection
+ * becomes the link's text and the cursor waits where the address goes,
+ * `[text](|)`; with nothing selected, in the text, `[|]()`. */
+export const insertUrlLink: StateCommand = ({ state, dispatch }) => {
+  dispatch(
+    state.update(
+      state.changeByRange((range) => {
+        const text = state.sliceDoc(range.from, range.to);
+        const insert = `[${text}]()`;
+        const cursor = range.empty
+          ? range.from + 1
+          : range.from + insert.length - 1;
+        return {
+          changes: { from: range.from, to: range.to, insert },
+          range: EditorSelection.cursor(cursor),
+        };
+      }),
+      { scrollIntoView: true, userEvent: 'input' },
+    ),
+  );
+  return true;
+};
