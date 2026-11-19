@@ -21,9 +21,15 @@ export {
   type NoteHost,
   type OpenLink,
 } from './host';
-export { TOOLS, toolbar } from './toolbar';
+export { TOOLS, toolbar, type ToolbarOptions } from './toolbar';
 export { insertFiles, pendingUploads, type Pending } from './uploads';
-export { cycleHeading, insertLink, toggleBullet, toggleTask } from './keys';
+export {
+  cycleHeading,
+  insertLink,
+  insertUrlLink,
+  toggleBullet,
+  toggleTask,
+} from './keys';
 export { frontmatterEnd, journalMarkdown } from './markdown';
 export {
   buildDecorations,
