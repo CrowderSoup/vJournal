@@ -74,6 +74,29 @@ fn clip_to(text: &str, max: usize) -> String {
     }
 }
 
+/// Replace `http://…` / `https://…` URLs with `<url>` so transport errors
+/// (from reqwest) don't send the server URL or split fingerprints per cursor.
+fn scrub_urls(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(pos) = rest
+        .find("http://")
+        .into_iter()
+        .chain(rest.find("https://"))
+        .min()
+    {
+        out.push_str(&rest[..pos]);
+        out.push_str("<url>");
+        let after = &rest[pos..];
+        let end = after
+            .find(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '>' | '"' | '\'' | ','))
+            .unwrap_or(after.len());
+        rest = &after[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// The webview reports an error it didn't handle (window.onerror,
 /// unhandledrejection). Ignored when reporting is off or the cap is reached.
 #[tauri::command]
@@ -112,7 +135,7 @@ impl SyncFailures {
         if self.in_a_row < SYNC_FAILURES_BEFORE_REPORT || self.reported.len() >= MAX_SYNC_REPORTS {
             return None;
         }
-        let text = clip_to(error.trim(), MAX_SYNC_TEXT);
+        let text = clip_to(&scrub_urls(error.trim()), MAX_SYNC_TEXT);
         self.reported.insert(text.clone()).then_some(text)
     }
 
@@ -202,6 +225,20 @@ mod tests {
         failures.failed(&long);
         let sent = failures.failed(&long).unwrap();
         assert_eq!(sent.chars().count(), MAX_SYNC_TEXT + 1);
+    }
+
+    #[test]
+    fn sync_errors_strip_server_urls_and_deduplicate_across_cursors() {
+        let mut failures = SyncFailures::default();
+        let first = "HTTP transport failed: error sending request for url (https://vjournal.example/api/sync/changes?cursor=12): dns error";
+        let second = "HTTP transport failed: error sending request for url (https://vjournal.example/api/sync/changes?cursor=13): dns error";
+        assert_eq!(failures.failed(first), None);
+        assert_eq!(failures.failed(first), None);
+        assert_eq!(
+            failures.failed(first).as_deref(),
+            Some("HTTP transport failed: error sending request for url (<url>): dns error")
+        );
+        assert_eq!(failures.failed(second), None);
     }
 
     #[test]

@@ -168,9 +168,9 @@ pub fn start(app: &AppHandle, state: &Embedded) -> Result<(), Failure> {
                     },
                     |notice| match notice {
                         vj_daemon::Notice::Paused(error) => {
-                            crate::telemetry::sync_failed(&mut failures.borrow_mut(), &error);
                             *paused.lock().unwrap() = Some(error.clone());
                             report(format!("Sync paused: {error}"));
+                            crate::telemetry::sync_failed(&mut failures.borrow_mut(), &error);
                         }
                         vj_daemon::Notice::Synced(report_) => {
                             failures.borrow_mut().synced();
