@@ -52,6 +52,9 @@ pub struct Engine {
     prefetched: HashMap<(Uuid, u64), Document>,
     /// The last ACK the server kept, and when.
     acked: Option<(vj_model::DeviceAck, Instant)>,
+    /// Local files currently being pushed aside by `make_way`, so a 409 bounce
+    /// back through `apply_remote` can never loop on the same id.
+    making_way: BTreeSet<Uuid>,
 }
 #[derive(Default, Debug)]
 pub struct SyncReport {
@@ -98,6 +101,7 @@ impl Engine {
             pins_at: None,
             prefetched: HashMap::new(),
             acked: None,
+            making_way: BTreeSet::new(),
         };
         engine.recover_pending()?;
         Ok(engine)
@@ -327,11 +331,11 @@ impl Engine {
             }
             let mut changes: Vec<_> = latest.into_values().collect();
             changes.sort_by_key(|c| c.seq);
-            let metas: Vec<FileMeta> = changes.iter().map(|c| c.file.clone()).collect();
+            let metas = self.order_remote(changes.into_iter().map(|c| c.file).collect())?;
             self.prefetch(&metas).await;
             let applied = async {
-                for change in changes {
-                    self.apply_remote(change.file, report).await?;
+                for meta in metas {
+                    self.apply_remote(meta, report).await?;
                 }
                 Ok::<_, anyhow::Error>(())
             }
@@ -549,7 +553,8 @@ impl Engine {
                 bail!("snapshot omitted previously known {}; server must include tombstone/revocation metadata",f.meta.id);
             }
         }
-        for page in snapshot.files.chunks(PREFETCH_PAGE) {
+        let ordered = self.order_remote(snapshot.files)?;
+        for page in ordered.chunks(PREFETCH_PAGE) {
             self.prefetch(page).await;
             let applied = async {
                 for file in page {
@@ -644,9 +649,6 @@ impl Engine {
         });
         let selected = self.selected(&meta.path).ok();
         let next = step(old.as_ref(), &meta, edited, selected)?;
-        if matches!(next, Step::Fetch | Step::Track) {
-            self.make_way(&meta, report).await?;
-        }
         match next {
             Step::Stale | Step::Unchanged => return Ok(()),
             Step::Forget => return self.forget(&meta, old, local, edited, report),
@@ -672,6 +674,7 @@ impl Engine {
                 return Ok(());
             }
             Step::Track => {
+                self.make_way(&meta, report).await?;
                 self.ensure_target(&meta.path, meta.id, None)?;
                 self.index.save_metadata(&meta)?;
                 return Ok(());
@@ -698,6 +701,7 @@ impl Engine {
             }
             Err(error) => return Err(error),
         };
+        self.make_way(&meta, report).await?;
         if let Some(f) = old {
             if f.state == State::MetadataOnly {
                 self.install(remote, None, State::Clean)?;
@@ -746,25 +750,96 @@ impl Engine {
         report.pulled += 1;
         Ok(())
     }
-    /// A remote file arrives at a path a file made here holds, one never
-    /// uploaded (today's note, made on two devices before either synced).
-    /// Upload it first: the server gives it a free name ("2026-11-18 2.md"),
-    /// its local copy moves there, and the path is the remote file's. Without
-    /// this the pull stops at the collision and, since pushes wait for the
-    /// pull, so does every sync after it. A file the server wouldn't take
-    /// (outside its layout) still stops it, as before.
+    /// Order a batch or snapshot so a file leaving a path (deleted, revoked or
+    /// moved) is applied before another file claiming that path. Deduplicating
+    /// a change-feed batch by id, or reading a snapshot in database order, can
+    /// otherwise put the newcomer first and fail on a false path collision.
+    fn order_remote(&self, metas: Vec<FileMeta>) -> Result<Vec<FileMeta>> {
+        if metas.len() < 2 {
+            return Ok(metas);
+        }
+        let mut local_key = HashMap::new();
+        for f in self.index.list()? {
+            if let Ok(key) = path::collision_key(&f.meta.path) {
+                local_key.insert(f.meta.id, key);
+            }
+        }
+        let mut vacating = HashMap::new();
+        for (idx, meta) in metas.iter().enumerate() {
+            let Some(cur) = local_key.get(&meta.id) else {
+                continue;
+            };
+            let leaves = meta.deleted
+                || meta.role == Role::Revoked
+                || path::collision_key(&meta.path).ok().as_ref() != Some(cur);
+            if leaves {
+                vacating.insert(cur.clone(), idx);
+            }
+        }
+        if vacating.is_empty() {
+            return Ok(metas);
+        }
+        let blocker: Vec<Option<usize>> = metas
+            .iter()
+            .enumerate()
+            .map(|(idx, meta)| {
+                if meta.deleted || meta.role == Role::Revoked {
+                    return None;
+                }
+                let target = path::collision_key(&meta.path).ok()?;
+                vacating.get(&target).copied().filter(|&dep| dep != idx)
+            })
+            .collect();
+        let mut state = vec![0u8; metas.len()];
+        let mut order = Vec::with_capacity(metas.len());
+        let mut stack = Vec::new();
+        for start in 0..metas.len() {
+            let mut cur = start;
+            while state[cur] == 0 {
+                state[cur] = 1;
+                stack.push(cur);
+                match blocker[cur] {
+                    Some(dep) if state[dep] == 0 => cur = dep,
+                    _ => break,
+                }
+            }
+            while let Some(idx) = stack.pop() {
+                state[idx] = 2;
+                order.push(idx);
+            }
+        }
+        let mut slots: Vec<Option<FileMeta>> = metas.into_iter().map(Some).collect();
+        Ok(order
+            .into_iter()
+            .map(|idx| slots[idx].take().unwrap())
+            .collect())
+    }
+    /// A remote file arrives at a path held by a local file that hasn't settled
+    /// on the server at this path: either never uploaded (`revision == 0`, e.g.
+    /// today's note made on two devices before either synced) or moved here
+    /// locally (`path != base_path`, including a never-uploaded note edited
+    /// while its first upload was in flight). Upload it first: the server gives
+    /// it a free name ("2026-11-18 2.md"), its local copy moves there, and the
+    /// path is the remote file's. Without this the pull stops at the collision
+    /// and, since pushes wait for the pull, so does every sync after it. A file
+    /// the server wouldn't take (outside its layout) still stops it, as before.
     async fn make_way(&mut self, meta: &FileMeta, report: &mut SyncReport) -> Result<()> {
         let Some(local) = self.index.by_path(&meta.path)? else {
             return Ok(());
         };
+        let movable = local.meta.revision == 0 || local.meta.path != local.base_path;
         if local.meta.id == meta.id
-            || local.meta.revision != 0
+            || !movable
             || !fits_layout(&local.meta.path, local.meta.kind)
+            || !self.making_way.insert(local.meta.id)
         {
             return Ok(());
         }
+        let local_id = local.meta.id;
         // push answers a 409 through apply_remote, which brings us here.
-        Box::pin(self.push(local, report)).await
+        let result = Box::pin(self.push(local, report)).await;
+        self.making_way.remove(&local_id);
+        result
     }
     /// The file is no longer this device's to hold: keep any edits as a
     /// conflict copy, then drop the file and its row.
@@ -1183,7 +1258,8 @@ fn new_row(path: &str, kind: Kind, local_hash: &str) -> Listed {
         state: state.state,
     }
 }
-fn new_state(path: &str, kind: Kind, bytes: &[u8]) -> FileState {
+/// Initial dirty index state for a brand-new local file (`revision == 0`).
+pub fn new_state(path: &str, kind: Kind, bytes: &[u8]) -> FileState {
     FileState {
         meta: FileMeta {
             title: None,

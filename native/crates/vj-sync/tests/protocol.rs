@@ -340,6 +340,117 @@ async fn new_local_file_makes_way_for_a_remote_one_at_its_path() {
     );
     assert_eq!(e.sync_once().await.unwrap().pushed, 0, "settled");
 }
+/// If the user edits today's note while `make_way`'s first upload is in flight,
+/// the edit is preserved on disk and the next sync moves it to the numbered
+/// path instead of wedging permanently at `revision == 1`.
+#[tokio::test]
+async fn make_way_recovers_after_edit_during_first_upload() {
+    let h = Harness::new().await;
+    h.server.seed("Notes/Other.md", Kind::Note, b"other\n");
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    e.sync_once().await.unwrap();
+    let today = d.path().join("Notes/2026-11-20.md");
+    fs::write(&today, b"").unwrap();
+    let remote = h
+        .server
+        .seed("Notes/2026-11-20.md", Kind::Note, b"from the web\n");
+    let gate = h.server.pause_next_write();
+    let edit = async {
+        gate.started.notified().await;
+        fs::write(&today, b"typed mid-put\n").unwrap();
+        gate.resume.notify_one();
+    };
+    let (first, ()) = tokio::join!(e.sync_once(), edit);
+    assert!(
+        first.is_err(),
+        "first sync refuses to overwrite the mid-PUT edit"
+    );
+    assert_eq!(fs::read(&today).unwrap(), b"typed mid-put\n");
+    // The next sync pushes the edited note to its numbered path and pulls remote.
+    let second = e.sync_once().await.unwrap();
+    assert_eq!(second.pushed, 1);
+    assert_eq!(fs::read(&today).unwrap(), b"from the web\n");
+    assert_eq!(
+        fs::read(d.path().join("Notes/2026-11-20 2.md")).unwrap(),
+        b"typed mid-put\n"
+    );
+    assert_eq!(h.server.document(remote.meta.id).content, b"from the web\n");
+    assert_eq!(e.sync_once().await.unwrap().pushed, 0, "settled");
+}
+/// A locally renamed file colliding with an incoming remote file also makes way.
+#[tokio::test]
+async fn locally_renamed_file_makes_way_for_remote_at_same_path() {
+    let h = Harness::new().await;
+    let draft = h.server.seed("Notes/Draft.md", Kind::Note, b"draft\n");
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    e.sync_once().await.unwrap();
+    fs::rename(
+        d.path().join("Notes/Draft.md"),
+        d.path().join("Notes/2026-11-20.md"),
+    )
+    .unwrap();
+    let remote = h
+        .server
+        .seed("Notes/2026-11-20.md", Kind::Note, b"from the web\n");
+    e.sync_once().await.unwrap();
+    assert_eq!(
+        fs::read(d.path().join("Notes/2026-11-20.md")).unwrap(),
+        b"from the web\n"
+    );
+    assert_eq!(
+        fs::read(d.path().join("Notes/2026-11-20 2.md")).unwrap(),
+        b"draft\n"
+    );
+    assert_eq!(
+        h.server.document(draft.meta.id).meta.path,
+        "Notes/2026-11-20 2.md"
+    );
+    assert_eq!(
+        h.server.document(remote.meta.id).meta.path,
+        "Notes/2026-11-20.md"
+    );
+    assert_eq!(e.sync_once().await.unwrap().pushed, 0, "settled");
+}
+/// A file moved or deleted on the server whose old path was reused by another
+/// file must be applied first, even if a later edit moves its seq after the
+/// newcomer in the same batch, or if a snapshot lists them in arbitrary order.
+#[tokio::test]
+async fn reused_path_in_same_batch_and_snapshot_applies_vacating_file_first() {
+    let h = Harness::new().await;
+    let first = h.server.seed("Notes/2026-11-20.md", Kind::Note, b"first\n");
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    e.sync_once().await.unwrap();
+    // Move `first` away, create `second` at its old path, then edit `first` so
+    // `first`'s latest seq is greater than `second`'s seq in the same batch.
+    h.server.move_file(first.meta.id, "Notes/Archived.md");
+    let second = h
+        .server
+        .seed("Notes/2026-11-20.md", Kind::Note, b"second\n");
+    h.server.edit(first.meta.id, b"first edited\n");
+    e.sync_once().await.unwrap();
+    assert_eq!(
+        fs::read(d.path().join("Notes/2026-11-20.md")).unwrap(),
+        b"second\n"
+    );
+    assert_eq!(
+        fs::read(d.path().join("Notes/Archived.md")).unwrap(),
+        b"first edited\n"
+    );
+    // Same scenario over a 410 resnapshot: delete `second` and reuse its path.
+    h.server.remove(second.meta.id);
+    h.server.seed("Notes/2026-11-20.md", Kind::Note, b"third\n");
+    let cursor = e.index.cursor().unwrap();
+    h.server.expire_before(cursor + 1);
+    let report = e.sync_once().await.unwrap();
+    assert!(report.snapshot);
+    assert_eq!(
+        fs::read(d.path().join("Notes/2026-11-20.md")).unwrap(),
+        b"third\n"
+    );
+}
 #[tokio::test]
 async fn sse_nudge_and_paginated_committed_watermark() {
     let h = Harness::new().await;
