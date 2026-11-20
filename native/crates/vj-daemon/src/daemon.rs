@@ -90,7 +90,7 @@ pub async fn run(
                             }
                             let soon = saves(&request);
                             match side.answer(&request.call) {
-                                Some(result) => if finish(&ipc, request, result, false) {
+                                Some(result) => if finish(&ipc, request, result, false, true) {
                                     if soon { saved = true } else { woken = true }
                                 },
                                 None => waiting.push_back(request),
@@ -101,6 +101,7 @@ pub async fn run(
                     }
                 }
             };
+            let synced = result.is_ok();
             match result {
                 Ok(report) => {
                     notify(Notice::Synced(report));
@@ -144,6 +145,11 @@ pub async fn run(
                 || !changed.only_echoes(&mut engine.vault, &mut side.vault)
             {
                 pace.wake(now);
+            }
+            if synced && saved && !pace.is_due(now) {
+                ipc.emit(Event::SyncStatus {
+                    state: SyncState::Queued,
+                });
             }
             continue;
         }
@@ -306,7 +312,19 @@ impl Side {
                     content,
                     if_hash.as_deref(),
                 )
-                .and_then(|path| read_note(&self.vault, &self.index, &path))
+                .and_then(|path| {
+                    // Index brand-new files straight away so the app sees them
+                    // in `files` and an in-flight pull can call `make_way` on
+                    // them. Existing rows stay untouched so `engine` still
+                    // detects mid-sync disk edits against `local_hash`.
+                    if self.index.by_path(&path)?.is_none() {
+                        if let Some(kind) = kind_for_path(&path) {
+                            let state = vj_sync::engine::new_state(&path, kind, content.as_bytes());
+                            self.index.save_with_working(&state, content.as_bytes())?;
+                        }
+                    }
+                    read_note(&self.vault, &self.index, &path)
+                })
                 .and_then(|note| Ok((serde_json::to_value(note)?, true))),
             ),
             _ => None,
@@ -389,7 +407,7 @@ async fn dispatch(engine: &mut Engine, ipc: &Server, request: vj_ipc::Incoming) 
         _ => false,
     };
     let result = handle(engine, &request.call).await;
-    finish(ipc, request, result, lazy_read)
+    finish(ipc, request, result, lazy_read, false)
 }
 /// Answer a call, telling the app what changed; true if it wants a sync.
 fn finish(
@@ -397,6 +415,7 @@ fn finish(
     request: vj_ipc::Incoming,
     result: Result<(Value, bool)>,
     lazy_read: bool,
+    syncing: bool,
 ) -> bool {
     match result {
         Ok((result, wake)) => {
@@ -409,7 +428,7 @@ fn finish(
                 }
                 _ => {}
             }
-            if wake {
+            if wake && !syncing {
                 ipc.emit(Event::SyncStatus {
                     state: SyncState::Queued,
                 });
