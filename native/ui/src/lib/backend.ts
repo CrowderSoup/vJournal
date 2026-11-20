@@ -46,6 +46,8 @@ export type EmbeddedInfo = {
   server: string | null;
   running: boolean;
   problem: string | null;
+  /** Why the last sync failed while the engine waits to retry; else null. */
+  paused: string | null;
   mobile: boolean;
 };
 export type LoginStep =

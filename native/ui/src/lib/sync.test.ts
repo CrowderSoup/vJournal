@@ -36,3 +36,19 @@ it('puts the badge in order of what matters most', () => {
   expect(badge('idle', 0, false)).toEqual({ text: 'Synced', dot: '' });
   expect(badge('idle', 0, true).text).toBe('Demo vault');
 });
+
+it('says why a sync paused, but only while it is paused', () => {
+  const why = 'Daily/2026-11-18.md: a local file is in the way';
+  expect(badge('paused', 1, false, why)).toEqual({
+    text: 'Sync paused',
+    dot: 'off',
+    detail: why,
+  });
+  expect(badge('paused', 0, false, '  ')).toEqual({
+    text: 'Sync paused',
+    dot: 'off',
+  });
+  expect(badge('idle', 0, false, why).detail).toBeUndefined();
+  expect(badge('syncing', 0, false, why).detail).toBeUndefined();
+  expect(badge('disconnected', 0, false, why).detail).toBeUndefined();
+});

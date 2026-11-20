@@ -110,16 +110,21 @@ pub async fn run(
                     });
                 }
                 Err(error) => {
-                    ipc.emit(Event::SyncStatus {
-                        state: SyncState::Paused,
-                    });
                     if error.downcast_ref::<ApiError>().is_some_and(|e| {
                         matches!(e, ApiError::Unauthorized | ApiError::CredentialStorage)
                     }) {
+                        ipc.emit(Event::SyncStatus {
+                            state: SyncState::Paused,
+                        });
                         bail!("authorization lost; run vj login again");
                     }
+                    // Notify before emitting SyncStatus::Paused so callers reacting
+                    // to the IPC event (UI, tray) already see the error text.
                     notify(Notice::Paused(format!("{error:#}")));
                     pace.failed(Instant::now());
+                    ipc.emit(Event::SyncStatus {
+                        state: SyncState::Paused,
+                    });
                 }
             }
             for path in changed_paths(before, images(&engine.index)?) {
