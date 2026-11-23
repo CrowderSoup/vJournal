@@ -491,6 +491,28 @@ def test_sse_nudge_and_midstream_oauth_revocation(owner, monkeypatch):
     asyncio.run(consume())
 
 
+@pytest.mark.django_db(transaction=True)
+def test_sse_releases_db_connection_before_streaming(owner, monkeypatch):
+    from apps.files import syncapi
+
+    closed = []
+    real_close = syncapi.close_old_connections
+
+    def spy_close():
+        closed.append(True)
+        real_close()
+
+    monkeypatch.setattr(syncapi, "close_old_connections", spy_close)
+    c = authenticated(owner)
+    response = c.get("/api/sync/stream", headers={"Last-Event-ID": "0"})
+    assert response.status_code == 200
+    assert closed, "stream() should release its auth DB connection before returning StreamingHttpResponse"
+    import asyncio
+
+    asyncio.run(response.streaming_content.aclose())
+    response.close()
+
+
 def test_uninitialized_legacy_row_is_not_a_native_document(owner):
     c = authenticated(owner)
     file = File.objects.create(owner=owner, name="Pending.md", kind=File.Kind.NOTE)

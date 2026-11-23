@@ -85,3 +85,54 @@ def test_a_busy_thread_doesnt_hold_up_token_checks_or_tools(aaron):
             await busy
 
     asyncio.run(go())
+
+
+def test_asgi_closes_db_connection_when_django_exits_abnormally(monkeypatch):
+    """If Django's ASGIHandler exits via CancelledError or an unhandled error
+    in send_response, Django skips response.close() / request_finished. Our
+    outer ThreadSensitiveContext in config.asgi must still close the worker
+    thread's DB connections before shutting that thread down."""
+    import threading
+
+    from django.db import connections
+
+    import config.asgi as asgi_mod
+
+    worker_threads = []
+    closed_on = []
+
+    async def failing_django(scope, receive, send):
+        await sync_to_async(lambda: worker_threads.append(threading.get_ident()), thread_sensitive=True)()
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(asgi_mod, "django_app", failing_django)
+    monkeypatch.setattr(connections, "close_all", lambda: closed_on.append(threading.get_ident()))
+
+    async def run():
+        with pytest.raises(asyncio.CancelledError):
+            await asgi_mod._serve_django({"type": "http", "path": "/"}, None, None)
+
+    asyncio.run(run())
+    assert worker_threads
+    assert closed_on == worker_threads
+
+
+def test_read_only_mcp_tools_run_outside_atomic_block(aaron, monkeypatch):
+    """Read-only tools run outside transaction.atomic() so slow non-DB work
+    (ONNX embeddings, S3 fetches) can release the pooled DB connection."""
+    from django.db import connection
+
+    from apps.files import sharing
+
+    in_atomic = []
+    real_visible = sharing.visible_files
+
+    def spy(user, *args, **kwargs):
+        in_atomic.append(connection.in_atomic_block)
+        return real_visible(user, *args, **kwargs)
+
+    monkeypatch.setattr(sharing, "visible_files", spy)
+    called = post(oauth_token(aaron), "tools/call", {"name": "list_files", "arguments": {}})
+    assert called.status_code == 200
+    assert not called.json()["result"].get("isError")
+    assert in_atomic == [False]
