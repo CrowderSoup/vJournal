@@ -19,7 +19,7 @@ import threading
 from typing import NamedTuple
 
 from django.conf import settings
-from django.db import connections, transaction
+from django.db import close_old_connections, connection, connections, transaction
 from django.db.models import Aggregate, FloatField, Q
 from pgvector.django import CosineDistance
 
@@ -68,6 +68,13 @@ class Embedded(NamedTuple):
     failed: list  # (file_id, error) for notes that couldn't be
 
 
+def _release_connection() -> None:
+    """Return a pooled Postgres connection before slow CPU/network work
+    (ONNX model load/inference, S3 fetches), unless inside a transaction."""
+    if connection.vendor == "postgresql" and not connection.in_atomic_block:
+        close_old_connections()
+
+
 def embed_pending(file_ids=None, *, progress=None) -> Embedded:
     """Embed the chunks that have no embedding from the current model, of
     these notes or of every note. A note that fails is logged and skipped,
@@ -83,6 +90,7 @@ def embed_pending(file_ids=None, *, progress=None) -> Embedded:
     todo = sorted(set(pending.values_list("file_id", flat=True)), key=str)
     if not todo:
         return Embedded(0, [])
+    _release_connection()
     embedding.load()
     done, failed = 0, []
     for i, file_id in enumerate(todo, 1):
@@ -103,10 +111,12 @@ def _embed_file(file_id, model: str) -> int:
     rows = list(NoteChunk.objects.filter(_missing(model), file=file, revision=file.revision))
     if not rows:
         return 0
+    storage_key = file.storage_key
+    _release_connection()
     # The chunks' text is worked out again from the note: Postgres has only
     # offsets. A row whose text isn't found is from a revision that's being
     # replaced; the next index_note makes its own.
-    text = get_store().get(file.storage_key).decode("utf-8", errors="replace")
+    text = get_store().get(storage_key).decode("utf-8", errors="replace")
     parsed = notefmt.parse(text)
     by_sha = {
         c.sha256: c for c in embedding.chunks(text, parsed.body_start, notes.note_title(file, parsed.frontmatter))
@@ -172,6 +182,7 @@ def closest(file_ids, query: str, limit: int) -> dict:
     """
     if not embedding.enabled():
         return {}
+    _release_connection()
     try:
         vector = embedding.embed_query(query)
     except embedding.Unavailable:

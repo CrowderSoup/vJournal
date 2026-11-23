@@ -702,6 +702,10 @@ def stream(request, user):
     if request.method != "GET":
         return HttpResponseNotAllowed(["GET"])
     cursor = _counter(request.headers.get("Last-Event-ID", "0"))
+    # Return the pooled connection used by @api's oauth_user() before handing
+    # off to the async SSE generator: response.close() won't run until the
+    # stream finishes, and events.subscribe() can wait several seconds.
+    close_old_connections()
     response = StreamingHttpResponse(
         _stream(user.pk, cursor, request), content_type="text/event-stream"
     )

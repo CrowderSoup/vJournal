@@ -132,3 +132,23 @@ def test_a_quick_tool_call_is_not(aaron, caplog):
     with caplog.at_level("WARNING", logger="apps.mcp_server.tools"):
         post(oauth_token(aaron), "tools/call", {"name": "list_files", "arguments": {}})
     assert not [r for r in caplog.records if r.name == "apps.mcp_server.tools"]
+
+
+def test_user_processor_skips_lazy_user_on_database_error():
+    from types import SimpleNamespace
+
+    from django.db import OperationalError
+    from django.utils.functional import SimpleLazyObject
+
+    evaluated = []
+
+    def load_user():
+        evaluated.append(True)
+        return SimpleNamespace(is_authenticated=True, pk=1, get_username=lambda: "aaron")
+
+    request = SimpleNamespace(user=SimpleLazyObject(load_user))
+    processor = observability._user_processor(request)
+    err = OperationalError("couldn't get a connection after 10.00 sec")
+    event = processor({}, {"exc_info": (OperationalError, err, None)})
+    assert not evaluated
+    assert "user" not in event

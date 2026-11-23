@@ -22,6 +22,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 from django.core.exceptions import ValidationError
+from django.db import close_old_connections, connection
 
 from . import editing, names, notefmt, notes, permissions, reading
 from . import search as note_search
@@ -160,7 +161,10 @@ def recall(
     hits = note_search.search(user, query, tags=wanted, limit=limit, files=False)
     if not hits:
         return []
-    raw_texts = get_store().get_many([h.entry.file.storage_key for h in hits])
+    keys = [h.entry.file.storage_key for h in hits]
+    if connection.vendor == "postgresql" and not connection.in_atomic_block:
+        close_old_connections()
+    raw_texts = get_store().get_many(keys)
     return [
         MemoryHit(hit=hit, text=data.decode("utf-8", errors="replace"))
         for hit, data in zip(hits, raw_texts)

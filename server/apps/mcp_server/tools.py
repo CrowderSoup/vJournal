@@ -152,14 +152,15 @@ def _run(fn, args, kwargs, read_only):
     user = current_user()
     observability.set_user(user)
     try:
-        # One transaction per tool call: a tool that does two things (create a
-        # folder, then share it) does both or neither.
+        if read_only:
+            # Reads don't need a transaction or native sync's clock lock, and
+            # staying outside atomic() lets slow non-DB work (ONNX embeddings,
+            # S3 fetches) release the pooled DB connection instead of holding a
+            # pool slot and PgBouncer transaction open.
+            return fn(user, *args, **kwargs)
+        # One transaction per writing tool call: a tool that does two things
+        # (create a folder, then share it) does both or neither.
         with transaction.atomic():
-            if read_only:
-                # Reads don't take native sync's clock: it's one lock for every
-                # write by everyone, held to the commit, and a slow search
-                # holding it stalled every other client's calls.
-                return fn(user, *args, **kwargs)
             _limit_lock_waits()
             with sync_atomic():
                 return fn(user, *args, **kwargs)

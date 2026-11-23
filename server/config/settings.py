@@ -112,21 +112,6 @@ DATABASES = {
 # change to the DATABASE_URL secret.
 if env("DATABASE_PORT", default=""):
     DATABASES["default"]["PORT"] = env.int("DATABASE_PORT")
-# A small pool of connections per process. Under uvicorn (ASGI) Django can't
-# keep a connection between requests, so without one every request opens a
-# new TLS connection to the managed cluster before its first query. The
-# cluster has about 22 connections for every app on it. Directly, that's
-# WEB_WORKERS (2) x DB_POOL_MAX (3), plus each process's LISTEN connection
-# (apps/files/events.py): 8. Behind PgBouncer these 6 are clients of the
-# pool, which shares its own few. Connections idle past 10 minutes close down
-# to DB_POOL_MIN.
-if DATABASES["default"]["ENGINE"] == "django.db.backends.postgresql":
-    DATABASES["default"].setdefault("OPTIONS", {})["pool"] = {
-        "min_size": env.int("DB_POOL_MIN", default=1),
-        "max_size": env.int("DB_POOL_MAX", default=3),
-        "timeout": env.int("DB_POOL_TIMEOUT", default=10),
-    }
-
 # Behind DigitalOcean's PgBouncer pool (port 25061, transaction mode; see
 # crowder-cloud's docs/database-users.md), each transaction may run on a
 # different server connection, so nothing may outlive one: no server-side
@@ -139,6 +124,24 @@ DATABASE_DIRECT_URL = env("DATABASE_DIRECT_URL", default="")
 if PGBOUNCER:
     DATABASES["default"]["DISABLE_SERVER_SIDE_CURSORS"] = True
     DATABASES["default"].setdefault("OPTIONS", {})["prepare_threshold"] = None
+
+# A pool of connections per process. Under uvicorn (ASGI) Django can't keep a
+# connection between requests, so without one every request opens a new TLS
+# connection to the managed cluster before its first query. Directly, the
+# cluster has about 22 connections for every app on it: WEB_WORKERS (2) x
+# DB_POOL_MAX (3), plus each process's LISTEN connection (apps/files/events.py):
+# 8. Behind PgBouncer these are cheap client connections multiplexed onto the
+# pool's few server slots, so each worker can keep more headroom (10).
+# CONN_HEALTH_CHECKS asks psycopg_pool to verify connections before checkout
+# so a connection dropped by PgBouncer or the network is replaced quietly.
+if DATABASES["default"]["ENGINE"] == "django.db.backends.postgresql":
+    DATABASES["default"]["CONN_HEALTH_CHECKS"] = True
+    DATABASES["default"].setdefault("OPTIONS", {})["pool"] = {
+        "min_size": env.int("DB_POOL_MIN", default=1),
+        "max_size": env.int("DB_POOL_MAX", default=10 if PGBOUNCER else 3),
+        "timeout": env.int("DB_POOL_TIMEOUT", default=10),
+        "max_idle": env.int("DB_POOL_MAX_IDLE", default=300),
+    }
 
 AUTH_USER_MODEL = "users.User"
 AUTHENTICATION_BACKENDS = [

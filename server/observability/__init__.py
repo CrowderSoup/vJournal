@@ -140,8 +140,32 @@ class UserMiddleware:
 
 def _user_processor(request):
     def add_user(event: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any]:
-        info = user_info(getattr(request, "user", None))
-        if info and not event.get("user"):
+        if event.get("user"):
+            return event
+        user = getattr(request, "user", None)
+        if user is None:
+            return event
+        from django.db import DatabaseError, close_old_connections, connection
+        from django.utils.functional import LazyObject, empty
+
+        is_unevaluated = isinstance(user, LazyObject) and user._wrapped is empty
+        if is_unevaluated:
+            exc_info = hint.get("exc_info")
+            if exc_info and isinstance(exc_info[1], DatabaseError):
+                # Don't open another DB connection while reporting a DB/pool error.
+                return event
+            had_conn = connection.connection is not None
+            try:
+                info = user_info(user)
+            finally:
+                # Django's ASGI exception handler runs response_for_exception on
+                # a thread_sensitive=False thread where request_finished won't
+                # close a connection opened here.
+                if not had_conn and not connection.in_atomic_block:
+                    close_old_connections()
+        else:
+            info = user_info(user)
+        if info:
             event["user"] = info
         return event
 
