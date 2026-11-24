@@ -1868,7 +1868,7 @@ requires-dist = [
     { name = "pgvector", specifier = ">=0.5.1" },
     { name = "psycopg", extras = ["binary", "pool"], specifier = ">=3.2" },
     { name = "pyroscope-io", specifier = "==1.4.0" },
-    { name = "sentry-sdk", extras = ["django"], specifier = ">=2.75" },
+    { name = "sentry-sdk", extras = ["django"], specifier = ">=2.75,<3" },
     { name = "uvicorn", specifier = ">=0.32" },
     { name = "whitenoise", specifier = ">=6.8" },
 ]
