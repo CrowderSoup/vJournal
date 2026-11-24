@@ -29,6 +29,8 @@ const SETTLE_MAX: Duration = Duration::from_secs(1);
 /// can show them.
 #[derive(Debug)]
 pub enum Notice {
+    /// A sync pass is starting; `Synced` or `Paused` follows when it ends.
+    Syncing,
     Synced(vj_sync::SyncReport),
     Paused(String),
     WatcherUnavailable,
@@ -70,6 +72,7 @@ pub async fn run(
                 .into_iter()
                 .map(|(p, _)| p)
                 .collect();
+            notify(Notice::Syncing);
             ipc.emit(Event::SyncStatus {
                 state: SyncState::Syncing,
             });

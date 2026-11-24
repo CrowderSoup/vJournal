@@ -151,6 +151,7 @@ pub fn start(app: &AppHandle, state: &Embedded) -> Result<(), Failure> {
         .spawn(move || {
             let report = |message: String| *problem.lock().unwrap() = Some(message);
             let failures = std::cell::RefCell::new(crate::telemetry::SyncFailures::default());
+            let passes = std::cell::RefCell::new(crate::telemetry::SyncPasses::default());
             let runtime = match tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -167,12 +168,21 @@ pub fn start(app: &AppHandle, state: &Embedded) -> Result<(), Failure> {
                         let _ = stopped.await;
                     },
                     |notice| match notice {
+                        vj_daemon::Notice::Syncing => passes.borrow_mut().started(),
                         vj_daemon::Notice::Paused(error) => {
+                            passes.borrow_mut().failed();
                             *paused.lock().unwrap() = Some(error.clone());
                             report(format!("Sync paused: {error}"));
                             crate::telemetry::sync_failed(&mut failures.borrow_mut(), &error);
                         }
                         vj_daemon::Notice::Synced(report_) => {
+                            passes.borrow_mut().synced(&crate::telemetry::PassCounts {
+                                pulled: report_.pulled,
+                                pushed: report_.pushed,
+                                conflicts: report_.conflicts,
+                                snapshot: report_.snapshot,
+                                skipped: report_.skipped.len(),
+                            });
                             failures.borrow_mut().synced();
                             *paused.lock().unwrap() = None;
                             if report_.skipped.is_empty() {
