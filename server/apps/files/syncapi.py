@@ -645,9 +645,16 @@ def acknowledge(request, user, device_id):
 
 # A stream lasts this long; the client reconnects (Last-Event-ID is its cursor).
 STREAM_SECONDS = 30
-# Between wake-ups, how often a stream checks anyway: the token still
-# stands, and nothing was missed while the listener reconnected.
+# Between wake-ups, how often a stream checks anyway that nothing was missed
+# while the listener reconnected. One indexed read.
 CHECK_SECONDS = 5
+# How often a stream looks up its token again. The token check is four
+# queries (token, refresh family, device registry), and opening the stream
+# already ran it, so redoing it every CHECK_SECONDS cost a fifth of the
+# server's CPU for nothing: a stream only says "something changed", never
+# what, and everything it points to (/api/sync/changes) checks the token
+# itself. At STREAM_SECONDS it's never redone; the reconnect does it.
+TOKEN_CHECK_SECONDS = STREAM_SECONDS
 
 
 async def _stream(user_id, cursor, request):
@@ -656,14 +663,20 @@ async def _stream(user_id, cursor, request):
     It waits on events.publish (syncjournal publishes each person's newest
     seq when their journal rows commit), so it neither polls the database
     every second nor wakes for other people's changes. Each check is one
-    token lookup and one indexed read, and gives the connection back."""
+    indexed read, plus the token lookup every TOKEN_CHECK_SECONDS, and gives
+    the connection back."""
+    # stream() (@api) checked the token just now.
+    token_checked = time.monotonic()
 
     def newest():
+        nonlocal token_checked
         close_old_connections()
         try:
-            active = oauth_user(request)
-            if active is None or active.pk != user_id:
-                return None
+            if time.monotonic() - token_checked >= TOKEN_CHECK_SECONDS:
+                active = oauth_user(request)
+                if active is None or active.pk != user_id:
+                    return None
+                token_checked = time.monotonic()
             seq = (
                 ChangeLog.objects.filter(user_id=user_id, seq__gt=cursor)
                 .order_by("-seq")
@@ -678,7 +691,7 @@ async def _stream(user_id, cursor, request):
     async with events.subscribe(events.user_key(user_id)) as queue:
         first = True
         while True:
-            # A revoked token ends the stream at the next check.
+            # A revoked token ends the stream at its next token check.
             latest = await sync_to_async(newest)()
             if latest is None:
                 return

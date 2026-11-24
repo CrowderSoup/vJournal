@@ -474,8 +474,9 @@ def test_sse_nudge_and_midstream_oauth_revocation(owner, monkeypatch):
     response = c.get("/api/sync/stream", headers={"Last-Event-ID": "0"})
     assert response.status_code == 200 and response.is_async
 
-    # The stream checks between wake-ups; don't wait the real interval.
+    # The stream checks between wake-ups; don't wait the real intervals.
     monkeypatch.setattr(syncapi, "CHECK_SECONDS", 0.01)
+    monkeypatch.setattr(syncapi, "TOKEN_CHECK_SECONDS", 0)
 
     async def consume():
         iterator = response.streaming_content
@@ -489,6 +490,36 @@ def test_sse_nudge_and_midstream_oauth_revocation(owner, monkeypatch):
         await iterator.aclose()
 
     asyncio.run(consume())
+
+
+@pytest.mark.django_db(transaction=True)
+def test_sse_checks_change_feed_without_relooking_up_the_token(owner, monkeypatch):
+    """Between token checks a wake-up is one change-feed read: opening the
+    stream looked the token up, and it isn't looked up again until
+    TOKEN_CHECK_SECONDS have passed."""
+    import asyncio
+
+    from apps.files import syncapi
+
+    c = authenticated(owner)
+    editing.create_note(owner, "SSE.md", "change")
+    lookups = []
+    real = syncapi.oauth_user
+    monkeypatch.setattr(syncapi, "oauth_user", lambda request: lookups.append(1) or real(request))
+    response = c.get("/api/sync/stream", headers={"Last-Event-ID": "0"})
+    assert response.status_code == 200
+    opened = len(lookups)
+    monkeypatch.setattr(syncapi, "CHECK_SECONDS", 0.01)
+
+    async def consume():
+        iterator = response.streaming_content
+        assert b"event: change" in await anext(iterator)
+        for _ in range(3):
+            assert await anext(iterator) == b": keepalive\n\n"
+        await iterator.aclose()
+
+    asyncio.run(consume())
+    assert len(lookups) == opened
 
 
 @pytest.mark.django_db(transaction=True)
