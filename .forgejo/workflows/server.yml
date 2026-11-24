@@ -79,6 +79,11 @@ jobs:
       # Optional: empty sends nothing to GlitchTip.
       SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
       SENTRY_BROWSER_DSN: ${{ secrets.SENTRY_BROWSER_DSN }}
+      # Optional too: empty sends no profiles to Pyroscope.
+      PYROSCOPE_PASSWORD: ${{ secrets.PYROSCOPE_PASSWORD }}
+      # Optional: a GlitchTip auth token (project:releases) for uploading the
+      # web scripts' source maps. Empty skips the upload.
+      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
     steps:
       - uses: actions/checkout@v4
       - name: Install Kamal and the Docker CLI
@@ -128,9 +133,29 @@ jobs:
           POCKET_ID_CLIENT_SECRET=$POCKET_ID_CLIENT_SECRET
           SENTRY_DSN=$SENTRY_DSN
           SENTRY_BROWSER_DSN=$SENTRY_BROWSER_DSN
+          PYROSCOPE_PASSWORD=$PYROSCOPE_PASSWORD
           SECRETS
       - name: Deploy
         run: kamal deploy
+      # The committed web scripts carry debug IDs (assets/web/build.mjs);
+      # their maps aren't committed, so build them again and upload them.
+      # GlitchTip then shows browser stack traces as the original source.
+      # After the deploy, so a failed upload never holds one back.
+      - name: Upload source maps to GlitchTip
+        if: env.SENTRY_AUTH_TOKEN != ''
+        continue-on-error: true
+        working-directory: .
+        env:
+          SENTRY_URL: https://errors.crowder.cloud
+        run: |
+          npm ci
+          npm -w vjournal-web-assets run build
+          git diff --quiet -- server/static/web || { echo "built scripts differ from the deployed ones; not uploading"; exit 1; }
+          node_modules/.bin/sentry-cli sourcemaps upload \
+            --org crowder-cloud --project vjournal-web \
+            --release "vjournal@$(git rev-parse --short=12 HEAD)" \
+            --ignore app.js --ignore scheme.js \
+            server/assets/web/maps server/static/web
       # Migrations run on boot. Notes indexed by an older parser (or never)
       # are re-indexed from the file store; when none are stale this reads
       # nothing and takes a moment.

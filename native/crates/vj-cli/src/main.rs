@@ -104,6 +104,7 @@ async fn run() -> Result<()> {
                 let _ = tokio::signal::ctrl_c().await;
             };
             vj_daemon::run(&mut engine, interval, ctrl_c, |notice| match notice {
+                vj_daemon::Notice::Syncing => {}
                 vj_daemon::Notice::Synced(report) => print_report(report),
                 vj_daemon::Notice::Paused(error) => {
                     eprintln!("Sync paused: {error}. Retrying; local changes remain queued.")

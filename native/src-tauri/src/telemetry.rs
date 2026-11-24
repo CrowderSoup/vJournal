@@ -6,8 +6,11 @@
 //! in through `report_ui_error`.
 //!
 //! Sent: panics on any thread (the embedded sync engine included), errors
-//! the webview catches (message and stack), and a sync that keeps failing
-//! (the engine's error text, as it would show on screen). Not sent: note
+//! the webview catches (message and stack), a sync that keeps failing
+//! (the engine's error text, as it would show on screen), and a timed
+//! transaction per sync pass that moved something or failed (and one idle
+//! pass in ten), with its counts: how long a sync takes on real phones and
+//! computers. Not sent: note
 //! text, the vault's folder, the server URL, tokens, or the device's name.
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -28,6 +31,10 @@ const MAX_SYNC_TEXT: usize = 500;
 
 static UI_REPORTS: AtomicU32 = AtomicU32::new(0);
 
+/// Of the passes that changed nothing, send one in this many: enough for a
+/// baseline without one transaction per device every few minutes.
+const IDLE_PASS_SAMPLE: u32 = 10;
+
 fn enabled() -> bool {
     DSN.is_some_and(|d| !d.trim().is_empty())
 }
@@ -36,7 +43,8 @@ fn enabled() -> bool {
 /// flushes what's queued and stops.
 pub fn init() -> Option<sentry::ClientInitGuard> {
     let dsn = DSN.filter(|d| !d.trim().is_empty())?;
-    let mut options = sentry::ClientOptions::default();
+    // Every sync pass starts a transaction; SyncPasses decides which to send.
+    let mut options = sentry::ClientOptions::default().traces_sample_rate(1.0);
     options.release = Some(concat!("vjournal-native@", env!("CARGO_PKG_VERSION")).into());
     options.environment = Some(
         if cfg!(debug_assertions) {
@@ -118,6 +126,69 @@ pub fn report_ui_error(window: tauri::WebviewWindow, message: String, stack: Opt
     );
 }
 
+/// What a sync pass did, for its transaction.
+pub struct PassCounts {
+    pub pulled: usize,
+    pub pushed: usize,
+    pub conflicts: usize,
+    pub snapshot: bool,
+    pub skipped: usize,
+}
+
+/// One sync pass, timed as a GlitchTip transaction (`sync`, op `sync.pass`).
+/// Started when the engine says it's syncing, ended by [`SyncPasses::synced`]
+/// or [`SyncPasses::failed`]. A pass that is dropped instead (one not worth
+/// sending, or the app quitting mid-sync) is never sent.
+#[derive(Default)]
+pub struct SyncPasses {
+    current: Option<sentry::Transaction>,
+    idle: u32,
+}
+
+impl SyncPasses {
+    pub fn started(&mut self) {
+        if !enabled() {
+            return;
+        }
+        let context = sentry::TransactionContext::new("sync", "sync.pass");
+        self.current = Some(sentry::start_transaction(context));
+    }
+
+    pub fn synced(&mut self, counts: &PassCounts) {
+        let Some(pass) = self.current.take() else {
+            return;
+        };
+        if !self.worth_sending(counts) {
+            return;
+        }
+        pass.set_data("pulled", counts.pulled.into());
+        pass.set_data("pushed", counts.pushed.into());
+        pass.set_data("conflicts", counts.conflicts.into());
+        pass.set_data("snapshot", counts.snapshot.into());
+        pass.set_data("skipped", counts.skipped.into());
+        pass.set_status(sentry::protocol::SpanStatus::Ok);
+        pass.finish();
+    }
+
+    pub fn failed(&mut self) {
+        if let Some(pass) = self.current.take() {
+            pass.set_status(sentry::protocol::SpanStatus::UnknownError);
+            pass.finish();
+        }
+    }
+
+    /// Every pass that moved something; one idle pass in [`IDLE_PASS_SAMPLE`].
+    fn worth_sending(&mut self, counts: &PassCounts) -> bool {
+        let idle =
+            counts.pulled == 0 && counts.pushed == 0 && counts.conflicts == 0 && !counts.snapshot;
+        if !idle {
+            return true;
+        }
+        self.idle = self.idle.wrapping_add(1);
+        self.idle % IDLE_PASS_SAMPLE == 1
+    }
+}
+
 /// Decides which failed syncs to report, so an engine stuck retrying the
 /// same error every few minutes sends one report, not hundreds: an error is
 /// reported after [`SYNC_FAILURES_BEFORE_REPORT`] failures in a row, once
@@ -167,7 +238,38 @@ pub fn sync_failed(failures: &mut SyncFailures, error: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{clip, SyncFailures, MAX_SYNC_REPORTS, MAX_SYNC_TEXT};
+    use super::{
+        clip, PassCounts, SyncFailures, SyncPasses, IDLE_PASS_SAMPLE, MAX_SYNC_REPORTS,
+        MAX_SYNC_TEXT,
+    };
+
+    fn counts(pulled: usize) -> PassCounts {
+        PassCounts {
+            pulled,
+            pushed: 0,
+            conflicts: 0,
+            snapshot: false,
+            skipped: 0,
+        }
+    }
+
+    #[test]
+    fn a_pass_that_moved_something_is_always_sent() {
+        let mut passes = SyncPasses::default();
+        assert!((0..50).all(|_| passes.worth_sending(&counts(3))));
+    }
+
+    #[test]
+    fn idle_passes_are_sampled() {
+        let mut passes = SyncPasses::default();
+        let sent = (0..100)
+            .filter(|_| passes.worth_sending(&counts(0)))
+            .count();
+        assert_eq!(sent, 100 / IDLE_PASS_SAMPLE as usize);
+        // The first idle pass goes, so a quiet device still shows up.
+        let mut fresh = SyncPasses::default();
+        assert!(fresh.worth_sending(&counts(0)));
+    }
 
     #[test]
     fn a_sync_failure_is_reported_after_three_in_a_row() {

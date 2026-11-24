@@ -77,6 +77,9 @@ MIDDLEWARE = [
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
     "allauth.account.middleware.AccountMiddleware",
+    # Last: it calls sync views itself, to label their profile samples
+    # (observability/profiling.py).
+    "observability.profiling.ProfileMiddleware",
 ]
 
 ROOT_URLCONF = "config.urls"
