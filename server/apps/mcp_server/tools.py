@@ -37,6 +37,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
 import observability
+from observability import profiling
 from apps.files import daily, editing, exporting, item_notes, listfmt, memory, services, sharing
 from apps.files import notefmt, permissions, reading
 from apps.files import tags as file_tags
@@ -138,7 +139,9 @@ def _call(fn, args, kwargs, read_only):
     close_old_connections()
     start = time.monotonic()
     try:
-        return _run(fn, args, kwargs, read_only)
+        # Profile samples labelled with the tool (observability/profiling.py).
+        with profiling.endpoint(f"tool {fn.__name__}"):
+            return _run(fn, args, kwargs, read_only)
     finally:
         close_old_connections()
         # GlitchTip keeps only aggregate timings, so the tool span alone can't

@@ -8,6 +8,13 @@ GlitchTip (self-hosted at errors.crowder.cloud, Sentry SDK compatible) gets:
   for it are one trace;
 - Python log records at INFO and above, linked to the trace they ran in.
 
+Requests no route matches (scanners after /backup.sql.gz and the like) are
+not sent as transactions: thousands of one-off URLs buried the real
+endpoints. Their errors still are.
+
+Profiles go to Pyroscope (profiling.py), labelled with the same endpoint
+names.
+
 Off unless SENTRY_DSN is set, so tests and local runs send nothing.
 config/settings.py calls init() once per worker.
 """
@@ -21,6 +28,8 @@ from typing import Any
 import sentry_sdk
 from asgiref.sync import iscoroutinefunction, markcoroutinefunction
 from sentry_sdk.integrations.mcp import MCPIntegration
+
+from observability import profiling
 
 # Polled health checks, static files (whitenoise), the service worker, and
 # streams that stay open for minutes (a list's live updates, the native app's
@@ -64,8 +73,21 @@ def before_send(event: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any] |
     return event
 
 
+def before_send_transaction(event: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any] | None:
+    """Drop server transactions for paths no route matched. The SDK names
+    those by their raw URL (source "url"), so each scanner probe became its
+    own transaction group."""
+    source = (event.get("transaction_info") or {}).get("source")
+    op = ((event.get("contexts") or {}).get("trace") or {}).get("op")
+    if op == "http.server" and source == "url":
+        return None
+    return event
+
+
 def init(component: str = "web", **overrides: Any) -> bool:
-    """Start the SDK for this process. Returns False (and does nothing) without a DSN."""
+    """Start the SDK for this process, and the profiler (profiling.py).
+    Returns False (and sends nothing to GlitchTip) without a DSN."""
+    profiling.start(component)
     dsn = os.environ.get("SENTRY_DSN", "").strip()
     if not dsn and "dsn" not in overrides:
         return False
@@ -77,6 +99,7 @@ def init(component: str = "web", **overrides: Any) -> bool:
         "server_name": component,
         "traces_sampler": traces_sampler,
         "before_send": before_send,
+        "before_send_transaction": before_send_transaction,
         "trace_propagation_targets": targets or _DEFAULT_TRACE_TARGETS,
         # GlitchTip reads transactions, not the streamed span format, and has
         # no sessions.
