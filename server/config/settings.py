@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import environ
+from django.conf import global_settings
 
 env = environ.Env(
     DEBUG=(bool, False),
@@ -276,7 +277,12 @@ OAUTH2_PROVIDER = {
     "COMPLIANT_BCP_RFC9700_AUTHZ_RESPONSE_ISS": True,
     # Store only a hash of each token, never the token itself.
     "COMPLIANT_BCP_RFC9700_TOKEN_STORAGE": True,
+    # Client secrets are long and random, so they skip the password hasher's
+    # million rounds (apps/accounts/hashers.py).
+    "CLIENT_SECRET_HASHER": "client_secret_pbkdf2_sha256",
 }
+# Django's own list first, so people's passwords keep its default.
+PASSWORD_HASHERS = [*global_settings.PASSWORD_HASHERS, "apps.accounts.hashers.ClientSecretHasher"]
 
 # Enable only after applying native-sync migrations and reviewing the API contract.
 NATIVE_SYNC_ENABLED = env.bool("NATIVE_SYNC_ENABLED", default=False)
