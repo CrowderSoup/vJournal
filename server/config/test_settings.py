@@ -9,7 +9,7 @@ SECRET_KEY = "test"
 FILE_STORE = "local"
 FILE_STORE_DIR = Path(tempfile.mkdtemp(prefix="vjournal-files-"))
 STATIC_ROOT = Path(tempfile.mkdtemp(prefix="vjournal-static-"))
-PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
+PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher", "apps.accounts.hashers.ClientSecretHasher"]
 STORAGES = {
     "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
     "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"},
