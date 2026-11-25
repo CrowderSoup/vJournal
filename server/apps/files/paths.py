@@ -48,7 +48,8 @@ class UnknownUser(LookupError):
 def find_user(username: str):
     User = get_user_model()
     try:
-        return User.objects.get(username__iexact=(username or "").strip())
+        # Agents act through their parent's access; nothing is shared with one.
+        return User.objects.get(username__iexact=(username or "").strip(), kind=User.KIND_HUMAN)
     except User.DoesNotExist:
         raise UnknownUser(username) from None
 

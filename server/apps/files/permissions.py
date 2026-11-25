@@ -14,6 +14,11 @@ tools. A person's role on a file is the strongest of:
 Roles are worked out on every request, so removing a share takes effect
 immediately.
 
+An agent (a sub-account, apps/users/agents.py) holds its parent's roles,
+except that it's never an owner: where its parent owns a file or folder, the
+agent can edit it. Owner-only actions (sharing, moving, deleting, restoring)
+compare the owner with the user itself, so they refuse an agent.
+
 A deleted list is invisible. Nobody can read or edit it, including the
 owner, until they restore it.
 """
@@ -30,9 +35,25 @@ def strongest(*roles):
     return max(roles, key=lambda role: _RANK[role])
 
 
+def _principal(user):
+    """Who an agent acts for; anyone else is themselves."""
+    return user.parent if getattr(user, "is_agent", False) else user
+
+
+def _cap(user, role):
+    """An agent's role is its parent's, short of owner."""
+    if role == OWNER and getattr(user, "is_agent", False):
+        return EDIT
+    return role
+
+
 def folder_role(user, folder) -> str | None:
     if folder is None or not user.is_authenticated:
         return None
+    return _cap(user, _folder_role(_principal(user), folder))
+
+
+def _folder_role(user, folder) -> str | None:
     if folder.owner_id == user.pk:
         return OWNER
     from .models import Share
@@ -56,12 +77,16 @@ def grant_role(user, file) -> str | None:
     """
     if not user.is_authenticated:
         return None
+    return _cap(user, _grant_role(_principal(user), file))
+
+
+def _grant_role(user, file) -> str | None:
     if file.owner_id == user.pk:
         return OWNER
     from .models import Share
 
     direct = Share.objects.filter(user=user, file=file).values_list("role", flat=True)
-    inherited = folder_role(user, file.folder) if file.folder_id else None
+    inherited = _folder_role(user, file.folder) if file.folder_id else None
     return strongest(None, inherited, item_list_role(user, file), *direct)
 
 

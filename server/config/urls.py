@@ -4,6 +4,7 @@ from django.urls import include, path
 from django.views.generic import RedirectView
 from oauth2_provider.urls import metadata_urlpatterns as oauth2_metadata_urlpatterns
 
+from apps.files import listapi
 from apps.files.native_oauth import NativeDeviceAuthorizationView, NativeTokenView
 
 
@@ -17,6 +18,10 @@ urlpatterns = [
     path("o/token/", NativeTokenView.as_view()),
     path("o/device-authorization/", NativeDeviceAuthorizationView.as_view()),
     path("healthz", healthz),
+    # The lists API for agents' tokens (apps/files/listapi.py).
+    path("api/v1/lists", listapi.lists, name="api-lists"),
+    path("api/v1/lists/<uuid:file_id>", listapi.list_detail, name="api-list"),
+    path("api/v1/lists/<uuid:file_id>/ops", listapi.list_ops, name="api-list-ops"),
     path("", include("apps.web.urls")),
     path("", include("apps.accounts.urls")),
     # allauth's provider routes, including the Pocket ID callback at

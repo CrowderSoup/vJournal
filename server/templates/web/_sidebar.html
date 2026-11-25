@@ -58,6 +58,7 @@
         <a class="btn quiet" href="{% url 'pins' %}"><svg class="i"><use href="#i-pin"/></svg>Home pins</a>
         <a class="btn quiet" href="{% url 'deleted' %}"><svg class="i"><use href="#i-restore"/></svg>Recently deleted</a>
         <a class="btn quiet" href="{% url 'export' %}"><svg class="i"><use href="#i-download"/></svg>Export and import</a>
+        <a class="btn quiet" href="{% url 'agents' %}"><svg class="i"><use href="#i-sliders"/></svg>Agents and API</a>
         <form method="post" action="{% url 'logout' %}">{% csrf_token %}<button class="btn quiet" type="submit"><svg class="i"><use href="#i-logout"/></svg>Sign out</button></form>
       </div>
     </div>

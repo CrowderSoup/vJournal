@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import live, pwa, views
+from . import agents, live, pwa, views
 
 urlpatterns = [
     path("", views.home, name="home"),
@@ -12,6 +12,7 @@ urlpatterns = [
     path("add/share", views.receive_share, name="receive-share"),
     path("tags/", views.tags, name="tags"),
     path("pins/", views.pins_page, name="pins"),
+    path("agents/", agents.agents_page, name="agents"),
     path("pin/<uuid:file_id>", views.toggle_pin, name="toggle-pin"),
     path("manifest.webmanifest", pwa.manifest, name="manifest"),
     path("sw.js", pwa.service_worker, name="service-worker"),

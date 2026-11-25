@@ -202,6 +202,15 @@ Clients sign in with OAuth: vJournal is its own authorization server at `/o`
 `PUBLIC_URL/o` and the MCP resource is `PUBLIC_URL/mcp`. To connect Claude,
 add a custom connector with the URL `PUBLIC_URL/mcp`.
 
+## Agents and the lists API
+
+An agent is a sub-account of one person, made on **Agents and API**
+(`/agents/`), with its own token: vHub's kitchen screen, a script, a Claude
+session. It reads and edits the lists its person can through
+`/api/v1/lists`, but it's never an owner (no sharing, moving, deleting or
+restoring), and its edits are revisions in its own name. Nothing can be
+shared with an agent. The reference is `docs/LISTS-API.md`.
+
 ## Running it
 
 One ASGI app serves the site and `/mcp` (`config/asgi.py`):
