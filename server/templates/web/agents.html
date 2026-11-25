@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}Agents · vJournal{% endblock %}
+{% block topbar %}
+  <div class="topbar">
+    <a class="round" href="{% url 'home' %}" data-back aria-label="Back"><svg class="i"><use href="#i-back"/></svg></a>
+    <span class="title">Agents</span>
+    <span class="round ghost" aria-hidden="true"></span>
+  </div>
+{% endblock %}
+{% block content %}
+  <div class="page-head">
+    <h1>Agents</h1>
+    <p class="muted">An agent works on your lists for you, like vHub's kitchen screen, a script, or a Claude session. It sees and edits the lists you can, but it can't share, move or delete them, and its changes show as its own. Each has its own token, so you can revoke one without the others.</p>
+  </div>
+
+  {% if refused %}
+    <p class="empty">An agent can't have agents of its own.</p>
+  {% else %}
+    {% if new_token %}
+      <div class="section">
+        <span class="label">Token for {{ new_token_agent.first_name }}</span>
+        <div class="card stack" style="padding:16px">
+          <p style="margin:0">Copy it now. It isn't shown again.</p>
+          <input type="text" readonly value="{{ new_token }}" onclick="this.select()" aria-label="Token for {{ new_token_agent.first_name }}" style="font-family:var(--font-mono)" data-new-token>
+          <p class="muted" style="margin:0">Send it as <code>Authorization: Bearer …</code> to <code>{{ api_base }}</code>.</p>
+        </div>
+      </div>
+    {% endif %}
+    {% if deleted %}<p class="muted" role="status" style="padding:0 4px">{{ deleted }} is deleted, and its token no longer works.</p>{% endif %}
+
+    <div class="section">
+      <span class="label">Your agents</span>
+      {% if agents %}
+        <ul class="plain card">{% for agent in agents %}
+          <li class="row-link">
+            <span class="badge"><svg class="i sm"><use href="#i-sliders"/></svg></span>
+            <span class="text"><span class="title">{{ agent.first_name }}</span><span class="meta">{% if agent.last_used_at %}Last used {{ agent.last_used_at|timesince }} ago{% else %}Not used yet{% endif %}</span></span>
+            <form method="post">{% csrf_token %}<input type="hidden" name="agent" value="{{ agent.pk }}">
+              <button class="btn quiet" type="submit" name="op" value="reissue" onclick="return confirm('Make a new token for {{ agent.first_name|escapejs }}? The old one stops working.')">New token</button>
+              <button class="btn danger" type="submit" name="op" value="delete" onclick="return confirm('Delete {{ agent.first_name|escapejs }}? Its token stops working.')">Delete</button>
+            </form>
+          </li>
+        {% endfor %}</ul>
+      {% else %}
+        <p class="empty">No agents yet.</p>
+      {% endif %}
+    </div>
+
+    <div class="section">
+      <span class="label">Add an agent</span>
+      <form class="card stack" style="padding:16px" method="post">
+        {% csrf_token %}
+        <input type="hidden" name="op" value="create">
+        <label class="field"><span>Name</span>
+          <input type="text" name="name" placeholder="vHub" required maxlength="100" autocomplete="off">
+        </label>
+        {% if error %}<p class="muted" role="alert" style="margin:0;color:var(--danger)">{{ error }}</p>{% endif %}
+        <button class="btn" type="submit"><svg class="i"><use href="#i-plus"/></svg>Add agent</button>
+      </form>
+    </div>
+  {% endif %}
+{% endblock %}
