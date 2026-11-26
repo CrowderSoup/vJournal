@@ -27,22 +27,34 @@ def _username(parent: User, name: str) -> str:
     return candidate
 
 
-def create_agent(*, parent: User, name: str) -> tuple[User, str]:
-    """A new agent for `parent`, and its token. The raw token is only
-    returned here, so show it once."""
-    if parent.is_agent:
-        raise ValidationError("An agent can't have agents of its own.")
+def _clean_name(name: str) -> str:
     name = (name or "").strip()
     if not name:
         raise ValidationError("Give the agent a name.")
     if len(name) > 100:
         raise ValidationError("That name is too long.")
+    return name
+
+
+def create_agent(*, parent: User, name: str) -> tuple[User, str]:
+    """A new agent for `parent`, and its token. The raw token is only
+    returned here, so show it once."""
+    if parent.is_agent:
+        raise ValidationError("An agent can't have agents of its own.")
+    name = _clean_name(name)
     with transaction.atomic():
         agent = User(kind=User.KIND_AGENT, parent=parent, username=_username(parent, name), first_name=name)
         agent.set_unusable_password()
         agent.save()
         _token, raw = ApiToken.issue(agent, AGENT_TOKEN_NAME)
     return agent, raw
+
+
+def rename_agent(agent: User, name: str) -> User:
+    """Give the agent a new name. Its username, token and edits stay."""
+    agent.first_name = _clean_name(name)
+    agent.save(update_fields=["first_name"])
+    return agent
 
 
 def reissue_token(agent: User) -> str:

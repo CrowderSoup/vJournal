@@ -26,6 +26,7 @@
         </div>
       </div>
     {% endif %}
+    {% if row_error %}<p class="muted" role="alert" style="padding:0 4px;color:var(--danger)">{{ row_error }}</p>{% endif %}
     {% if deleted %}<p class="muted" role="status" style="padding:0 4px">{{ deleted }} is deleted, and its token no longer works.</p>{% endif %}
 
     <div class="section">
@@ -35,7 +36,8 @@
           <li class="row-link">
             <span class="badge"><svg class="i sm"><use href="#i-sliders"/></svg></span>
             <span class="text"><span class="title">{{ agent.first_name }}</span><span class="meta">{% if agent.last_used_at %}Last used {{ agent.last_used_at|timesince }} ago{% else %}Not used yet{% endif %}</span></span>
-            <form method="post">{% csrf_token %}<input type="hidden" name="agent" value="{{ agent.pk }}">
+            <form method="post">{% csrf_token %}<input type="hidden" name="agent" value="{{ agent.pk }}"><input type="hidden" name="name" value="{{ agent.first_name }}">
+              <button class="btn quiet" type="submit" name="op" value="rename" onclick="const n = prompt('New name for {{ agent.first_name|escapejs }}', this.form.name.value); if (n === null || !n.trim()) return false; this.form.name.value = n;">Rename</button>
               <button class="btn quiet" type="submit" name="op" value="reissue" onclick="return confirm('Make a new token for {{ agent.first_name|escapejs }}? The old one stops working.')">New token</button>
               <button class="btn danger" type="submit" name="op" value="delete" onclick="return confirm('Delete {{ agent.first_name|escapejs }}? Its token stops working.')">Delete</button>
             </form>
