@@ -49,3 +49,27 @@ def test_cant_touch_someone_elses_agent(client, aaron):
     client.force_login(aaron)
     assert client.post("/agents/", {"op": "delete", "agent": agent.pk}).status_code == 404
     assert User.objects.filter(pk=agent.pk).exists()
+
+
+def test_rename_agent(client, aaron):
+    agent, raw = create_agent(parent=aaron, name="Brush:")
+    client.force_login(aaron)
+    resp = client.post("/agents/", {"op": "rename", "agent": agent.pk, "name": "  Brush "})
+    assert resp.status_code == 200
+    agent.refresh_from_db()
+    assert agent.first_name == "Brush" and agent.username == "aaron+brush"
+    assert agent.api_tokens.count() == 1
+
+    resp = client.post("/agents/", {"op": "rename", "agent": agent.pk, "name": " "})
+    assert "Give the agent a name." in resp.content.decode()
+    agent.refresh_from_db()
+    assert agent.first_name == "Brush"
+
+
+def test_cant_rename_someone_elses_agent(client, aaron):
+    other = User.objects.create_user("avery")
+    agent, _ = create_agent(parent=other, name="Theirs")
+    client.force_login(aaron)
+    assert client.post("/agents/", {"op": "rename", "agent": agent.pk, "name": "Mine"}).status_code == 404
+    agent.refresh_from_db()
+    assert agent.first_name == "Theirs"

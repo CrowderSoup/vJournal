@@ -8,7 +8,7 @@ from django.core.exceptions import ValidationError
 from django.db.models import Max
 from django.shortcuts import get_object_or_404, render
 
-from apps.users.agents import agents_of, create_agent, reissue_token
+from apps.users.agents import agents_of, create_agent, reissue_token, rename_agent
 
 
 def _agents(user):
@@ -29,9 +29,14 @@ def agents_page(request):
                 context["error"] = exc.messages[0]
             else:
                 context.update(new_token=raw, new_token_agent=agent)
-        elif op in ("reissue", "delete"):
+        elif op in ("reissue", "rename", "delete"):
             agent = get_object_or_404(agents_of(request.user), pk=request.POST.get("agent"))
-            if op == "reissue":
+            if op == "rename":
+                try:
+                    rename_agent(agent, request.POST.get("name", ""))
+                except ValidationError as exc:
+                    context["row_error"] = exc.messages[0]
+            elif op == "reissue":
                 context.update(new_token=reissue_token(agent), new_token_agent=agent)
             else:
                 agent.delete()
