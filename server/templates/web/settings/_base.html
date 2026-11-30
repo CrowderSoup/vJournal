@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}{% block settings_title %}Settings{% endblock %} · vJournal{% endblock %}
+{% block main_class %}main-settings{% endblock %}
+{% block content %}
+<div class="frame-settings">
+  <header class="frame-settings-head">
+    <div>
+      <h1 class="frame-settings-title">Settings</h1>
+      <p class="frame-settings-kicker">Manage your vJournal preferences, data, and connected tools.</p>
+    </div>
+  </header>
+
+  <div class="frame-settings-layout">
+    <nav class="frame-settings-rail" aria-label="Settings sections">
+      <a class="frame-settings-rail-link" href="{% url 'settings' %}"{% if settings_tab == 'general' %} aria-current="page"{% endif %}>
+        <svg class="i sm" aria-hidden="true"><use href="#i-user"/></svg><span>General</span>
+      </a>
+      <a class="frame-settings-rail-link" href="{% url 'export' %}"{% if settings_tab == 'data' %} aria-current="page"{% endif %}>
+        <svg class="i sm" aria-hidden="true"><use href="#i-download"/></svg><span>Data</span>
+      </a>
+      <a class="frame-settings-rail-link" href="{% url 'deleted' %}"{% if settings_tab == 'deleted' %} aria-current="page"{% endif %}>
+        <svg class="i sm" aria-hidden="true"><use href="#i-restore"/></svg><span>Recently deleted</span>
+      </a>
+      <a class="frame-settings-rail-link" href="{% url 'settings-connections' %}"{% if settings_tab == 'connections' %} aria-current="page"{% endif %}>
+        <svg class="i sm" aria-hidden="true"><use href="#i-cloud"/></svg><span>Connections</span>
+      </a>
+      <a class="frame-settings-rail-link" href="{% url 'agents' %}"{% if settings_tab == 'agents' %} aria-current="page"{% endif %}>
+        <svg class="i sm" aria-hidden="true"><use href="#i-key"/></svg><span>Agents</span>
+      </a>
+    </nav>
+
+    <div class="frame-settings-body">
+      {% block settings_content %}{% endblock %}
+    </div>
+  </div>
+</div>
+{% endblock %}

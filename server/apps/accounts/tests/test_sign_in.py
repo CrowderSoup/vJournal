@@ -85,7 +85,8 @@ def test_first_sign_in_creates_the_account_and_lands_home(client):
 
     home = client.get("/")
     assert home.status_code == 200
-    assert b"Signed in as Aaron Crowder" in home.content
+    assert b"Aaron Crowder" in home.content
+    assert b"@aaron" in home.content
 
 
 @pytest.mark.django_db

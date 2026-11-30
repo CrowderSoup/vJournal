@@ -1,0 +1,91 @@
+{% extends "web/settings/_base.html" %}
+{% block settings_title %}Settings{% endblock %}
+{% block settings_content %}
+  <section class="frame-settings-section">
+    <div class="frame-settings-section-head">
+      <h2>Account</h2>
+      <p>Identity is managed through Pocket ID single sign-on.</p>
+    </div>
+    <div class="frame-settings-card">
+      <div class="frame-settings-row">
+        <div class="frame-settings-row-copy">
+          <div class="frame-settings-row-label">{{ user.get_full_name|default:user.username }}</div>
+          <p class="frame-settings-row-desc">Signed in as @{{ user.username }}{% if user.email %} · {{ user.email }}{% endif %}</p>
+        </div>
+        <div class="frame-settings-row-control">
+          <span class="frame-settings-pill frame-settings-pill-teal">Pocket ID</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="frame-settings-section js-only">
+    <div class="frame-settings-section-head">
+      <h2>Appearance</h2>
+      <p>Choose how vJournal looks in this browser.</p>
+    </div>
+    <div class="frame-settings-card">
+      <div class="frame-settings-row">
+        <div class="frame-settings-row-copy">
+          <div class="frame-settings-row-label">Theme</div>
+          <p class="frame-settings-row-desc">Synced with the quick toggle in your account menu.</p>
+        </div>
+        <div class="frame-settings-row-control">
+          <div class="frame-theme-switch frame-theme-inline js-only" role="group" aria-label="Theme">
+            <button type="button" data-theme-choice="system" aria-pressed="true"><svg class="i sm" aria-hidden="true"><use href="#i-monitor"/></svg><span>Auto</span></button>
+            <button type="button" data-theme-choice="light" aria-pressed="false"><svg class="i sm" aria-hidden="true"><use href="#i-sun"/></svg><span>Light</span></button>
+            <button type="button" data-theme-choice="dark" aria-pressed="false"><svg class="i sm" aria-hidden="true"><use href="#i-moon"/></svg><span>Dark</span></button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="frame-settings-section">
+    <div class="frame-settings-section-head">
+      <h2>Home pins</h2>
+      <p>Shortcuts shown on your Home screen in this order. Pin a note or list from its menu.</p>
+    </div>
+    <div class="frame-settings-card">
+      <div class="frame-settings-row">
+        <div class="frame-settings-row-copy">
+          <div class="frame-settings-row-label">Today's note</div>
+          <p class="frame-settings-row-desc">Keep a one-tap shortcut to today's daily note pinned on Home.</p>
+        </div>
+        <div class="frame-settings-row-control">
+          <form method="post" class="settings-row-actions">{% csrf_token %}
+            <input type="hidden" name="op" value="today">
+            <button class="btn quiet sm" type="submit"><svg class="i sm" aria-hidden="true"><use href="#i-calendar"/></svg>{% if today_pinned %}Unpin today's note{% else %}Pin today's note{% endif %}</button>
+          </form>
+        </div>
+      </div>
+
+      {% if tiles %}
+        {% for t in tiles %}
+        <div class="frame-settings-row">
+          <div class="frame-settings-row-copy">
+            <div class="frame-settings-row-label">
+              <svg class="i sm" aria-hidden="true"><use href="#i-{{ t.icon }}"/></svg>
+              <a href="{{ t.url }}">{{ t.title }}</a>
+            </div>
+          </div>
+          <div class="frame-settings-row-control">
+            <form method="post" class="settings-row-actions">{% csrf_token %}
+              <input type="hidden" name="key" value="{{ t.key }}">
+              {% if not forloop.first %}<button class="btn quiet icon-sm" type="submit" name="op" value="up" aria-label="Move {{ t.title }} up" title="Move up"><svg class="i sm" aria-hidden="true"><use href="#i-up"/></svg></button>{% endif %}
+              {% if not forloop.last %}<button class="btn quiet icon-sm" type="submit" name="op" value="down" aria-label="Move {{ t.title }} down" title="Move down"><svg class="i sm" aria-hidden="true"><use href="#i-down"/></svg></button>{% endif %}
+              <button class="btn danger icon-sm" type="submit" name="op" value="remove" aria-label="Unpin {{ t.title }}" title="Unpin"><svg class="i sm" aria-hidden="true"><use href="#i-close"/></svg></button>
+            </form>
+          </div>
+        </div>
+        {% endfor %}
+      {% else %}
+        <div class="frame-settings-row">
+          <div class="frame-settings-row-copy">
+            <p class="frame-settings-row-desc">Nothing pinned, so the home screen shows no shortcuts.</p>
+          </div>
+        </div>
+      {% endif %}
+    </div>
+  </section>
+{% endblock %}

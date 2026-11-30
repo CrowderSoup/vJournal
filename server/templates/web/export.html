@@ -1,36 +1,57 @@
-{% extends "base.html" %}
-{% block title %}Export and import · vJournal{% endblock %}
-{% block topbar %}
-  <div class="topbar">
-    <a class="round" href="{% url 'home' %}" data-back aria-label="Back"><svg class="i"><use href="#i-back"/></svg></a>
-    <span class="title">Export and import</span>
-    <span class="round ghost" aria-hidden="true"></span>
-  </div>
-{% endblock %}
-{% block content %}
-  <div class="section" style="margin-top:6px">
-    <span class="label">Take your notes with you</span>
-    <div class="card padded">
-      <p>A zip of plain Markdown files: every note and list you own, and their attachments. Open the folder in any Markdown editor, Obsidian included. Links and tags keep working there.</p>
-      <p class="muted">{{ counts.note }} note{{ counts.note|pluralize }} · {{ counts.list }} list{{ counts.list|pluralize }} · {{ counts.attachment }} attachment{{ counts.attachment|pluralize }}</p>
-      <a class="btn" href="{% url 'export-download' %}" download><svg class="i"><use href="#i-download"/></svg>Download export</a>
+{% extends "web/settings/_base.html" %}
+{% block settings_title %}Data{% endblock %}
+{% block settings_content %}
+  <section class="frame-settings-section">
+    <div class="frame-settings-section-head">
+      <h2>Export vault</h2>
+      <p>A zip of plain Markdown files: every note and list you own, and their attachments. Open the folder in any Markdown editor, Obsidian included.</p>
     </div>
-  </div>
-  <div class="section">
-    <span class="label">What's in it</span>
-    <ul class="plain card">
-      <li class="row-link"><span class="badge"><svg class="i sm"><use href="#i-note"/></svg></span><span class="text"><span class="title">Notes, as they are</span><span class="meta">Frontmatter, [[links]] and #tags untouched</span></span></li>
-      <li class="row-link"><span class="badge"><svg class="i sm"><use href="#i-list"/></svg></span><span class="text"><span class="title">Lists, as checklists</span><span class="meta">Each list is a .md file of - [ ] items</span></span></li>
-      <li class="row-link"><span class="badge"><svg class="i sm"><use href="#i-share"/></svg></span><span class="text"><span class="title">Not included</span><span class="meta">Sharing, history and deleted files</span></span></li>
-    </ul>
-  </div>
-  <div class="section">
-    <span class="label">Coming from somewhere else?</span>
-    <div class="card">
-      <a class="row-link" href="{% url 'import' %}">
-        <span class="badge"><svg class="i sm"><use href="#i-upload"/></svg></span>
-        <span class="text"><span class="title">Import notes</span><span class="meta">A zipped Obsidian vault or export</span></span>
-      </a>
+    <div class="frame-settings-card">
+      <div class="frame-settings-row">
+        <div class="frame-settings-row-copy">
+          <div class="frame-settings-row-label">Full Markdown export (.zip)</div>
+          <p class="frame-settings-row-desc">{{ counts.note }} note{{ counts.note|pluralize }} · {{ counts.list }} list{{ counts.list|pluralize }} · {{ counts.attachment }} attachment{{ counts.attachment|pluralize }}</p>
+        </div>
+        <div class="frame-settings-row-control">
+          <a class="btn sm" href="{% url 'export-download' %}" download><svg class="i sm" aria-hidden="true"><use href="#i-download"/></svg>Download export</a>
+        </div>
+      </div>
+      <div class="frame-settings-row">
+        <div class="frame-settings-row-copy">
+          <div class="frame-settings-row-label"><svg class="i sm" aria-hidden="true"><use href="#i-note"/></svg>Notes, as they are</div>
+          <p class="frame-settings-row-desc">Frontmatter, [[links]] and #tags untouched.</p>
+        </div>
+      </div>
+      <div class="frame-settings-row">
+        <div class="frame-settings-row-copy">
+          <div class="frame-settings-row-label"><svg class="i sm" aria-hidden="true"><use href="#i-list"/></svg>Lists, as checklists</div>
+          <p class="frame-settings-row-desc">Each list is exported as a .md file of - [ ] items.</p>
+        </div>
+      </div>
+      <div class="frame-settings-row">
+        <div class="frame-settings-row-copy">
+          <div class="frame-settings-row-label"><svg class="i sm" aria-hidden="true"><use href="#i-share"/></svg>Not included</div>
+          <p class="frame-settings-row-desc">Sharing, revision history and deleted files.</p>
+        </div>
+      </div>
     </div>
-  </div>
+  </section>
+
+  <section class="frame-settings-section">
+    <div class="frame-settings-section-head">
+      <h2>Import notes</h2>
+      <p>Upload a vJournal export or a zipped Obsidian vault. You'll preview what comes in before anything is saved.</p>
+    </div>
+    <div class="frame-settings-card">
+      <div class="frame-settings-row">
+        <div class="frame-settings-row-copy">
+          <div class="frame-settings-row-label">Import from zip</div>
+          <p class="frame-settings-row-desc">Folders become tags, [[links]] stay intact, and existing notes are left alone.</p>
+        </div>
+        <div class="frame-settings-row-control">
+          <a class="btn quiet sm" href="{% url 'import' %}"><svg class="i sm" aria-hidden="true"><use href="#i-upload"/></svg>Import notes</a>
+        </div>
+      </div>
+    </div>
+  </section>
 {% endblock %}

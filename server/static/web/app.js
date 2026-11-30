@@ -65,16 +65,40 @@
     // A link inside a sheet (the outline) closes the sheet as it goes.
     const inSheet = event.target.closest("[data-close-sheet]");
     if (inSheet) inSheet.closest("details")?.removeAttribute("open");
+
+    // Copy buttons (MCP endpoint, agent tokens).
+    const copyBtn = event.target.closest("[data-copy]");
+    if (copyBtn && navigator.clipboard) {
+      const value = copyBtn.dataset.copy;
+      const label = copyBtn.querySelector("[data-copy-label]") || copyBtn;
+      const prev = label.textContent;
+      navigator.clipboard.writeText(value).then(() => {
+        label.textContent = "Copied";
+        setTimeout(() => { label.textContent = prev; }, 1600);
+      }).catch(() => {});
+      return;
+    }
+
+    // Close anchored popovers when clicking outside them.
+    for (const menu of document.querySelectorAll("details.frame-account-menu[open], details.app-switcher[open]")) {
+      if (!menu.contains(event.target)) menu.open = false;
+    }
   });
 
-  // One sheet at a time.
+  // One sheet/popover at a time.
   document.addEventListener("toggle", (event) => {
-    const sheet = event.target;
-    if (!sheet.matches?.("details.sheet") || !sheet.open) return;
-    document.querySelectorAll("details.sheet[open]").forEach((other) => { if (other !== sheet) other.open = false; });
+    const el = event.target;
+    if (el.matches?.("details.frame-account-menu, details.app-switcher") && el.open) {
+      document.querySelectorAll("details.frame-account-menu[open], details.app-switcher[open]").forEach((other) => {
+        if (other !== el) other.open = false;
+      });
+      return;
+    }
+    if (!el.matches?.("details.sheet") || !el.open) return;
+    document.querySelectorAll("details.sheet[open]").forEach((other) => { if (other !== el) other.open = false; });
     // Only a field that asked for it. The note sheet's path box must not take
     // the cursor: typing there, then Enter, moves the note.
-    const field = sheet.querySelector(".sheet-panel [data-autofocus]");
+    const field = el.querySelector(".sheet-panel [data-autofocus]");
     if (field && !matchMedia("(pointer: coarse)").matches) {
       field.focus();
       if (field.matches("textarea")) field.setSelectionRange(field.value.length, field.value.length);
@@ -83,6 +107,8 @@
 
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
+      const pop = document.querySelector("details.frame-account-menu[open], details.app-switcher[open]");
+      if (pop) { pop.open = false; pop.querySelector("summary")?.focus(); return; }
       const open = document.querySelector("details.sheet[open]");
       if (open) { open.open = false; open.querySelector("summary")?.focus(); return; }
       if (root.classList.contains("frame-browse-open")) closeBrowse();

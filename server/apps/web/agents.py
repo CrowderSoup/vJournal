@@ -41,6 +41,7 @@ def agents_page(request):
             else:
                 agent.delete()
                 context["deleted"] = agent.first_name
+    context["settings_tab"] = "agents"
     context["agents"] = _agents(request.user)
     context["api_base"] = request.build_absolute_uri("/api/v1/lists")
     return render(request, "web/agents.html", context)
