@@ -113,8 +113,12 @@ def pins_page(request):
     tiles = _pin_tiles(request.user)
     return render(
         request,
-        "web/pins.html",
-        {"tiles": tiles, "today_pinned": any(t["key"] == pins.TODAY for t in tiles)},
+        "web/settings/general.html",
+        {
+            "settings_tab": "general",
+            "tiles": tiles,
+            "today_pinned": any(t["key"] == pins.TODAY for t in tiles),
+        },
     )
 
 
@@ -299,7 +303,9 @@ def recently_deleted(request):
         .order_by("-deleted_at")[:50]
     )
     return render(
-        request, "web/deleted.html", {"deleted": services.deleted_lists(request.user), "deleted_notes": list(notes)}
+        request,
+        "web/deleted.html",
+        {"settings_tab": "deleted", "deleted": services.deleted_lists(request.user), "deleted_notes": list(notes)},
     )
 
 
@@ -309,7 +315,7 @@ def export_page(request):
     attachments as a zip of Markdown files (apps.files.exporting)."""
     owned = File.objects.filter(owner=request.user, deleted_at__isnull=True)
     counts = {kind: owned.filter(kind=kind).count() for kind in File.Kind.values}
-    return render(request, "web/export.html", {"counts": counts})
+    return render(request, "web/export.html", {"settings_tab": "data", "counts": counts})
 
 
 @login_required
@@ -344,20 +350,24 @@ def import_page(request):
     zipped up. Uploading shows what would happen (a dry run); nothing is
     written until you confirm."""
     if request.method != "POST":
-        return render(request, "web/import.html", {})
+        return render(request, "web/import.html", {"settings_tab": "data"})
     upload = request.FILES.get("zip")
     if upload is None:
-        return render(request, "web/import.html", {"error": "Choose a zip file to import."}, status=400)
+        return render(request, "web/import.html", {"settings_tab": "data", "error": "Choose a zip file to import."}, status=400)
     if upload.size > uploads.MAX_UPLOAD_BYTES:
         error = f"That file is bigger than {uploads.MAX_UPLOAD_BYTES // 1024 // 1024} MB."
-        return render(request, "web/import.html", {"error": error}, status=400)
+        return render(request, "web/import.html", {"settings_tab": "data", "error": error}, status=400)
     token = uploads.keep(request.user, upload)
     try:
         report = importing.import_zip(uploads.path_for(request.user, token), request.user, dry_run=True)
     except importing.CantImport as exc:
         uploads.discard(request.user, token)
-        return render(request, "web/import.html", {"error": str(exc)}, status=400)
-    return render(request, "web/import.html", {"preview": _import_report(report), "token": token, "upload_name": upload.name})
+        return render(request, "web/import.html", {"settings_tab": "data", "error": str(exc)}, status=400)
+    return render(
+        request,
+        "web/import.html",
+        {"settings_tab": "data", "preview": _import_report(report), "token": token, "upload_name": upload.name},
+    )
 
 
 @login_required

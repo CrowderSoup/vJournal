@@ -266,9 +266,10 @@ def test_the_sidebar_and_the_bar(me, aaron):
     places = side.split('class="frame-places"')[1].split("</div>")[0]
     for url in ("/", "/today", "/notes/", "/lists/"):
         assert f'href="{url}"' in places, url
-    # The account menu holds what the drawer's foot and Home's More sheet had.
-    for url in ("/pins/", "/deleted", "/export/", "/logout/"):
+    # The account popover links to unified Settings, Recently deleted, and Log out.
+    for url in ("/settings/", "/deleted", "/logout/"):
         assert url in side, url
+    assert 'class="frame-popover"' in side
     assert 'data-theme-choice="light"' in side
     bar = page.split('class="bottombar"')[1].split("</nav>")[0]
     assert 'href="/notes/" aria-current="page"' in bar  # a note is on the Notes tab

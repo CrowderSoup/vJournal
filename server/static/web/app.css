@@ -31,8 +31,19 @@ button, input, select, textarea { font: inherit; color: inherit; }
 /* --- app frame (the rest is packages/theme/frame.css) -------------------------- */
 
 .main { width: 100%; max-width: calc(var(--content) + 2 * var(--gutter)); margin: 0 auto; padding: 12px var(--gutter) calc(var(--bar-h) + var(--bar-gap) + 32px); }
+.main.main-settings { max-width: calc(64rem + 2 * var(--gutter)); padding-top: 24px; }
 html.js .js-only { display: revert; }
 .js-only { display: none; }
+html.js .frame-theme-switch.js-only { display: grid; }
+html.js .frame-theme-switch.frame-theme-inline.js-only { display: inline-grid; }
+
+/* Compact controls inside Settings rows. */
+.btn.sm { min-height: 36px; padding: 0 12px; border-radius: 10px; font-size: 0.875rem; }
+.btn.icon-sm { min-height: 34px; width: 34px; padding: 0; border-radius: 9px; }
+.settings-inline-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: 100%; margin: 0; }
+.settings-inline-form input[type=text],
+.settings-inline-form input[type=file] { flex: 1 1 200px; min-height: 38px; padding: 6px 12px; border-radius: 10px; font-size: 0.9rem; }
+.settings-row-actions { display: flex; align-items: center; gap: 6px; margin: 0; }
 
 /* top bar: round buttons either side of a title */
 .topbar { display: flex; align-items: center; gap: 12px; min-height: 56px; margin-bottom: 8px; }

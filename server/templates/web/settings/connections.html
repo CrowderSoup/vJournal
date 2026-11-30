@@ -1,0 +1,86 @@
+{% extends "web/settings/_base.html" %}
+{% block settings_title %}Connections{% endblock %}
+{% block settings_content %}
+  <section class="frame-settings-section">
+    <div class="frame-settings-section-head">
+      <h2>MCP endpoint</h2>
+      <p>Connect AI agents over OAuth 2.1 + PKCE with dynamic client registration.</p>
+    </div>
+    <div class="frame-settings-card">
+      <div class="frame-settings-row">
+        <div class="frame-settings-row-copy">
+          <div class="frame-settings-row-label">
+            <code class="frame-settings-code">{{ mcp_url }}</code>
+          </div>
+          <p class="frame-settings-row-desc">Point your MCP client at this address and approve access in your browser.</p>
+        </div>
+        <div class="frame-settings-row-control">
+          <button type="button" class="btn quiet sm" data-copy="{{ mcp_url }}"><svg class="i sm" aria-hidden="true"><use href="#i-copy"/></svg><span data-copy-label>Copy URL</span></button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="frame-settings-section">
+    <div class="frame-settings-section-head">
+      <h2>Connected apps</h2>
+      <p>OAuth and MCP clients authorized to access your vault. Revoking disconnects the app immediately.</p>
+    </div>
+    <div class="frame-settings-card">
+      {% if oauth_apps %}
+        {% for app in oauth_apps %}
+        <div class="frame-settings-row">
+          <div class="frame-settings-row-copy">
+            <div class="frame-settings-row-label">{{ app.name }}</div>
+            <p class="frame-settings-row-desc">Connected {{ app.created|date:"M j, Y" }}{% if app.updated %} · Last active {{ app.updated|timesince }} ago{% endif %}</p>
+          </div>
+          <div class="frame-settings-row-control">
+            <form method="post" action="{% url 'revoke-oauth-app' app.id %}" class="settings-row-actions">{% csrf_token %}
+              <button class="btn danger sm" type="submit">Revoke</button>
+            </form>
+          </div>
+        </div>
+        {% endfor %}
+      {% else %}
+        <div class="frame-settings-row">
+          <div class="frame-settings-row-copy">
+            <p class="frame-settings-row-desc">No connected apps yet.</p>
+          </div>
+        </div>
+      {% endif %}
+    </div>
+  </section>
+
+  <section class="frame-settings-section">
+    <div class="frame-settings-section-head">
+      <h2>Synced devices</h2>
+      <p>Desktop and mobile native apps syncing with your vault. Revoking signs the device out and invalidates its sync tokens.</p>
+    </div>
+    <div class="frame-settings-card">
+      {% if devices %}
+        {% for device in devices %}
+        <div class="frame-settings-row">
+          <div class="frame-settings-row-copy">
+            <div class="frame-settings-row-label">
+              <span>{{ device.name }}</span>
+              {% if device.folders is not None %}<span class="frame-settings-pill">{{ device.folders|length }} folder{{ device.folders|length|pluralize }}</span>{% else %}<span class="frame-settings-pill frame-settings-pill-success">All folders</span>{% endif %}
+            </div>
+            <p class="frame-settings-row-desc">Last seen {{ device.last_seen|timesince }} ago</p>
+          </div>
+          <div class="frame-settings-row-control">
+            <form method="post" action="{% url 'revoke-device' device.id %}" class="settings-row-actions">{% csrf_token %}
+              <button class="btn danger sm" type="submit">Revoke</button>
+            </form>
+          </div>
+        </div>
+        {% endfor %}
+      {% else %}
+        <div class="frame-settings-row">
+          <div class="frame-settings-row-copy">
+            <p class="frame-settings-row-desc">No synced devices yet.</p>
+          </div>
+        </div>
+      {% endif %}
+    </div>
+  </section>
+{% endblock %}

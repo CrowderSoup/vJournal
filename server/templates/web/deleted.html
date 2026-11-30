@@ -1,44 +1,65 @@
-{% extends "base.html" %}
+{% extends "web/settings/_base.html" %}
 {% load names %}
-{% block title %}Recently deleted · vJournal{% endblock %}
-{% block topbar %}
-  <div class="topbar">
-    <a class="round" href="{% url 'lists' %}" data-back aria-label="Back"><svg class="i"><use href="#i-back"/></svg></a>
-    <span class="title">Recently deleted</span>
-    <span class="round ghost" aria-hidden="true"></span>
-  </div>
-{% endblock %}
-{% block content %}
-  <p class="muted" style="padding:0 4px">Deleted notes and lists are hidden from you and from anyone they were shared with. Restoring one brings it back with its history.</p>
-  {% if deleted_notes %}
-    <div class="section" style="margin-top:6px">
-      <span class="label">Notes</span>
-      <ul class="plain card">{% for file in deleted_notes %}
-        <li class="row-link">
-          <span class="badge"><svg class="i sm"><use href="#i-note"/></svg></span>
-          <span class="text"><span class="title">{{ file.name|stripsuffix:".md" }}</span><span class="meta">{% if file.folder %}{{ file.folder.path }} · {% endif %}Deleted {{ file.deleted_at|changed:"mid" }}</span></span>
-          <form method="post" action="{% url 'restore-note' file.id %}">{% csrf_token %}
-            <button class="btn quiet" type="submit"><svg class="i sm"><use href="#i-restore"/></svg>Restore</button>
-          </form>
-        </li>
-      {% endfor %}</ul>
+{% block settings_title %}Recently deleted{% endblock %}
+{% block settings_content %}
+  <section class="frame-settings-section">
+    <div class="frame-settings-section-head">
+      <h2>Recently deleted</h2>
+      <p>Deleted notes and lists are hidden from you and from anyone they were shared with. Restoring one brings it back with its history.</p>
     </div>
-  {% endif %}
-  {% if deleted %}
-    <div class="section"{% if not deleted_notes %} style="margin-top:6px"{% endif %}>
-      <span class="label">Lists</span>
-      <ul class="plain card">{% for file in deleted %}
-        <li class="row-link">
-          <span class="badge"><svg class="i sm"><use href="#i-list"/></svg></span>
-          <span class="text"><span class="title">{{ file.name|stripsuffix:".list" }}</span><span class="meta">{% if file.folder %}{{ file.folder.path }} · {% endif %}Deleted {{ file.deleted_at|changed:"mid" }}</span></span>
-          <form method="post" action="{% url 'restore-list' file.id %}">{% csrf_token %}
-            <button class="btn quiet" type="submit"><svg class="i sm"><use href="#i-restore"/></svg>Restore</button>
+
+    {% if deleted_notes %}
+    <div class="frame-settings-card">
+      {% for file in deleted_notes %}
+      <div class="frame-settings-row">
+        <div class="frame-settings-row-copy">
+          <div class="frame-settings-row-label">
+            <svg class="i sm" aria-hidden="true"><use href="#i-note"/></svg>
+            <span>{{ file.name|stripsuffix:".md" }}</span>
+            <span class="frame-settings-pill">Note</span>
+          </div>
+          <p class="frame-settings-row-desc">{% if file.folder %}{{ file.folder.path }} · {% endif %}Deleted {{ file.deleted_at|changed:"mid" }}</p>
+        </div>
+        <div class="frame-settings-row-control">
+          <form method="post" action="{% url 'restore-note' file.id %}" class="settings-row-actions">{% csrf_token %}
+            <button class="btn quiet sm" type="submit"><svg class="i sm" aria-hidden="true"><use href="#i-restore"/></svg>Restore</button>
           </form>
-        </li>
-      {% endfor %}</ul>
+        </div>
+      </div>
+      {% endfor %}
     </div>
-  {% endif %}
-  {% if not deleted and not deleted_notes %}
-    <p class="empty">Nothing deleted recently.</p>
-  {% endif %}
+    {% endif %}
+
+    {% if deleted %}
+    <div class="frame-settings-card">
+      {% for file in deleted %}
+      <div class="frame-settings-row">
+        <div class="frame-settings-row-copy">
+          <div class="frame-settings-row-label">
+            <svg class="i sm" aria-hidden="true"><use href="#i-list"/></svg>
+            <span>{{ file.name|stripsuffix:".list" }}</span>
+            <span class="frame-settings-pill frame-settings-pill-teal">List</span>
+          </div>
+          <p class="frame-settings-row-desc">{% if file.folder %}{{ file.folder.path }} · {% endif %}Deleted {{ file.deleted_at|changed:"mid" }}</p>
+        </div>
+        <div class="frame-settings-row-control">
+          <form method="post" action="{% url 'restore-list' file.id %}" class="settings-row-actions">{% csrf_token %}
+            <button class="btn quiet sm" type="submit"><svg class="i sm" aria-hidden="true"><use href="#i-restore"/></svg>Restore</button>
+          </form>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% endif %}
+
+    {% if not deleted and not deleted_notes %}
+    <div class="frame-settings-card">
+      <div class="frame-settings-row">
+        <div class="frame-settings-row-copy">
+          <p class="frame-settings-row-desc">Nothing deleted recently.</p>
+        </div>
+      </div>
+    </div>
+    {% endif %}
+  </section>
 {% endblock %}

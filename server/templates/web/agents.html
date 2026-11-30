@@ -1,64 +1,80 @@
-{% extends "base.html" %}
-{% block title %}Agents · vJournal{% endblock %}
-{% block topbar %}
-  <div class="topbar">
-    <a class="round" href="{% url 'home' %}" data-back aria-label="Back"><svg class="i"><use href="#i-back"/></svg></a>
-    <span class="title">Agents</span>
-    <span class="round ghost" aria-hidden="true"></span>
-  </div>
-{% endblock %}
-{% block content %}
-  <div class="page-head">
-    <h1>Agents</h1>
-    <p class="muted">An agent works on your lists for you, like vHub's kitchen screen, a script, or a Claude session. It sees and edits the lists you can, but it can't share, move or delete them, and its changes show as its own. Each has its own token, so you can revoke one without the others.</p>
-  </div>
-
+{% extends "web/settings/_base.html" %}
+{% block settings_title %}Agents{% endblock %}
+{% block settings_content %}
   {% if refused %}
-    <p class="empty">An agent can't have agents of its own.</p>
-  {% else %}
-    {% if new_token %}
-      <div class="section">
-        <span class="label">Token for {{ new_token_agent.first_name }}</span>
-        <div class="card stack" style="padding:16px">
-          <p style="margin:0">Copy it now. It isn't shown again.</p>
-          <input type="text" readonly value="{{ new_token }}" onclick="this.select()" aria-label="Token for {{ new_token_agent.first_name }}" style="font-family:var(--font-mono)" data-new-token>
-          <p class="muted" style="margin:0">Send it as <code>Authorization: Bearer …</code> to <code>{{ api_base }}</code>.</p>
+    <section class="frame-settings-section">
+      <div class="frame-settings-card">
+        <div class="frame-settings-row">
+          <div class="frame-settings-row-copy">
+            <p class="frame-settings-row-desc">An agent can't have agents of its own.</p>
+          </div>
         </div>
       </div>
+    </section>
+  {% else %}
+    {% if new_token %}
+    <section class="frame-settings-section">
+      <div class="frame-settings-section-head">
+        <h2>Token for {{ new_token_agent.first_name }}</h2>
+        <p>Copy it now. It isn't shown again.</p>
+      </div>
+      <div class="frame-settings-card">
+        <div class="frame-settings-row">
+          <div class="frame-settings-row-copy">
+            <input type="text" readonly value="{{ new_token }}" onclick="this.select()" aria-label="Token for {{ new_token_agent.first_name }}" class="frame-settings-code" style="width:100%" data-new-token>
+            <p class="frame-settings-row-desc">Send it as <code>Authorization: Bearer …</code> to <code>{{ api_base }}</code>.</p>
+          </div>
+          <div class="frame-settings-row-control">
+            <button type="button" class="btn quiet sm" data-copy="{{ new_token }}"><svg class="i sm" aria-hidden="true"><use href="#i-copy"/></svg><span data-copy-label>Copy</span></button>
+          </div>
+        </div>
+      </div>
+    </section>
     {% endif %}
-    {% if row_error %}<p class="muted" role="alert" style="padding:0 4px;color:var(--danger)">{{ row_error }}</p>{% endif %}
-    {% if deleted %}<p class="muted" role="status" style="padding:0 4px">{{ deleted }} is deleted, and its token no longer works.</p>{% endif %}
 
-    <div class="section">
-      <span class="label">Your agents</span>
-      {% if agents %}
-        <ul class="plain card">{% for agent in agents %}
-          <li class="row-link">
-            <span class="badge"><svg class="i sm"><use href="#i-sliders"/></svg></span>
-            <span class="text"><span class="title">{{ agent.first_name }}</span><span class="meta">{% if agent.last_used_at %}Last used {{ agent.last_used_at|timesince }} ago{% else %}Not used yet{% endif %}</span></span>
-            <form method="post">{% csrf_token %}<input type="hidden" name="agent" value="{{ agent.pk }}"><input type="hidden" name="name" value="{{ agent.first_name }}">
-              <button class="btn quiet" type="submit" name="op" value="rename" onclick="const n = prompt('New name for {{ agent.first_name|escapejs }}', this.form.name.value); if (n === null || !n.trim()) return false; this.form.name.value = n;">Rename</button>
-              <button class="btn quiet" type="submit" name="op" value="reissue" onclick="return confirm('Make a new token for {{ agent.first_name|escapejs }}? The old one stops working.')">New token</button>
-              <button class="btn danger" type="submit" name="op" value="delete" onclick="return confirm('Delete {{ agent.first_name|escapejs }}? Its token stops working.')">Delete</button>
-            </form>
-          </li>
-        {% endfor %}</ul>
-      {% else %}
-        <p class="empty">No agents yet.</p>
-      {% endif %}
-    </div>
+    {% if row_error %}<p class="error" role="alert" style="margin:0;padding:0 4px">{{ row_error }}</p>{% endif %}
+    {% if deleted %}<p class="muted" role="status" style="margin:0;padding:0 4px">{{ deleted }} is deleted, and its token no longer works.</p>{% endif %}
 
-    <div class="section">
-      <span class="label">Add an agent</span>
-      <form class="card stack" style="padding:16px" method="post">
-        {% csrf_token %}
-        <input type="hidden" name="op" value="create">
-        <label class="field"><span>Name</span>
-          <input type="text" name="name" placeholder="vHub" required maxlength="100" autocomplete="off">
-        </label>
-        {% if error %}<p class="muted" role="alert" style="margin:0;color:var(--danger)">{{ error }}</p>{% endif %}
-        <button class="btn" type="submit"><svg class="i"><use href="#i-plus"/></svg>Add agent</button>
-      </form>
-    </div>
+    <section class="frame-settings-section">
+      <div class="frame-settings-section-head">
+        <h2>Agents</h2>
+        <p>An agent works on your lists for you, like vHub's kitchen screen, a script, or a Claude session. It sees and edits the lists you can, but can't share, move or delete them.</p>
+      </div>
+      <div class="frame-settings-card">
+        {% if agents %}
+          {% for agent in agents %}
+          <div class="frame-settings-row">
+            <div class="frame-settings-row-copy">
+              <div class="frame-settings-row-label">{{ agent.first_name }}</div>
+              <p class="frame-settings-row-desc">{% if agent.last_used_at %}Last used {{ agent.last_used_at|timesince }} ago{% else %}Not used yet{% endif %}</p>
+            </div>
+            <div class="frame-settings-row-control">
+              <form method="post" class="settings-row-actions">{% csrf_token %}<input type="hidden" name="agent" value="{{ agent.pk }}"><input type="hidden" name="name" value="{{ agent.first_name }}">
+                <button class="btn quiet sm" type="submit" name="op" value="rename" onclick="const n = prompt('New name for {{ agent.first_name|escapejs }}', this.form.name.value); if (n === null || !n.trim()) return false; this.form.name.value = n;">Rename</button>
+                <button class="btn quiet sm" type="submit" name="op" value="reissue" onclick="return confirm('Make a new token for {{ agent.first_name|escapejs }}? The old one stops working.')">New token</button>
+                <button class="btn danger icon-sm" type="submit" name="op" value="delete" aria-label="Delete {{ agent.first_name }}" title="Delete {{ agent.first_name }}" onclick="return confirm('Delete {{ agent.first_name|escapejs }}? Its token stops working.')"><svg class="i sm" aria-hidden="true"><use href="#i-trash"/></svg></button>
+              </form>
+            </div>
+          </div>
+          {% endfor %}
+        {% else %}
+          <div class="frame-settings-row">
+            <div class="frame-settings-row-copy">
+              <p class="frame-settings-row-desc">No agents yet.</p>
+            </div>
+          </div>
+        {% endif %}
+
+        <div class="frame-settings-card-foot">
+          <form class="settings-inline-form" method="post">
+            {% csrf_token %}
+            <input type="hidden" name="op" value="create">
+            <input type="text" name="name" placeholder="New agent name (e.g. vHub)" aria-label="Agent name" required maxlength="100" autocomplete="off">
+            <button class="btn sm" type="submit"><svg class="i sm" aria-hidden="true"><use href="#i-plus"/></svg>Add agent</button>
+          </form>
+          {% if error %}<p class="error" role="alert" style="margin:0;width:100%">{{ error }}</p>{% endif %}
+        </div>
+      </div>
+    </section>
   {% endif %}
 {% endblock %}

@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import agents, live, pwa, views
+from . import agents, live, pwa, settings_views, views
 
 urlpatterns = [
     path("", views.home, name="home"),
@@ -11,6 +11,18 @@ urlpatterns = [
     path("add", views.receive, name="receive"),
     path("add/share", views.receive_share, name="receive-share"),
     path("tags/", views.tags, name="tags"),
+    path("settings/", settings_views.settings_general, name="settings"),
+    path("settings/connections/", settings_views.settings_connections, name="settings-connections"),
+    path(
+        "settings/connections/devices/<uuid:device_id>/revoke/",
+        settings_views.revoke_device,
+        name="revoke-device",
+    ),
+    path(
+        "settings/connections/oauth/<int:app_id>/revoke/",
+        settings_views.revoke_oauth_app,
+        name="revoke-oauth-app",
+    ),
     path("pins/", views.pins_page, name="pins"),
     path("agents/", agents.agents_page, name="agents"),
     path("pin/<uuid:file_id>", views.toggle_pin, name="toggle-pin"),

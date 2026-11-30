@@ -214,6 +214,8 @@
   // Opened from the switcher: keep the keyboard flowing into the editor.
   let focusEditor = $state(false);
   let settings = $state(false);
+  let settingsTab = $state<'general' | 'sync'>('general');
+  let foldersSaved = $state(false);
   let picks = $state('');
   let allFolders = $state(true);
   let session = 0;
@@ -245,6 +247,8 @@
   /** The rest of this tab, as the empty search does: newest edit first. */
   function showMore() {
     flushSave();
+    settings = false;
+    account = false;
     file = null;
     browse = tab;
     filters = {
@@ -281,6 +285,8 @@
   /** Back to the home screen. Unsaved text stays in its draft. */
   function home() {
     flushSave();
+    settings = false;
+    account = false;
     file = null;
     browse = null;
     filters = { ...NO_FILTERS };
@@ -291,6 +297,21 @@
     backlinks = [];
     loading = false;
     drawer = false;
+  }
+  function openSettings(nextTab: 'general' | 'sync' = 'general') {
+    flushSave();
+    account = false;
+    file = null;
+    browse = null;
+    opening++;
+    note = null;
+    buffer = '';
+    backlinks = [];
+    loading = false;
+    drawer = false;
+    settingsTab = nextTab;
+    foldersSaved = false;
+    settings = true;
   }
   /** Back from a note or a file: to the results or the home screen it was
    * opened from, which opening it left as they were. */
@@ -539,6 +560,8 @@
   /** An image or a PDF: its preview, its tags, and the notes it's in. */
   async function openFile(entry: Entry) {
     flushSave();
+    settings = false;
+    account = false;
     drawer = false;
     switcher = false;
     note = null;
@@ -580,6 +603,8 @@
   async function open(entry: Entry, focus = false) {
     if (entry.kind === 'attachment') return void openFile(entry);
     flushSave();
+    settings = false;
+    account = false;
     file = null;
     focusEditor = focus;
     drawer = false;
@@ -851,12 +876,17 @@
                 .filter(Boolean),
         },
       });
-      settings = false;
+      foldersSaved = true;
       syncState = requested(syncState);
       await refresh();
     } catch (cause) {
       error = describe(cause);
     }
+  }
+  function closeAccountOnOutsideClick(event: MouseEvent) {
+    if (!account) return;
+    const target = event.target as Element | null;
+    if (!target?.closest('.frame-account-menu')) account = false;
   }
   function shortcut(event: KeyboardEvent) {
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
@@ -869,9 +899,12 @@
       flushSave();
     }
     if (event.key === 'Escape') {
+      if (account) {
+        account = false;
+        return;
+      }
       if (!note && !switcher) query = '';
       switcher = false;
-      settings = false;
       drawer = false;
     }
   }
@@ -1042,7 +1075,11 @@
     content="Local-first notes. Ordinary files."
   /></svelte:head
 >
-<svelte:window onkeydown={shortcut} onbeforeunload={beforeUnload} />
+<svelte:window
+  onkeydown={shortcut}
+  onclick={closeAccountOnOutsideClick}
+  onbeforeunload={beforeUnload}
+/>
 
 {#snippet hills()}
   <svg
@@ -1335,123 +1372,183 @@
           onclick={() => (drawer = false)}><Icon name="close" /></button
         >
       </div>
-      <label class="frame-search"
-        ><Icon name="search" size="sm" /><input
-          type="search"
-          bind:value={filter}
-          aria-label="Filter notes and lists"
-          placeholder="Filter notes and lists"
-          autocomplete="off"
-        /></label
-      >
-      <div class="frame-places">
-        <button
-          class="frame-link"
-          aria-current={!note && !conflictOnly && !browse ? 'page' : undefined}
-          onclick={() => {
-            conflictOnly = false;
-            home();
-          }}
-          ><Icon name="home" size="sm" /><span class="name">Home</span></button
+      <div class="frame-sidebar-scroll">
+        <label class="frame-search"
+          ><Icon name="search" size="sm" /><input
+            type="search"
+            bind:value={filter}
+            aria-label="Filter notes and lists"
+            placeholder="Filter notes and lists"
+            autocomplete="off"
+          /></label
         >
-        <button class="frame-link" onclick={openToday}
-          ><Icon name="calendar" size="sm" /><span class="name">Today</span
-          ></button
-        >
-        <button
-          class="frame-link"
-          aria-current={browse === 'notes' && !note ? 'page' : undefined}
-          onclick={() => browseTab('notes')}
-          ><Icon name="note" size="sm" /><span class="name">Notes</span></button
-        >
-        <button
-          class="frame-link"
-          aria-current={browse === 'lists' && !note ? 'page' : undefined}
-          onclick={() => browseTab('lists')}
-          ><Icon name="list" size="sm" /><span class="name">Lists</span></button
-        >
-        <button class="frame-link" onclick={find}
-          ><Icon name="search" size="sm" /><span class="name">Find a note</span
-          ><span class="frame-count frame-pinned-only">Ctrl K</span></button
-        >
-        {#if conflicts.length || conflictOnly}<button
+        <div class="frame-places">
+          <button
             class="frame-link"
-            aria-current={conflictOnly ? 'page' : undefined}
-            onclick={() => (conflictOnly = !conflictOnly)}
-            ><Icon name="alert" size="sm" tone="copper" /><span class="name"
-              >Conflicts</span
-            ><span class="frame-count">{conflicts.length}</span></button
-          >{/if}
-      </div>
-      {#if conflictOnly}
-        <div class="frame-section">
-          <span class="label">Conflict copies</span>
-          <Tree
-            tree={conflictTree}
-            selected={note?.path ?? ''}
-            expand
-            onopen={(entry) => void open(entry)}
-          />
-        </div>
-      {:else}
-        {#if sidebarPins.length && !filter}<details class="frame-section" open>
-            <summary>Pinned</summary>
-            {#each sidebarPins as tile (tile.key)}<button
-                class="frame-link"
-                aria-current={note?.path === tile.entry?.path
-                  ? 'page'
-                  : undefined}
-                onclick={() => void openTile(tile)}
-                ><Icon
-                  name={tile.kind}
-                  size="sm"
-                  tone={tile.kind === 'list' ? 'teal' : undefined}
-                /><span class="name">{tile.title}</span></button
-              >{/each}
-          </details>{/if}
-        <details class="frame-section" open>
-          <summary>Recent</summary>
-          {#if !recent.files.length}<p class="muted empty-tab">
-              {filter ? 'Nothing matches.' : 'No notes or lists yet.'}
-            </p>{/if}
-          <Tree
-            tree={recent}
-            selected={note?.path ?? ''}
-            onopen={(entry) => void open(entry)}
-          />
-          {#if recentHasMore}<button
-              class="frame-link frame-add"
-              onclick={() => browseTab('notes')}>Show more</button
+            aria-current={!note && !file && !conflictOnly && !browse && !settings ? 'page' : undefined}
+            onclick={() => {
+              conflictOnly = false;
+              home();
+            }}
+            ><Icon name="home" size="sm" /><span class="name">Home</span></button
+          >
+          <button class="frame-link" onclick={openToday}
+            ><Icon name="calendar" size="sm" /><span class="name">Today</span
+            ></button
+          >
+          <button
+            class="frame-link"
+            aria-current={browse === 'notes' && !note && !settings ? 'page' : undefined}
+            onclick={() => browseTab('notes')}
+            ><Icon name="note" size="sm" /><span class="name">Notes</span></button
+          >
+          <button
+            class="frame-link"
+            aria-current={browse === 'lists' && !note && !settings ? 'page' : undefined}
+            onclick={() => browseTab('lists')}
+            ><Icon name="list" size="sm" /><span class="name">Lists</span></button
+          >
+          <button class="frame-link" onclick={find}
+            ><Icon name="search" size="sm" /><span class="name">Find a note</span
+            ><span class="frame-count frame-pinned-only">Ctrl K</span></button
+          >
+          {#if conflicts.length || conflictOnly}<button
+              class="frame-link"
+              aria-current={conflictOnly ? 'page' : undefined}
+              onclick={() => (conflictOnly = !conflictOnly)}
+              ><Icon name="alert" size="sm" tone="copper" /><span class="name"
+                >Conflicts</span
+              ><span class="frame-count">{conflicts.length}</span></button
             >{/if}
-        </details>
-        <details class="frame-section" open>
-          <summary>Shared</summary>
-          {#if !sharedTree.children.length && !sharedTree.files.length}<p
-              class="muted empty-tab"
-            >
-              {filter ? 'Nothing matches.' : "Nothing's shared with you yet."}
-            </p>{/if}
-          <Tree
-            tree={sharedTree}
-            selected={note?.path ?? ''}
-            expand={!!filter}
-            onopen={(entry) => void open(entry)}
-          />
-        </details>
-      {/if}
+        </div>
+        {#if conflictOnly}
+          <div class="frame-section">
+            <span class="label">Conflict copies</span>
+            <Tree
+              tree={conflictTree}
+              selected={note?.path ?? ''}
+              expand
+              onopen={(entry) => void open(entry)}
+            />
+          </div>
+        {:else}
+          {#if sidebarPins.length && !filter}<details class="frame-section" open>
+              <summary>Pinned</summary>
+              {#each sidebarPins as tile (tile.key)}<button
+                  class="frame-link"
+                  aria-current={note?.path === tile.entry?.path
+                    ? 'page'
+                    : undefined}
+                  onclick={() => void openTile(tile)}
+                  ><Icon
+                    name={tile.kind}
+                    size="sm"
+                    tone={tile.kind === 'list' ? 'teal' : undefined}
+                  /><span class="name">{tile.title}</span></button
+                >{/each}
+            </details>{/if}
+          <details class="frame-section" open>
+            <summary>Recent</summary>
+            {#if !recent.files.length}<p class="muted empty-tab">
+                {filter ? 'Nothing matches.' : 'No notes or lists yet.'}
+              </p>{/if}
+            <Tree
+              tree={recent}
+              selected={note?.path ?? ''}
+              onopen={(entry) => void open(entry)}
+            />
+            {#if recentHasMore}<button
+                class="frame-link frame-add"
+                onclick={() => browseTab('notes')}>Show more</button
+              >{/if}
+          </details>
+          <details class="frame-section" open>
+            <summary>Shared</summary>
+            {#if !sharedTree.children.length && !sharedTree.files.length}<p
+                class="muted empty-tab"
+              >
+                {filter ? 'Nothing matches.' : "Nothing's shared with you yet."}
+              </p>{/if}
+            <Tree
+              tree={sharedTree}
+              selected={note?.path ?? ''}
+              expand={!!filter}
+              onopen={(entry) => void open(entry)}
+            />
+          </details>
+        {/if}
+      </div>
       <div class="frame-account">
-        <button
-          aria-label="Sync and settings"
-          title={syncInfo.detail
-            ? `${syncInfo.text}: ${syncInfo.detail}`
-            : undefined}
-          onclick={() => (account = true)}
-          ><span class="live-dot {syncInfo.dot}"></span><span class="name"
-            >{demo
-              ? 'Browser demo'
-              : connectedVault.split(/[\\/]/).at(-1) || 'Your vault'}</span
-          ><Icon name="more-h" size="sm" /></button
-        >
+        <div class="frame-account-menu" class:frame-popover-open={account}>
+          <div class="frame-popover" role="menu" aria-label="Sync and settings">
+            <div class="frame-popover-head">
+              <div class="frame-popover-name">
+                {demo
+                  ? 'Browser demo'
+                  : connectedVault.split(/[\\/]/).at(-1) || 'Your vault'}
+              </div>
+              <div class="frame-popover-sub" title={syncInfo.detail}>
+                <span class="live-dot {syncInfo.dot}"></span>
+                <span>{syncInfo.text} · {status.files} {status.files === 1 ? 'note' : 'notes'}</span>
+              </div>
+            </div>
+            <button
+              type="button"
+              class="frame-popover-item"
+              role="menuitem"
+              title={syncInfo.detail}
+              onclick={() => {
+                account = false;
+                void sync();
+              }}
+            >
+              <Icon name="refresh" size="sm" />
+              <span>Sync now</span>
+            </button>
+            <button
+              type="button"
+              class="frame-popover-item"
+              class:frame-popover-active={settings}
+              role="menuitem"
+              onclick={() => openSettings('general')}
+            >
+              <Icon name="settings" size="sm" />
+              <span>Settings</span>
+            </button>
+            <div class="frame-theme-switch" role="group" aria-label="Theme">
+              {#each THEME_CHOICES as choice (choice.id)}<button
+                  type="button"
+                  aria-pressed={theme === choice.id}
+                  onclick={() => chooseTheme(choice.id)}
+                >
+                  <Icon
+                    name={choice.id === 'system'
+                      ? 'monitor'
+                      : choice.id === 'light'
+                        ? 'sun'
+                        : 'moon'}
+                    size="sm"
+                  /><span>{choice.label}</span></button
+                >{/each}
+            </div>
+          </div>
+          <button
+            type="button"
+            class="frame-account-trigger"
+            aria-label="Sync and settings"
+            aria-haspopup="menu"
+            aria-expanded={account}
+            title={syncInfo.detail
+              ? `${syncInfo.text}: ${syncInfo.detail}`
+              : undefined}
+            onclick={() => (account = !account)}
+            ><span class="live-dot {syncInfo.dot}"></span><span class="frame-account-name"
+              >{demo
+                ? 'Browser demo'
+                : connectedVault.split(/[\\/]/).at(-1) || 'Your vault'}</span
+            ><Icon name="more-h" size="sm" /></button
+          >
+        </div>
       </div>
     </nav>
     <div
@@ -1749,6 +1846,276 @@
               </p>{/if}
           </section>
         </main>
+      {:else if settings}
+        <main class="main main-settings">
+          {@render messages()}
+          <div class="frame-settings">
+            <header class="frame-settings-head">
+              <div>
+                <h1 class="frame-settings-title">Settings</h1>
+                <p class="frame-settings-kicker">
+                  Manage appearance, home shortcuts, and local vault sync.
+                </p>
+              </div>
+              <button
+                type="button"
+                class="btn quiet sm"
+                onclick={() => (settings = false)}>Done</button
+              >
+            </header>
+
+            <div class="frame-settings-layout">
+              <nav class="frame-settings-rail" aria-label="Settings sections">
+                <button
+                  type="button"
+                  class="frame-settings-rail-link"
+                  aria-current={settingsTab === 'general' ? 'page' : undefined}
+                  onclick={() => (settingsTab = 'general')}
+                  ><Icon name="user" size="sm" /><span>General</span></button
+                >
+                <button
+                  type="button"
+                  class="frame-settings-rail-link"
+                  aria-current={settingsTab === 'sync' ? 'page' : undefined}
+                  onclick={() => (settingsTab = 'sync')}
+                  ><Icon name="cloud" size="sm" /><span>Sync</span></button
+                >
+              </nav>
+
+              <div class="frame-settings-body">
+                {#if settingsTab === 'general'}
+                  <section class="frame-settings-section">
+                    <div class="frame-settings-section-head">
+                      <h2>Appearance</h2>
+                      <p>Theme preference for this window.</p>
+                    </div>
+                    <div class="frame-settings-card">
+                      <div class="frame-settings-row">
+                        <div class="frame-settings-row-copy">
+                          <div class="frame-settings-row-label">Theme</div>
+                          <p class="frame-settings-row-desc">
+                            Synced with the quick toggle in your sidebar account menu.
+                          </p>
+                        </div>
+                        <div class="frame-settings-row-control">
+                          <div
+                            class="frame-theme-switch frame-theme-inline"
+                            role="group"
+                            aria-label="Theme"
+                          >
+                            {#each THEME_CHOICES as choice (choice.id)}<button
+                                type="button"
+                                aria-pressed={theme === choice.id}
+                                onclick={() => chooseTheme(choice.id)}
+                              >
+                                <Icon
+                                  name={choice.id === 'system'
+                                    ? 'monitor'
+                                    : choice.id === 'light'
+                                      ? 'sun'
+                                      : 'moon'}
+                                  size="sm"
+                                /><span>{choice.label}</span></button
+                              >{/each}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </section>
+
+                  <section class="frame-settings-section">
+                    <div class="frame-settings-section-head">
+                      <h2>Home pins</h2>
+                      <p>
+                        Shortcuts shown on your Home screen in this order, synced with the web app.
+                      </p>
+                    </div>
+                    <div class="frame-settings-card">
+                      <div class="frame-settings-row">
+                        <div class="frame-settings-row-copy">
+                          <div class="frame-settings-row-label">Today's note</div>
+                          <p class="frame-settings-row-desc">
+                            Show today's daily note as a shortcut on Home.
+                          </p>
+                        </div>
+                        <div class="frame-settings-row-control">
+                          <label class="check">
+                            <input
+                              type="checkbox"
+                              checked={homePins.includes(TODAY)}
+                              onchange={() =>
+                                void setPins(
+                                  homePins.includes(TODAY)
+                                    ? togglePin(homePins, TODAY)
+                                    : [TODAY, ...homePins],
+                                )}
+                            />
+                            <span>Pinned</span>
+                          </label>
+                        </div>
+                      </div>
+
+                      {#if homeTiles.length}
+                        {#each homeTiles as tile, i (tile.key)}
+                          <div class="frame-settings-row">
+                            <div class="frame-settings-row-copy">
+                              <div class="frame-settings-row-label">
+                                <Icon
+                                  name={tile.kind === 'today' ? 'calendar' : tile.kind}
+                                  size="sm"
+                                />
+                                <span>{tile.title}</span>
+                              </div>
+                            </div>
+                            <div class="frame-settings-row-control">
+                              <button
+                                type="button"
+                                class="btn quiet icon-sm"
+                                aria-label="Move {tile.title} up"
+                                title="Move up"
+                                disabled={i === 0}
+                                onclick={() => void setPins(movePin(homePins, tile.key, -1))}
+                                ><Icon name="up" size="sm" /></button
+                              >
+                              <button
+                                type="button"
+                                class="btn quiet icon-sm"
+                                aria-label="Move {tile.title} down"
+                                title="Move down"
+                                disabled={i === homeTiles.length - 1}
+                                onclick={() => void setPins(movePin(homePins, tile.key, 1))}
+                                ><Icon name="down" size="sm" /></button
+                              >
+                              <button
+                                type="button"
+                                class="btn danger icon-sm"
+                                aria-label="Unpin {tile.title}"
+                                title="Unpin"
+                                onclick={() => void setPins(togglePin(homePins, tile.key))}
+                                ><Icon name="close" size="sm" /></button
+                              >
+                            </div>
+                          </div>
+                        {/each}
+                      {:else}
+                        <div class="frame-settings-row">
+                          <div class="frame-settings-row-copy">
+                            <p class="frame-settings-row-desc">
+                              Nothing pinned. Pin a note or a list with the pin button at its top.
+                            </p>
+                          </div>
+                        </div>
+                      {/if}
+                    </div>
+                  </section>
+                {:else}
+                  <div class="frame-settings-metrics">
+                    <div class="frame-settings-metric">
+                      <div class="frame-settings-metric-label">Status</div>
+                      <div class="frame-settings-metric-value">
+                        <span class="live-dot {syncInfo.dot}" style="display:inline-block;margin-right:6px;"></span>{syncInfo.text}
+                      </div>
+                      {#if syncInfo.detail}
+                        <div class="frame-settings-metric-sub">{syncInfo.detail}</div>
+                      {/if}
+                    </div>
+                    <div class="frame-settings-metric">
+                      <div class="frame-settings-metric-label">Notes</div>
+                      <div class="frame-settings-metric-value">{status.files}</div>
+                      <div class="frame-settings-metric-sub">
+                        {status.metadata_only} not downloaded
+                      </div>
+                    </div>
+                    <div class="frame-settings-metric">
+                      <div class="frame-settings-metric-label">Queue / Conflicts</div>
+                      <div class="frame-settings-metric-value">
+                        {status.queued} / {status.conflicts}
+                      </div>
+                      <div class="frame-settings-metric-sub">
+                        {status.queued || status.conflicts ? 'Needs attention' : 'Everything clean'}
+                      </div>
+                    </div>
+                  </div>
+
+                  <section class="frame-settings-section">
+                    <div class="frame-settings-section-head">
+                      <h2>Local vault &amp; downloads</h2>
+                      <p>Choose which folders stay downloaded offline on this device.</p>
+                    </div>
+                    <div class="frame-settings-card">
+                      <div class="frame-settings-row">
+                        <div class="frame-settings-row-copy">
+                          <div class="frame-settings-row-label">Vault folder</div>
+                          <p class="frame-settings-row-desc">
+                            {demo ? 'In this page only' : connectedVault}
+                          </p>
+                        </div>
+                        <div class="frame-settings-row-control">
+                          <button
+                            type="button"
+                            class="btn quiet sm"
+                            onclick={() => void sync()}
+                            ><Icon name="refresh" size="sm" />Sync now</button
+                          >
+                          <button
+                            type="button"
+                            class="btn quiet sm"
+                            onclick={() => void connect()}>Reconnect</button
+                          >
+                        </div>
+                      </div>
+
+                      <div class="frame-settings-row">
+                        <div class="frame-settings-row-copy">
+                          <div class="frame-settings-row-label">Download every folder</div>
+                          <p class="frame-settings-row-desc">
+                            Uncheck to sync only specific folders. Other notes remain searchable by title and download when opened.
+                          </p>
+                        </div>
+                        <div class="frame-settings-row-control">
+                          <label class="check">
+                            <input
+                              type="checkbox"
+                              bind:checked={allFolders}
+                              onchange={() => (foldersSaved = false)}
+                            />
+                            <span>Every folder</span>
+                          </label>
+                        </div>
+                      </div>
+
+                      {#if !allFolders}
+                        <div class="frame-settings-row-stack">
+                          <label class="field">
+                            <span>Only download these folders (one per line)</span>
+                            <textarea
+                              class="input"
+                              bind:value={picks}
+                              oninput={() => (foldersSaved = false)}
+                              rows="4"
+                              placeholder="Daily&#10;Projects"
+                            ></textarea>
+                          </label>
+                        </div>
+                      {/if}
+
+                      <div class="frame-settings-card-foot">
+                        {#if foldersSaved}
+                          <span class="frame-settings-pill frame-settings-pill-success">Saved</span>
+                        {/if}
+                        <button
+                          type="button"
+                          class="btn sm"
+                          onclick={() => void applyFolders()}>Save folder policy</button
+                        >
+                      </div>
+                    </div>
+                  </section>
+                {/if}
+              </div>
+            </div>
+          </div>
+        </main>
       {:else}
         <div class="scene home-scene" class:searching={viewing}>
           {#if !viewing}{@render hills()}{/if}
@@ -1903,133 +2270,6 @@
       >
     </form>
   </dialog>{/if}
-{#if account}<dialog
-    class="sheet"
-    use:modal
-    oncancel={() => (account = false)}
-    onclick={(event) => {
-      if (event.target === event.currentTarget) account = false;
-    }}
-    aria-label="Sync and settings"
-  >
-    <p class="sheet-title">
-      {demo
-        ? 'Browser demo'
-        : connectedVault.split(/[\\/]/).at(-1) || 'Your vault'}
-    </p>
-    <div class="theme-switch" role="group" aria-label="Theme">
-      {#each THEME_CHOICES as choice (choice.id)}<button
-          type="button"
-          aria-pressed={theme === choice.id}
-          onclick={() => chooseTheme(choice.id)}>{choice.label}</button
-        >{/each}
-    </div>
-    <div class="sheet-actions">
-      <button
-        class="btn quiet"
-        title={syncInfo.detail}
-        onclick={() => {
-          account = false;
-          void sync();
-        }}><span class="live-dot {syncInfo.dot}"></span>{syncInfo.text}</button
-      >
-      <button
-        class="btn quiet"
-        onclick={() => {
-          account = false;
-          settings = true;
-        }}><Icon name="sliders" />Sync settings</button
-      >
-    </div>
-  </dialog>{/if}
-{#if settings}<dialog
-    class="sheet"
-    use:modal
-    oncancel={() => (settings = false)}
-    onclick={(event) => {
-      if (event.target === event.currentTarget) settings = false;
-    }}
-    aria-label="Sync settings"
-  >
-    <p class="sheet-title">Sync settings</p>
-    <dl class="props">
-      <dt>Status</dt>
-      <dd>
-        {syncInfo.text}{#if syncInfo.detail}<span class="muted status-detail"
-            >{syncInfo.detail}</span
-          >{/if}
-      </dd>
-      <dt>Notes</dt>
-      <dd>{status.files} ({status.metadata_only} not downloaded)</dd>
-      <dt>Waiting to upload</dt>
-      <dd>{status.queued}</dd>
-      <dt>Conflicts</dt>
-      <dd>{status.conflicts}</dd>
-      <dt>Vault</dt>
-      <dd>{demo ? 'In this page only' : connectedVault}</dd>
-    </dl>
-    <p class="label">Home</p>
-    <label class="check"
-      ><input
-        type="checkbox"
-        checked={homePins.includes(TODAY)}
-        onchange={() =>
-          void setPins(
-            homePins.includes(TODAY)
-              ? togglePin(homePins, TODAY)
-              : [TODAY, ...homePins],
-          )}
-      /> Pin today's note</label
-    >
-    {#if homeTiles.length}<ul class="plain pins">
-        {#each homeTiles as tile, i (tile.key)}<li>
-            <Icon
-              name={tile.kind === 'today' ? 'calendar' : tile.kind}
-              size="sm"
-            /><span class="name">{tile.title}</span><button
-              class="round ghost"
-              aria-label="Move {tile.title} up"
-              disabled={i === 0}
-              onclick={() => void setPins(movePin(homePins, tile.key, -1))}
-              ><Icon name="chevron-down" size="sm" /></button
-            ><button
-              class="round ghost"
-              aria-label="Move {tile.title} down"
-              disabled={i === homeTiles.length - 1}
-              onclick={() => void setPins(movePin(homePins, tile.key, 1))}
-              ><Icon name="chevron-down" size="sm" /></button
-            ><button
-              class="round ghost"
-              aria-label="Unpin {tile.title}"
-              onclick={() => void setPins(togglePin(homePins, tile.key))}
-              ><Icon name="close" size="sm" /></button
-            >
-          </li>{/each}
-      </ul>{:else}<p class="muted">
-        Nothing pinned. Pin a note or a list with the pin button at its top.
-      </p>{/if}
-    <p class="label">Download</p>
-    <label class="check"
-      ><input type="checkbox" bind:checked={allFolders} /> Every folder</label
-    >
-    <label class="field"
-      ><span
-        >Or only these folders, one per line. Other notes stay findable by title
-        and download when opened.</span
-      ><textarea
-        class="input"
-        bind:value={picks}
-        disabled={allFolders}
-        rows="4"
-        placeholder="Daily&#10;Projects"></textarea></label
-    >
-    <div class="sheet-actions">
-      <button class="btn quiet" onclick={() => void connect()}>Reconnect</button
-      ><button class="btn quiet" onclick={() => (settings = false)}
-        >Cancel</button
-      ><button class="btn" onclick={() => void applyFolders()}>Save</button>
-    </div>
-  </dialog>{/if}
 
 <style>
   .solo {
@@ -2059,30 +2299,6 @@
   }
   .solo-card .messages {
     width: 100%;
-  }
-  .pins {
-    display: grid;
-    gap: 2px;
-    margin: 0;
-  }
-  .pins li {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-  .pins .name {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .pins button:disabled {
-    opacity: 0.3;
-  }
-  /* The first chevron points up. */
-  .pins li button:first-of-type :global(svg) {
-    transform: rotate(180deg);
   }
   .starting {
     display: flex;
