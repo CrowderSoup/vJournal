@@ -1385,12 +1385,19 @@
         <div class="frame-places">
           <button
             class="frame-link"
-            aria-current={!note && !file && !conflictOnly && !browse && !settings ? 'page' : undefined}
+            aria-current={!note &&
+            !file &&
+            !conflictOnly &&
+            !browse &&
+            !settings
+              ? 'page'
+              : undefined}
             onclick={() => {
               conflictOnly = false;
               home();
             }}
-            ><Icon name="home" size="sm" /><span class="name">Home</span></button
+            ><Icon name="home" size="sm" /><span class="name">Home</span
+            ></button
           >
           <button class="frame-link" onclick={openToday}
             ><Icon name="calendar" size="sm" /><span class="name">Today</span
@@ -1398,18 +1405,25 @@
           >
           <button
             class="frame-link"
-            aria-current={browse === 'notes' && !note && !settings ? 'page' : undefined}
+            aria-current={browse === 'notes' && !note && !settings
+              ? 'page'
+              : undefined}
             onclick={() => browseTab('notes')}
-            ><Icon name="note" size="sm" /><span class="name">Notes</span></button
+            ><Icon name="note" size="sm" /><span class="name">Notes</span
+            ></button
           >
           <button
             class="frame-link"
-            aria-current={browse === 'lists' && !note && !settings ? 'page' : undefined}
+            aria-current={browse === 'lists' && !note && !settings
+              ? 'page'
+              : undefined}
             onclick={() => browseTab('lists')}
-            ><Icon name="list" size="sm" /><span class="name">Lists</span></button
+            ><Icon name="list" size="sm" /><span class="name">Lists</span
+            ></button
           >
           <button class="frame-link" onclick={find}
-            ><Icon name="search" size="sm" /><span class="name">Find a note</span
+            ><Icon name="search" size="sm" /><span class="name"
+              >Find a note</span
             ><span class="frame-count frame-pinned-only">Ctrl K</span></button
           >
           {#if conflicts.length || conflictOnly}<button
@@ -1432,7 +1446,10 @@
             />
           </div>
         {:else}
-          {#if sidebarPins.length && !filter}<details class="frame-section" open>
+          {#if sidebarPins.length && !filter}<details
+              class="frame-section"
+              open
+            >
               <summary>Pinned</summary>
               {#each sidebarPins as tile (tile.key)}<button
                   class="frame-link"
@@ -1489,7 +1506,10 @@
               </div>
               <div class="frame-popover-sub" title={syncInfo.detail}>
                 <span class="live-dot {syncInfo.dot}"></span>
-                <span>{syncInfo.text} · {status.files} {status.files === 1 ? 'note' : 'notes'}</span>
+                <span
+                  >{syncInfo.text} · {status.files}
+                  {status.files === 1 ? 'note' : 'notes'}</span
+                >
               </div>
             </div>
             <button
@@ -1542,7 +1562,8 @@
               ? `${syncInfo.text}: ${syncInfo.detail}`
               : undefined}
             onclick={() => (account = !account)}
-            ><span class="live-dot {syncInfo.dot}"></span><span class="frame-account-name"
+            ><span class="live-dot {syncInfo.dot}"></span><span
+              class="frame-account-name"
               >{demo
                 ? 'Browser demo'
                 : connectedVault.split(/[\\/]/).at(-1) || 'Your vault'}</span
@@ -1894,7 +1915,8 @@
                         <div class="frame-settings-row-copy">
                           <div class="frame-settings-row-label">Theme</div>
                           <p class="frame-settings-row-desc">
-                            Synced with the quick toggle in your sidebar account menu.
+                            Synced with the quick toggle in your sidebar account
+                            menu.
                           </p>
                         </div>
                         <div class="frame-settings-row-control">
@@ -1927,13 +1949,16 @@
                     <div class="frame-settings-section-head">
                       <h2>Home pins</h2>
                       <p>
-                        Shortcuts shown on your Home screen in this order, synced with the web app.
+                        Shortcuts shown on your Home screen in this order,
+                        synced with the web app.
                       </p>
                     </div>
                     <div class="frame-settings-card">
                       <div class="frame-settings-row">
                         <div class="frame-settings-row-copy">
-                          <div class="frame-settings-row-label">Today's note</div>
+                          <div class="frame-settings-row-label">
+                            Today's note
+                          </div>
                           <p class="frame-settings-row-desc">
                             Show today's daily note as a shortcut on Home.
                           </p>
@@ -1961,7 +1986,9 @@
                             <div class="frame-settings-row-copy">
                               <div class="frame-settings-row-label">
                                 <Icon
-                                  name={tile.kind === 'today' ? 'calendar' : tile.kind}
+                                  name={tile.kind === 'today'
+                                    ? 'calendar'
+                                    : tile.kind}
                                   size="sm"
                                 />
                                 <span>{tile.title}</span>
@@ -1974,7 +2001,8 @@
                                 aria-label="Move {tile.title} up"
                                 title="Move up"
                                 disabled={i === 0}
-                                onclick={() => void setPins(movePin(homePins, tile.key, -1))}
+                                onclick={() =>
+                                  void setPins(movePin(homePins, tile.key, -1))}
                                 ><Icon name="up" size="sm" /></button
                               >
                               <button
@@ -1983,7 +2011,8 @@
                                 aria-label="Move {tile.title} down"
                                 title="Move down"
                                 disabled={i === homeTiles.length - 1}
-                                onclick={() => void setPins(movePin(homePins, tile.key, 1))}
+                                onclick={() =>
+                                  void setPins(movePin(homePins, tile.key, 1))}
                                 ><Icon name="down" size="sm" /></button
                               >
                               <button
@@ -1991,7 +2020,8 @@
                                 class="btn danger icon-sm"
                                 aria-label="Unpin {tile.title}"
                                 title="Unpin"
-                                onclick={() => void setPins(togglePin(homePins, tile.key))}
+                                onclick={() =>
+                                  void setPins(togglePin(homePins, tile.key))}
                                 ><Icon name="close" size="sm" /></button
                               >
                             </div>
@@ -2001,7 +2031,8 @@
                         <div class="frame-settings-row">
                           <div class="frame-settings-row-copy">
                             <p class="frame-settings-row-desc">
-                              Nothing pinned. Pin a note or a list with the pin button at its top.
+                              Nothing pinned. Pin a note or a list with the pin
+                              button at its top.
                             </p>
                           </div>
                         </div>
@@ -2013,26 +2044,37 @@
                     <div class="frame-settings-metric">
                       <div class="frame-settings-metric-label">Status</div>
                       <div class="frame-settings-metric-value">
-                        <span class="live-dot {syncInfo.dot}" style="display:inline-block;margin-right:6px;"></span>{syncInfo.text}
+                        <span
+                          class="live-dot {syncInfo.dot}"
+                          style="display:inline-block;margin-right:6px;"
+                        ></span>{syncInfo.text}
                       </div>
                       {#if syncInfo.detail}
-                        <div class="frame-settings-metric-sub">{syncInfo.detail}</div>
+                        <div class="frame-settings-metric-sub">
+                          {syncInfo.detail}
+                        </div>
                       {/if}
                     </div>
                     <div class="frame-settings-metric">
                       <div class="frame-settings-metric-label">Notes</div>
-                      <div class="frame-settings-metric-value">{status.files}</div>
+                      <div class="frame-settings-metric-value">
+                        {status.files}
+                      </div>
                       <div class="frame-settings-metric-sub">
                         {status.metadata_only} not downloaded
                       </div>
                     </div>
                     <div class="frame-settings-metric">
-                      <div class="frame-settings-metric-label">Queue / Conflicts</div>
+                      <div class="frame-settings-metric-label">
+                        Queue / Conflicts
+                      </div>
                       <div class="frame-settings-metric-value">
                         {status.queued} / {status.conflicts}
                       </div>
                       <div class="frame-settings-metric-sub">
-                        {status.queued || status.conflicts ? 'Needs attention' : 'Everything clean'}
+                        {status.queued || status.conflicts
+                          ? 'Needs attention'
+                          : 'Everything clean'}
                       </div>
                     </div>
                   </div>
@@ -2040,12 +2082,17 @@
                   <section class="frame-settings-section">
                     <div class="frame-settings-section-head">
                       <h2>Local vault &amp; downloads</h2>
-                      <p>Choose which folders stay downloaded offline on this device.</p>
+                      <p>
+                        Choose which folders stay downloaded offline on this
+                        device.
+                      </p>
                     </div>
                     <div class="frame-settings-card">
                       <div class="frame-settings-row">
                         <div class="frame-settings-row-copy">
-                          <div class="frame-settings-row-label">Vault folder</div>
+                          <div class="frame-settings-row-label">
+                            Vault folder
+                          </div>
                           <p class="frame-settings-row-desc">
                             {demo ? 'In this page only' : connectedVault}
                           </p>
@@ -2067,9 +2114,12 @@
 
                       <div class="frame-settings-row">
                         <div class="frame-settings-row-copy">
-                          <div class="frame-settings-row-label">Download every folder</div>
+                          <div class="frame-settings-row-label">
+                            Download every folder
+                          </div>
                           <p class="frame-settings-row-desc">
-                            Uncheck to sync only specific folders. Other notes remain searchable by title and download when opened.
+                            Uncheck to sync only specific folders. Other notes
+                            remain searchable by title and download when opened.
                           </p>
                         </div>
                         <div class="frame-settings-row-control">
@@ -2087,26 +2137,31 @@
                       {#if !allFolders}
                         <div class="frame-settings-row-stack">
                           <label class="field">
-                            <span>Only download these folders (one per line)</span>
+                            <span
+                              >Only download these folders (one per line)</span
+                            >
                             <textarea
                               class="input"
                               bind:value={picks}
                               oninput={() => (foldersSaved = false)}
                               rows="4"
-                              placeholder="Daily&#10;Projects"
-                            ></textarea>
+                              placeholder="Daily&#10;Projects"></textarea>
                           </label>
                         </div>
                       {/if}
 
                       <div class="frame-settings-card-foot">
                         {#if foldersSaved}
-                          <span class="frame-settings-pill frame-settings-pill-success">Saved</span>
+                          <span
+                            class="frame-settings-pill frame-settings-pill-success"
+                            >Saved</span
+                          >
                         {/if}
                         <button
                           type="button"
                           class="btn sm"
-                          onclick={() => void applyFolders()}>Save folder policy</button
+                          onclick={() => void applyFolders()}
+                          >Save folder policy</button
                         >
                       </div>
                     </div>
