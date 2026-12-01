@@ -51,7 +51,7 @@ env:
     # The Android app's signing key (native/src-tauri/README.md), for assetlinks.json.
     ANDROID_CERT_SHA256: B7:54:0B:6F:ED:16:61:2F:7A:5B:FB:39:D6:43:58:BB:6F:D0:65:0F:4D:74:BA:3A:A7:1B:3B:52:26:E3:B1:3C
     REQUIRE_SECRET_KEY: "true"
-    WEB_WORKERS: "2"
+    WEB_WORKERS: "1"
     # Through DigitalOcean's PgBouncer pool: DATABASE_URL's server and login on
     # port 25061 (config/settings.py, and crowder-cloud's
     # docs/database-users.md). LISTEN still connects directly, on 25060.
