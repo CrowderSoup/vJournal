@@ -132,9 +132,9 @@ if PGBOUNCER:
 # A pool of connections per process. Under uvicorn (ASGI) Django can't keep a
 # connection between requests, so without one every request opens a new TLS
 # connection to the managed cluster before its first query. Directly, the
-# cluster has about 22 connections for every app on it: WEB_WORKERS (2) x
+# cluster has about 22 connections for every app on it: WEB_WORKERS (1) x
 # DB_POOL_MAX (3), plus each process's LISTEN connection (apps/files/events.py):
-# 8. Behind PgBouncer these are cheap client connections multiplexed onto the
+# 4. Behind PgBouncer these are cheap client connections multiplexed onto the
 # pool's few server slots, so each worker can keep more headroom (10).
 # CONN_HEALTH_CHECKS asks psycopg_pool to verify connections before checkout
 # so a connection dropped by PgBouncer or the network is replaced quietly.

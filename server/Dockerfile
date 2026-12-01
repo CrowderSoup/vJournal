@@ -37,4 +37,4 @@ USER app
 
 EXPOSE 8000
 # Migrations run on boot, as in vTodo. One ASGI app serves the site and /mcp.
-CMD ["sh", "-c", "python manage.py migrate --noinput && exec uvicorn config.asgi:application --host 0.0.0.0 --port 8000 --workers ${WEB_WORKERS:-2} --proxy-headers --forwarded-allow-ips '*'"]
+CMD ["sh", "-c", "python manage.py migrate --noinput && exec uvicorn config.asgi:application --host 0.0.0.0 --port 8000 --workers ${WEB_WORKERS:-1} --proxy-headers --forwarded-allow-ips '*'"]
