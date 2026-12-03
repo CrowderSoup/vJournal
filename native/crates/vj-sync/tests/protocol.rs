@@ -1630,3 +1630,35 @@ async fn collections_and_list_tags_sync_between_devices() {
     e2.sync_once().await.unwrap();
     assert!(e2.index.collections().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn need_resnapshot_refreshes_missing_attachment_tags() {
+    let h = Harness::new().await;
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+
+    let pic = h.server.seed("Notes/pic.png", Kind::Attachment, b"\x89PNG");
+    h.server.set_tags(pic.meta.id, &["blog-posts/images"]);
+    e.sync_once().await.unwrap();
+
+    // Simulate a pre-tag-sync local DB that had the same revision/version but lacked meta.tags.
+    let mut local = e.index.get(&pic.meta.id.to_string()).unwrap().unwrap();
+    local.meta.tags.clear();
+    e.index.save(&local).unwrap();
+    e.index.set_setting("need_resnapshot", "1").unwrap();
+
+    let report = e.sync_once().await.unwrap();
+    assert!(report.snapshot);
+    assert_eq!(
+        e.index.setting("need_resnapshot").unwrap().as_deref(),
+        Some("0")
+    );
+    let refreshed = e.index.get(&pic.meta.id.to_string()).unwrap().unwrap();
+    assert_eq!(refreshed.meta.tags, vec!["blog-posts/images".to_string()]);
+    let hits = e.index.search_hits("", 50).unwrap();
+    let hit = hits
+        .iter()
+        .find(|hit| hit.id == pic.meta.id.to_string())
+        .unwrap();
+    assert_eq!(hit.tags, vec!["blog-posts/images".to_string()]);
+}

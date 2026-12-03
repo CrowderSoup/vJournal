@@ -1,0 +1,243 @@
+[
+  {
+    "name": "numeric_ticket_refs_are_not_tags",
+    "text": "Working on #1, #2, (#280), #353 and #1984 in vTodo.\nAlso #545.\nReal tags: #y1984 #v2 #2fa #project/sub #café",
+    "tags": [
+      "2fa",
+      "café",
+      "project/sub",
+      "v2",
+      "y1984"
+    ],
+    "links": [],
+    "embeds": []
+  },
+  {
+    "name": "tag_punctuation_and_boundaries",
+    "text": "#idea at the start, mid #project/sub/, end #todo.\nnot tags: a#b, (#paren), #1984, # heading, [[Note#Heading]], [[Note #SpaceHead]], https://x.com/#frag, \\#escaped",
+    "tags": [
+      "idea",
+      "project/sub",
+      "todo"
+    ],
+    "links": [
+      "Note"
+    ],
+    "embeds": []
+  },
+  {
+    "name": "headings_are_not_tags",
+    "text": "# Title\n## Sub\n###### Deep",
+    "tags": [],
+    "links": [],
+    "embeds": []
+  },
+  {
+    "name": "case_dedup_first_spelling_wins",
+    "text": "#Idea and #idea and #IDEA",
+    "tags": [
+      "Idea"
+    ],
+    "links": [],
+    "embeds": []
+  },
+  {
+    "name": "frontmatter_block_list_and_body",
+    "text": "---\ntags:\n  - dreams\n  - '#projects'\n  - blog-posts/posts/\n---\nbody #three",
+    "tags": [
+      "blog-posts/posts",
+      "dreams",
+      "projects",
+      "three"
+    ],
+    "links": [],
+    "embeds": []
+  },
+  {
+    "name": "frontmatter_list_at_key_indent",
+    "text": "---\ntags:\n- one\n- two\n---\n",
+    "tags": [
+      "one",
+      "two"
+    ],
+    "links": [],
+    "embeds": []
+  },
+  {
+    "name": "frontmatter_flow_list",
+    "text": "---\ntags: [a, nested/b, 'quoted/c']\n---\n",
+    "tags": [
+      "a",
+      "nested/b",
+      "quoted/c"
+    ],
+    "links": [],
+    "embeds": []
+  },
+  {
+    "name": "frontmatter_string_and_singular_tag",
+    "text": "---\ntags: a, b c\ntag: solo\n---\n",
+    "tags": [
+      "a",
+      "b",
+      "c",
+      "solo"
+    ],
+    "links": [],
+    "embeds": []
+  },
+  {
+    "name": "frontmatter_tag_wins_casing_over_body",
+    "text": "---\ntags: [x]\n---\n#X",
+    "tags": [
+      "x"
+    ],
+    "links": [],
+    "embeds": []
+  },
+  {
+    "name": "frontmatter_comments_and_other_hashes_not_body_tags",
+    "text": "---\ntitle: a #b\ncolor: '#fff'\ntags: #c\n# comment-tag\n---\nBody",
+    "tags": [],
+    "links": [],
+    "embeds": []
+  },
+  {
+    "name": "frontmatter_with_non_strict_yaml_still_reads_tags",
+    "text": "---\ntitle: Plan: 2026: Draft\njust words\ntags:\n  - homelab\n  - bookmark\n---\nBody #extra",
+    "tags": [
+      "bookmark",
+      "extra",
+      "homelab"
+    ],
+    "links": [],
+    "embeds": []
+  },
+  {
+    "name": "frontmatter_only_on_first_line",
+    "text": "\n---\ntags: [a]\n---\n",
+    "tags": [],
+    "links": [],
+    "embeds": []
+  },
+  {
+    "name": "unclosed_frontmatter_is_body",
+    "text": "---\ntitle: x\n#tag",
+    "tags": [
+      "tag"
+    ],
+    "links": [],
+    "embeds": []
+  },
+  {
+    "name": "crlf_and_trailing_spaces_on_fence",
+    "text": "---  \r\ntags: [a]\r\n---\t\r\n#b\r\n",
+    "tags": [
+      "a",
+      "b"
+    ],
+    "links": [],
+    "embeds": []
+  },
+  {
+    "name": "bom_before_frontmatter_and_body",
+    "text": "﻿---\ntags: [a]\n---\n#b",
+    "tags": [
+      "a",
+      "b"
+    ],
+    "links": [],
+    "embeds": []
+  },
+  {
+    "name": "bom_without_frontmatter",
+    "text": "﻿#a",
+    "tags": [
+      "a"
+    ],
+    "links": [],
+    "embeds": []
+  },
+  {
+    "name": "code_fences_and_inline_code",
+    "text": "```\n[[A]] #a\n```\n`[[B]] #b` [[C]] #c\n~~~md\n#d [[D]]\n~~~\n",
+    "tags": [
+      "c"
+    ],
+    "links": [
+      "C"
+    ],
+    "embeds": []
+  },
+  {
+    "name": "unclosed_fence_runs_to_end",
+    "text": "#before\n```\n#a\n[[A]]\n",
+    "tags": [
+      "before"
+    ],
+    "links": [],
+    "embeds": []
+  },
+  {
+    "name": "fence_length_matching",
+    "text": "````\n```\n#inside\n````\n#after",
+    "tags": [
+      "after"
+    ],
+    "links": [],
+    "embeds": []
+  },
+  {
+    "name": "one_line_triple_backticks_are_inline_code",
+    "text": "```js #inline``` #real",
+    "tags": [
+      "real"
+    ],
+    "links": [],
+    "embeds": []
+  },
+  {
+    "name": "indented_and_callout_fences",
+    "text": "- item\n    ```\n    #a\n    ```\n> [!note] Title\n> ```\n> #b\n> ```\n> #c\n",
+    "tags": [
+      "c"
+    ],
+    "links": [],
+    "embeds": []
+  },
+  {
+    "name": "double_backtick_and_lone_backtick_and_blank_line",
+    "text": "``a ` #x`` #y\nit's a ` lone backtick #tag\n\na ` b\n\n#after-blank `c`",
+    "tags": [
+      "after-blank",
+      "tag",
+      "y"
+    ],
+    "links": [],
+    "embeds": []
+  },
+  {
+    "name": "multiline_inline_code_within_paragraph",
+    "text": "start `inline\n#hidden` #visible",
+    "tags": [
+      "visible"
+    ],
+    "links": [],
+    "embeds": []
+  },
+  {
+    "name": "links_embeds_tables_and_frontmatter_links",
+    "text": "---\nrelated: \"[[Other]]\"\n---\nSee [[Plan#Week 1#Monday|monday]], ![[photo.png]], ![[Plan#Goals|g]], | [[TableNote\\|alias]] |, [[#SameNote]], [[]], [[ ]]",
+    "tags": [],
+    "links": [
+      "Other",
+      "Plan",
+      "TableNote",
+      "photo.png"
+    ],
+    "embeds": [
+      "Plan",
+      "photo.png"
+    ]
+  }
+]
