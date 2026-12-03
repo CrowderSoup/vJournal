@@ -1,3 +1,4 @@
+import { extractNoteTagNames } from './collections';
 import type {
   Call,
   Collection,
@@ -115,7 +116,9 @@ function mockHit(file: Demo, terms: string[]): SearchHit {
       body.slice(end, end + 60);
   }
   const tags =
-    file.tags ?? [...body.matchAll(/(?:^|\s)#([\w/-]+)/g)].map((m) => m[1]);
+    file.kind === 'note'
+      ? extractNoteTagNames(file.content)
+      : (file.tags ?? []);
   const hit: SearchHit = {
     id: file.id,
     title: file.title ?? file.path,

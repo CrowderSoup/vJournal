@@ -54,62 +54,378 @@ export function entryTitle(entry: Entry): string {
   );
 }
 
-/** Extract casefolded tags from a Markdown note's frontmatter and body. */
-export function extractNoteTags(markdown: string): Set<string> {
-  const out = new Set<string>();
-  const text = markdown.replace(/\r\n/g, '\n');
-  let body = text;
-  if (text.startsWith('---\n')) {
-    const end = text.indexOf('\n---', 4);
-    if (end !== -1) {
-      const fm = text.slice(4, end);
-      body = text.slice(end + 4);
-      const lines = fm.split('\n');
-      let inTags = false;
-      for (const line of lines) {
-        const m = line.match(/^(?:tags|tag)\s*:\s*(.*)$/i);
-        if (m) {
-          const rest = m[1].trim();
-          if (rest.startsWith('[') && rest.endsWith(']')) {
-            for (const part of rest.slice(1, -1).split(',')) {
-              const cleaned = tagKey(part.replace(/^['"]|['"]$/g, ''));
-              if (cleaned) out.add(cleaned);
-            }
-            inTags = false;
-          } else if (rest) {
-            for (const part of rest.split(/[,\s]+/)) {
-              const cleaned = tagKey(part.replace(/^['"]|['"]$/g, ''));
-              if (cleaned) out.add(cleaned);
-            }
-            inTags = false;
-          } else {
-            inTags = true;
+const FM_DELIM_RE = /^---[ \t]*$/;
+const YAML_KEY_RE = /^("[^"]*"|'[^']*'|[^\s#'"][^\n]*?)[ \t]*:(?:[ \t]+(.*))?$/;
+const BLOCK_SCALAR_RE = /^([|>])([-+]?)\d?[-+]?(?:[ \t]+#.*)?$/;
+const FENCE_OPEN_RE = /^(?:[ \t]*>)*[ \t]*(`{3,}|~{3,})(.*)$/;
+const WIKILINK_RE = /(!?)\[\[([^\[\]\n]+?)\]\]/g;
+const BODY_TAG_RE = /(?<!\S)#([^\s!"#$%&'()*+,.:;<=>?@[\\\]^`{|}~]+)/g;
+
+function splitLinesRaw(
+  text: string,
+  pos = 0,
+): Array<[line: string, start: number, after: number]> {
+  const out: Array<[string, number, number]> = [];
+  const len = text.length;
+  while (pos < len) {
+    const nl = text.indexOf('\n', pos);
+    const end = nl === -1 ? len : nl;
+    const after = nl === -1 ? len : nl + 1;
+    const line = text.slice(pos, end).replace(/\r$/, '');
+    out.push([line, pos, after]);
+    pos = after;
+  }
+  return out;
+}
+
+function splitFrontmatterLoose(text: string): [string | null, number] {
+  const start = text.startsWith('\ufeff') ? 1 : 0;
+  const lines = splitLinesRaw(text, start);
+  if (!lines.length || !FM_DELIM_RE.test(lines[0][0])) return [null, 0];
+  const blockStart = lines[0][2];
+  for (let i = 1; i < lines.length; i++) {
+    if (FM_DELIM_RE.test(lines[i][0])) {
+      return [text.slice(blockStart, lines[i][1]), lines[i][2]];
+    }
+  }
+  return [null, 0];
+}
+
+function isYamlItem(line: string): boolean {
+  return line === '-' || line.startsWith('- ');
+}
+
+function isYamlComment(line: string): boolean {
+  return line.trimStart().startsWith('#');
+}
+
+function unquoteYamlKey(key: string): string {
+  const k = key.trim();
+  if (
+    k.length >= 2 &&
+    k[0] === k[k.length - 1] &&
+    (k[0] === '"' || k[0] === "'")
+  ) {
+    return k.slice(1, -1);
+  }
+  return k;
+}
+
+function closingBracket(v: string): number {
+  let depth = 0;
+  let quote: string | null = null;
+  let escaped = false;
+  for (let i = 0; i < v.length; i++) {
+    const c = v[i];
+    if (quote) {
+      if (escaped) escaped = false;
+      else if (c === '\\' && quote === '"') escaped = true;
+      else if (c === quote) quote = null;
+    } else if (c === '"' || c === "'") {
+      quote = c;
+    } else if (c === '[' || c === '{') {
+      depth += 1;
+    } else if (c === ']' || c === '}') {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function splitFlow(inner: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let quote: string | null = null;
+  let escaped = false;
+  let start = 0;
+  for (let i = 0; i < inner.length; i++) {
+    const c = inner[i];
+    if (quote) {
+      if (escaped) escaped = false;
+      else if (c === '\\' && quote === '"') escaped = true;
+      else if (c === quote) quote = null;
+    } else if (c === '"' || c === "'") {
+      quote = c;
+    } else if (c === '[' || c === '{') {
+      depth += 1;
+    } else if (c === ']' || c === '}') {
+      depth -= 1;
+    } else if (c === ',' && depth === 0) {
+      parts.push(inner.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(inner.slice(start));
+  return parts;
+}
+
+type FmValue = null | string | FmValue[] | Record<string, never>;
+
+function parseYamlScalar(raw: string): FmValue {
+  const v = raw.trim();
+  if (!v) return null;
+  if (v[0] === '"') {
+    const m = /^"((?:[^"\\]|\\.)*)"/.exec(v);
+    if (!m) return v;
+    try {
+      return JSON.parse(`"${m[1]}"`) as string;
+    } catch {
+      return m[1];
+    }
+  }
+  if (v[0] === "'") {
+    const m = /^'((?:[^']|'')*)'/.exec(v);
+    if (!m) return v;
+    return m[1].replace(/''/g, "'");
+  }
+  if (v[0] === '[' || v[0] === '{') {
+    const end = closingBracket(v);
+    if (end < 0) return v;
+    if (v[0] === '{') return {};
+    return splitFlow(v.slice(1, end))
+      .filter((p) => p.trim())
+      .map((p) => parseYamlScalar(p));
+  }
+  const trimmed = v.split(/[ \t]#/, 1)[0].trimEnd();
+  if (
+    trimmed === '~' ||
+    trimmed === 'null' ||
+    trimmed === 'Null' ||
+    trimmed === 'NULL'
+  ) {
+    return null;
+  }
+  return trimmed;
+}
+
+function parseYamlBlockForTags(lines: string[]): FmValue {
+  const content = lines.filter((l) => l.trim() && !isYamlComment(l));
+  if (!content.length) return null;
+  const indent = Math.min(
+    ...content.map((l) => l.length - l.replace(/^[ \t]+/, '').length),
+  );
+  const dedented = lines.map((l) => (l.trim() ? l.slice(indent) : ''));
+  const first = dedented.find((l) => l.trim() && !isYamlComment(l));
+  if (!first || !isYamlItem(first)) return {};
+  const items: string[][] = [];
+  for (const line of dedented) {
+    if (!line.trim() || isYamlComment(line)) continue;
+    if (isYamlItem(line)) {
+      items.push([line.slice(2)]);
+    } else if (/^[ \t]/.test(line) && items.length) {
+      items[items.length - 1].push(line);
+    }
+  }
+  return items.map((item) => {
+    const head = item[0].trim();
+    const rest = item.slice(1);
+    if (
+      !head ||
+      isYamlItem(head) ||
+      (!`'"[{#`.includes(head[0]) && YAML_KEY_RE.test(head))
+    ) {
+      return {};
+    }
+    if (rest.length) {
+      return parseYamlScalar(
+        [head, ...rest.map((r) => r.trim()).filter(Boolean)].join(' '),
+      );
+    }
+    return parseYamlScalar(head);
+  });
+}
+
+function frontmatterTagNames(block: string): string[] {
+  const lines = block.split('\n').map((l) => l.replace(/\r$/, ''));
+  const out: string[] = [];
+  const pushSplit = (s: string) => {
+    for (const part of s.split(/[,\s]+/)) {
+      const cleaned = part.trim().replace(/^#+/, '').replace(/\/+$/, '');
+      if (cleaned) out.push(cleaned);
+    }
+  };
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i++];
+    if (!line.trim() || isYamlComment(line)) continue;
+    if (/^[ \t]/.test(line) || isYamlItem(line)) continue;
+    const m = YAML_KEY_RE.exec(line);
+    if (!m) continue;
+    const key = unquoteYamlKey(m[1]);
+    let value = (m[2] ?? '').trim();
+    if (value.startsWith('#')) value = '';
+    let j = i;
+    while (
+      j < lines.length &&
+      (!lines[j].trim() || /^[ \t]/.test(lines[j]) || isYamlItem(lines[j]))
+    ) {
+      j += 1;
+    }
+    while (j > i && !lines[j - 1].trim()) j -= 1;
+    const child = lines.slice(i, j);
+    i = j;
+
+    const lower = key.toLowerCase();
+    if (lower !== 'tags' && lower !== 'tag') continue;
+
+    let parsed: FmValue = null;
+    const header = BLOCK_SCALAR_RE.exec(value);
+    if (header) {
+      const nonEmpty = child.filter((l) => l.trim());
+      const indent = nonEmpty.length
+        ? Math.min(
+            ...nonEmpty.map((l) => l.length - l.replace(/^[ \t]+/, '').length),
+          )
+        : 0;
+      const stripped = child.map((l) => l.slice(indent));
+      const joined =
+        header[1] === '|'
+          ? stripped.join('\n')
+          : stripped
+              .join('\n')
+              .split('\n\n')
+              .map((p) => p.replace(/\n/g, ' '))
+              .join('\n');
+      parsed = joined.replace(/\n+$/, '') + (header[2] === '-' ? '' : '\n');
+    } else if (value) {
+      const full = child.length
+        ? [value, ...child.map((c) => c.trim()).filter(Boolean)].join(' ')
+        : value;
+      parsed = parseYamlScalar(full);
+    } else if (child.length) {
+      parsed = parseYamlBlockForTags(child);
+    }
+
+    if (typeof parsed === 'string') {
+      pushSplit(parsed);
+    } else if (Array.isArray(parsed)) {
+      for (const item of parsed) {
+        if (typeof item === 'string') pushSplit(item);
+      }
+    }
+  }
+  return out;
+}
+
+function blankSpans(text: string, spans: Array<[number, number]>): string {
+  if (!spans.length) return text;
+  const out: string[] = new Array(text.length);
+  for (let i = 0; i < text.length; i++) out[i] = text[i];
+  for (const [a, b] of spans) {
+    for (let i = a; i < b; i++) {
+      if (out[i] !== '\n') out[i] = ' ';
+    }
+  }
+  return out.join('');
+}
+
+function maskCode(text: string, start: number): string {
+  const spans: Array<[number, number]> = [];
+  const prose: Array<[number, number]> = [];
+  let segment = start;
+  let fence: [string, number, number] | null = null;
+
+  for (const [line, lineStart, after] of splitLinesRaw(text, start)) {
+    if (!fence) {
+      const m = FENCE_OPEN_RE.exec(line);
+      if (m && !(m[1][0] === '`' && m[2].includes('`'))) {
+        prose.push([segment, lineStart]);
+        fence = [m[1][0], m[1].length, lineStart];
+      }
+    } else {
+      const closeRe = new RegExp(
+        `^(?:[ \\t]*>)*[ \\t]*\\${fence[0]}{${fence[1]},}[ \\t]*$`,
+      );
+      if (closeRe.test(line)) {
+        spans.push([fence[2], after]);
+        fence = null;
+        segment = after;
+      }
+    }
+  }
+  if (fence) spans.push([fence[2], text.length]);
+  else prose.push([segment, text.length]);
+
+  for (const [a, b] of prose) {
+    // Split paragraphs on blank lines (\n[ \t>\r]*(?=\n)).
+    const blankRe = /\n[ \t>\r]*(?=\n)/g;
+    blankRe.lastIndex = a;
+    let pStart = a;
+    const paras: Array<[number, number]> = [];
+    let bm: RegExpExecArray | null;
+    while ((bm = blankRe.exec(text)) !== null && bm.index < b) {
+      paras.push([pStart, bm.index]);
+      pStart = bm.index + bm[0].length;
+    }
+    paras.push([pStart, b]);
+
+    for (const [pa, pb] of paras) {
+      let pos = pa;
+      while (pos < pb) {
+        const idx = text.indexOf('`', pos);
+        if (idx === -1 || idx >= pb) break;
+        let openEnd = idx;
+        while (openEnd < pb && text[openEnd] === '`') openEnd += 1;
+        const n = openEnd - idx;
+        let search = openEnd;
+        let closeEnd = -1;
+        while (search < pb) {
+          const ci = text.indexOf('`', search);
+          if (ci === -1 || ci >= pb) break;
+          let ce = ci;
+          while (ce < pb && text[ce] === '`') ce += 1;
+          if (ce - ci === n) {
+            closeEnd = ce;
+            break;
           }
-          continue;
+          search = ce;
         }
-        if (inTags) {
-          const item = line.match(/^\s*-\s*(.+)$/);
-          if (item) {
-            const cleaned = tagKey(item[1].trim().replace(/^['"]|['"]$/g, ''));
-            if (cleaned) out.add(cleaned);
-          } else if (line.trim() && !/^\s/.test(line)) {
-            inTags = false;
-          }
+        if (closeEnd !== -1) {
+          spans.push([idx, closeEnd]);
+          pos = closeEnd;
+        } else {
+          pos = openEnd;
         }
       }
     }
   }
-  // Strip fenced code blocks and inline code before scanning #tags.
-  const stripped = body
-    .replace(/```[\s\S]*?```/g, '')
-    .replace(/`[^`\n]+`/g, '');
-  for (const m of stripped.matchAll(
-    /(?:^|[\s([{-])#([A-Za-z_][\w/-]*|[\w/-]*[A-Za-z_][\w/-]*)/g,
-  )) {
-    const cleaned = tagKey(m[1]);
-    if (cleaned) out.add(cleaned);
+  return blankSpans(text, spans);
+}
+
+/** Extract tags (preserving first-seen spelling) following server `notefmt.py`. */
+export function extractNoteTagNames(markdown: string): string[] {
+  const seen = new Map<string, string>();
+  const add = (name: string) => {
+    const key = name.toLowerCase();
+    if (key && !seen.has(key)) seen.set(key, name);
+  };
+  const [block, bodyStart] = splitFrontmatterLoose(markdown);
+  if (block !== null) {
+    for (const name of frontmatterTagNames(block)) add(name);
   }
-  return out;
+  const masked = maskCode(markdown, bodyStart);
+  const hidden: Array<[number, number]> = [];
+  const hideFront = Math.max(bodyStart, markdown.startsWith('\ufeff') ? 1 : 0);
+  if (hideFront > 0) hidden.push([0, hideFront]);
+  WIKILINK_RE.lastIndex = 0;
+  let wm: RegExpExecArray | null;
+  while ((wm = WIKILINK_RE.exec(masked)) !== null) {
+    hidden.push([wm.index, wm.index + wm[0].length]);
+  }
+  const body = blankSpans(masked, hidden);
+  BODY_TAG_RE.lastIndex = 0;
+  let tm: RegExpExecArray | null;
+  while ((tm = BODY_TAG_RE.exec(body)) !== null) {
+    const name = tm[1].replace(/\/+$/, '');
+    if (name && !/^\d+$/.test(name)) add(name);
+  }
+  return [...seen.values()];
+}
+
+/** Extract casefolded tags from a Markdown note's frontmatter and body. */
+export function extractNoteTags(markdown: string): Set<string> {
+  return new Set(extractNoteTagNames(markdown).map((t) => t.toLowerCase()));
 }
 
 /** Shared collections owned by the user that match `newTags` and did NOT match `oldTags`. */

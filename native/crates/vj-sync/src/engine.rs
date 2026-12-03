@@ -311,6 +311,10 @@ impl Engine {
     }
     /// Apply the change feed from the cursor to its end.
     async fn pull(&mut self, report: &mut SyncReport) -> Result<()> {
+        if self.index.setting("need_resnapshot")?.as_deref() == Some("1") {
+            self.resnapshot(report).await?;
+            self.index.set_setting("need_resnapshot", "0")?;
+        }
         let mut cursor = self.index.cursor()?;
         loop {
             let batch = match self.api.changes(cursor, 100).await {
@@ -734,6 +738,17 @@ impl Engine {
         let next = step(old.as_ref(), &meta, edited, selected)?;
         match next {
             Step::Stale | Step::Unchanged => return Ok(()),
+            Step::RefreshMeta => {
+                if let Some(mut f) = old {
+                    f.meta.version = meta.version;
+                    f.meta.title = meta.title;
+                    f.meta.modified_at = meta.modified_at;
+                    f.meta.tags = meta.tags;
+                    let working = local.as_deref().unwrap_or(&f.base_content);
+                    self.index.save_with_working(&f, working)?;
+                }
+                return Ok(());
+            }
             Step::Forget => return self.forget(&meta, old, local, edited, report),
             Step::Restore => {
                 if let (Some(bytes), Some(f)) = (local, old) {
@@ -1271,6 +1286,8 @@ enum Step {
     Skip,
     /// VISIBLE, and nothing this device holds would change.
     Unchanged,
+    /// VISIBLE, bytes/path/role unchanged, only metadata (e.g. tags) changed.
+    RefreshMeta,
     /// VISIBLE outside the selected folders: hold its metadata only.
     Track,
     /// VISIBLE: fetch the revision, then install or merge it.
@@ -1318,9 +1335,19 @@ fn step(
             && f.meta.version == meta.version
             && f.meta.role == meta.role
             && f.base_path == meta.path
+            && f.meta.tags == meta.tags
             && (f.state != State::MetadataOnly || !selected.unwrap_or(true))
     }) {
         return Ok(Step::Unchanged);
+    }
+    if old.is_some_and(|f| {
+        f.state != State::MetadataOnly
+            && f.meta.revision == meta.revision
+            && f.meta.content_hash == meta.content_hash
+            && f.meta.role == meta.role
+            && f.base_path == meta.path
+    }) {
+        return Ok(Step::RefreshMeta);
     }
     if old.is_none_or(|f| f.state == State::MetadataOnly) {
         match selected {

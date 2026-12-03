@@ -125,7 +125,7 @@ impl Index {
             "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;",
         )?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if version > 3 {
+        if version > 4 {
             bail!("index schema {version} is newer than this client");
         }
         if version == 0 {
@@ -136,10 +136,10 @@ impl Index {
                 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
                 INSERT INTO settings VALUES ('cursor','0');
                 CREATE VIRTUAL TABLE search USING fts5(id UNINDEXED,title,body);
-                CREATE TABLE links (source TEXT NOT NULL REFERENCES files(id) ON DELETE CASCADE,target TEXT NOT NULL,PRIMARY KEY(source,target));
+                CREATE TABLE links (source TEXT NOT NULL REFERENCES files(id) ON DELETE CASCADE,target TEXT NOT NULL,embed INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(source,target));
                 CREATE TABLE tags (source TEXT NOT NULL REFERENCES files(id) ON DELETE CASCADE,tag TEXT NOT NULL,PRIMARY KEY(source,tag));
                 CREATE TABLE conflicts (path TEXT PRIMARY KEY, original_id TEXT NOT NULL);
-                PRAGMA user_version=3;")?;
+                PRAGMA user_version=4;")?;
             tx.commit()?;
         }
         if version == 1 {
@@ -161,6 +161,72 @@ impl Index {
             // folder picks name folders that no longer exist, so sync
             // everything until new ones are picked.
             conn.execute_batch("DELETE FROM settings WHERE key='folders'; PRAGMA user_version=3;")?;
+        }
+        if version > 0 && version < 4 {
+            // v4: align note tag/link extraction with server notefmt.py
+            // (frontmatter tags, no pure-digit tags, proper code masking,
+            // embed-only tag inheritance) and refresh stored attachment/list
+            // tags on next sync for pre-tag-sync databases.
+            let tx = conn.transaction()?;
+            let has_embed: bool = {
+                let mut stmt = tx.prepare("PRAGMA table_info(links)")?;
+                let cols: Vec<String> = stmt
+                    .query_map([], |r| r.get(1))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                cols.iter().any(|c| c == "embed")
+            };
+            if !has_embed {
+                tx.execute_batch("ALTER TABLE links ADD COLUMN embed INTEGER NOT NULL DEFAULT 0;")?;
+            }
+            tx.execute_batch("DELETE FROM links; DELETE FROM tags;")?;
+            let rows: Vec<(String, String, Vec<u8>)> = {
+                let mut stmt = tx.prepare("SELECT id, meta, base_content FROM files")?;
+                let rows = stmt
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                drop(stmt);
+                rows
+            };
+            for (id, meta_json, base_content) in rows {
+                let meta: FileMeta = serde_json::from_str(&meta_json)?;
+                let stored_tags =
+                    matches!(meta.kind, vj_model::Kind::Attachment | vj_model::Kind::List);
+                if stored_tags {
+                    for tag in &meta.tags {
+                        tx.execute(
+                            "INSERT OR IGNORE INTO tags VALUES (?1,?2)",
+                            params![id, tag],
+                        )?;
+                    }
+                } else {
+                    let raw = String::from_utf8_lossy(&base_content);
+                    let refs = note::references(&raw);
+                    for target in &refs.links {
+                        let embed = i32::from(refs.embeds.contains(target));
+                        tx.execute(
+                            "INSERT INTO links VALUES (?1,?2,?3)",
+                            params![id, target, embed],
+                        )?;
+                    }
+                    for tag in &refs.tags {
+                        tx.execute("INSERT INTO tags VALUES (?1,?2)", params![id, tag])?;
+                    }
+                }
+            }
+            let cursor: String = tx
+                .query_row("SELECT value FROM settings WHERE key='cursor'", [], |r| {
+                    r.get(0)
+                })
+                .optional()?
+                .unwrap_or_else(|| "0".into());
+            if cursor != "0" {
+                tx.execute(
+                    "INSERT INTO settings VALUES ('need_resnapshot','1') ON CONFLICT(key) DO UPDATE SET value='1'",
+                    [],
+                )?;
+            }
+            tx.execute_batch("PRAGMA user_version=4;")?;
+            tx.commit()?;
         }
         Ok(Self { conn })
     }
@@ -313,8 +379,12 @@ impl Index {
         )?;
         tx.execute("DELETE FROM links WHERE source=?", [&id])?;
         tx.execute("DELETE FROM tags WHERE source=?", [&id])?;
-        for target in refs.links {
-            tx.execute("INSERT INTO links VALUES (?,?)", params![id, target])?;
+        for target in &refs.links {
+            let embed = i32::from(refs.embeds.contains(target));
+            tx.execute(
+                "INSERT INTO links VALUES (?1,?2,?3)",
+                params![id, target, embed],
+            )?;
         }
         for tag in refs.tags {
             tx.execute("INSERT INTO tags VALUES (?,?)", params![id, tag])?;
@@ -512,7 +582,7 @@ impl Index {
         let name = path.rsplit('/').next().unwrap_or(&path).to_lowercase();
         let mut stmt = self.conn.prepare(
             "SELECT DISTINCT t.tag FROM links l JOIN tags t ON t.source=l.source JOIN files s ON s.id=l.source \
-             WHERE json_extract(s.meta,'$.kind')='note' AND json_extract(s.meta,'$.deleted')=0 \
+             WHERE l.embed=1 AND json_extract(s.meta,'$.kind')='note' AND json_extract(s.meta,'$.deleted')=0 \
              AND (lower(l.target)=?1 OR lower(l.target)=?2 OR ?1 LIKE '%/' || lower(l.target)) ORDER BY t.tag",
         )?;
         let mut out: Vec<String> = Vec::new();
@@ -601,7 +671,7 @@ mod tests {
             db.conn.execute_batch("PRAGMA user_version=2").unwrap();
         }
         let db = Index::open(&p).unwrap();
-        assert_eq!(db.schema_version().unwrap(), 3);
+        assert_eq!(db.schema_version().unwrap(), 4);
         assert_eq!(db.folder_picks().unwrap(), None);
         assert_eq!(db.cursor().unwrap(), 7);
     }
@@ -611,7 +681,7 @@ mod tests {
         let p = dir.path().join("db");
         {
             let db = Index::open(&p).unwrap();
-            assert_eq!(db.schema_version().unwrap(), 3);
+            assert_eq!(db.schema_version().unwrap(), 4);
             db.set_cursor(42).unwrap();
         }
         assert_eq!(Index::open(&p).unwrap().cursor().unwrap(), 42);
@@ -790,7 +860,7 @@ mod tests {
             db.conn.execute_batch(&format!("PRAGMA foreign_keys=OFF;{legacy};INSERT INTO legacy_files SELECT * FROM files;DROP TABLE files;ALTER TABLE legacy_files RENAME TO files;PRAGMA user_version=1;")).unwrap();
         }
         let mut db = Index::open(&path).unwrap();
-        assert_eq!(db.schema_version().unwrap(), 3);
+        assert_eq!(db.schema_version().unwrap(), 4);
         assert_eq!(db.cursor().unwrap(), 17);
         assert_eq!(
             db.get(&f.meta.id.to_string())
@@ -842,5 +912,53 @@ mod tests {
             .inherited_tags(&trip.meta.id.to_string())
             .unwrap()
             .is_empty());
+        // Plain [[links]] to an attachment do not lend tags; only ![[embeds]] do.
+        let mut plain = file("Plain.md");
+        plain.base_content = b"#ignored [[beach.jpg]]".to_vec();
+        idx.save(&plain).unwrap();
+        assert_eq!(idx.inherited_tags(&id).unwrap(), vec!["travel".to_string()]);
+    }
+    #[test]
+    fn migration_v4_rebuilds_tags_from_frontmatter_and_drops_numeric_tags() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db");
+        let mut n = file("Notes/Ticket.md");
+        n.base_content =
+            b"---\ntags:\n  - dreams\n  - homelab\n---\nWorking on #1 and (#280) and #real\n"
+                .to_vec();
+        let id = n.meta.id.to_string();
+        {
+            let mut db = Index::open(&path).unwrap();
+            db.set_cursor(12).unwrap();
+            db.save(&n).unwrap();
+            // Simulate a v3 database (no embed column, stale numeric tags, missing frontmatter tags).
+            db.conn
+                .execute_batch(
+                    "DROP TABLE links;
+                     CREATE TABLE links (source TEXT NOT NULL REFERENCES files(id) ON DELETE CASCADE,target TEXT NOT NULL,PRIMARY KEY(source,target));
+                     DELETE FROM tags;",
+                )
+                .unwrap();
+            db.conn
+                .execute("INSERT INTO tags VALUES (?1,'1')", [&id])
+                .unwrap();
+            db.conn
+                .execute("INSERT INTO tags VALUES (?1,'280')", [&id])
+                .unwrap();
+            db.conn.execute_batch("PRAGMA user_version=3;").unwrap();
+        }
+        let db = Index::open(&path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), 4);
+        assert_eq!(db.setting("need_resnapshot").unwrap().as_deref(), Some("1"));
+        let hits = db.search_hits("", 10).unwrap();
+        let hit = hits.iter().find(|h| h.id == id).unwrap();
+        assert_eq!(
+            hit.tags,
+            vec![
+                "dreams".to_string(),
+                "homelab".to_string(),
+                "real".to_string()
+            ]
+        );
     }
 }

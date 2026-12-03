@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import serverNoteFixtures from '../../../crates/vj-model/tests/server-note-fixtures.json';
 import {
   buildCollectionView,
   collectionsForFile,
+  extractNoteTagNames,
   extractNoteTags,
   newlySharedCollections,
   overlapNotes,
@@ -128,6 +130,15 @@ describe('collections helpers', () => {
       'ops',
       'vfitness/spec',
     ]);
+  });
+
+  it('matches all server notefmt tag fixtures', () => {
+    expect(serverNoteFixtures.length).toBeGreaterThan(0);
+    for (const fixture of serverNoteFixtures) {
+      expect(extractNoteTagNames(fixture.text).sort(), fixture.name).toEqual(
+        fixture.tags,
+      );
+    }
   });
 
   it('builds sections, overview, files, lists, and Venn overlaps', () => {
