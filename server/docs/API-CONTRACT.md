@@ -45,9 +45,9 @@ string for metadata-only search; filename/path fallback when omitted):
  "modified_at":1794196800000,"role":"owner","deleted":false}
 ```
 
-An attachment with stored tags also has `"tags":["Trip","beach"]` (names as first
+An attachment or list with stored tags also has `"tags":["Trip","beach"]` (names as first
 written, ordered by their casefolded key). The key is absent when it has none, and
-never present on notes or lists: their tags are in their text. A tag change bumps
+never present on notes: a note's tags are in its text. A tag change bumps
 `version` and appears in the feed as an `update` at the same `revision`.
 
 `Document` is `{"meta": FileMeta, "content": "<standard padded base64>"}`.
@@ -63,7 +63,7 @@ exercises this envelope.
 | `GET api/files/{uuid}` | none | Document of currently readable live file | 403 access removed; 404 unknown; 401 |
 | `PUT api/files/{uuid}` | WriteRequest + `If-Match: "N"`, `X-VJ-Version: V` | 200 Document of committed, possibly server-normalized revision, at the path it ended up at (a taken name gets a number) | 409 **Document directly** with current revision/content; 403 read-only; 404 invalid base; 410 deleted without restore; 422 path/list invalid; 413 too large; 428 missing/invalid precondition; 401 |
 | `DELETE api/files/{uuid}` | `If-Match: "N"`, `X-VJ-Version: V` | 200 Document with `deleted:true`, unchanged content revision | same 409 Document; 403; 404; 428; 401 |
-| `PATCH api/files/{uuid}/tags` | `{"add":["Trip"],"remove":["beach"]}`, each at most 100 names | 200 FileMeta with the attachment's tags as stored. Adds and removes rather than a whole list, so two devices tagging at once both land; no precondition | 400 not lists of strings; 403 read-only; 404 unknown; 405 not PATCH; 410 deleted; 422 not an attachment or not a tag; 401 |
+| `PATCH api/files/{uuid}/tags` | `{"add":["Trip"],"remove":["beach"]}`, each at most 100 names | 200 FileMeta with the attachment or list's tags as stored. Adds and removes rather than a whole list, so two devices tagging at once both land; no precondition | 400 not lists of strings; 403 read-only; 404 unknown; 405 not PATCH; 410 deleted; 422 not an attachment or list, or not a tag; 401 |
 | `GET api/files/{uuid}/related` | none | 200 `{"files":[{"id":"uuid","path":"Notes/Run.md","title":"Run"}]}`: up to 5 notes close in meaning to this note, closest first, among those the caller can open, paths as synced. Empty when the server has no embedding model | 404 unknown or not a note; 403 access removed; 405 not GET; 401 |
 | `GET api/files/{uuid}/revisions/{revision}` | none | Document with immutable raw revision bytes | 404 pruned/unknown revision; 403 currently revoked; 401 |
 | `POST api/devices` | `{"name":"laptop"}` | 200 Device `{"id":"uuid","name":"laptop"}` | 401; 422 invalid name |
@@ -72,6 +72,13 @@ exercises this envelope.
 | `DELETE api/devices/{uuid}` | none | `{"revoked":true}`; revokes the device's bound token family (unbound pre-0009 devices: registry only) | 404 unknown/not owned; 401 |
 | `GET api/pins` | none | `{"pins":["today","<uuid>",...]}`: the home screen's pins, in order, leaving out files the caller can't open now | 401 |
 | `PUT api/pins` | `{"pins":[...]}`, each `"today"` or a file UUID, at most 50 | 200 `{"pins":[...]}` as kept: duplicates and files the caller can't open dropped | 400 not a JSON object; 422 a pin that's neither; 401 |
+| `GET api/collections` | none | `{"collections":[Collection]}`: collections owned by or shared with the caller (including archived) | 401 |
+| `POST api/collections` | `{"tag":"vfitness","name":"vFitness","colour":"teal","description":"","overview_note_id":null,"hide_prefix":""}` | 200 `Collection` | 400; 403; 422 invalid/duplicate tag or field; 401 |
+| `GET api/collections/{uuid}` | none | 200 `Collection` | 404 unknown/not visible; 401 |
+| `PATCH api/collections/{uuid}` | subset of `name`, `colour`, `description`, `overview_note_id`, `hide_prefix`, `is_archived` | 200 `Collection` | 403 not owner; 404; 422; 401 |
+| `DELETE api/collections/{uuid}` | none | 200 `{"deleted":true}` (removes collection & collection shares; never deletes files or tags) | 403 not owner; 404; 401 |
+| `POST api/collections/{uuid}/shares` | `{"username":"avery","role":"edit"}` | 200 `Collection` with updated `shares` | 403 not owner; 404; 422 unknown user/role; 401 |
+| `DELETE api/collections/{uuid}/shares/{username}` | none | 200 `Collection` with updated `shares` | 403 not owner; 404; 422 unknown user; 401 |
 | `GET api/sync/stream` | `Last-Event-ID: N` | `text/event-stream`, `event: change`, `id: N`, `data: N` | 401; reconnect on stream closure/error |
 | `POST o/device-authorization/` | form: `client_id=vj-cli`, `scope=vjournal`, `resource=<base>/api/sync` | DeviceCode (below) | HTTP errors |
 | `POST o/token/` | form: `grant_type=urn:ietf:params:oauth:grant-type:device_code`, `client_id=vj-cli`, `device_code=...`, `resource=<base>/api/sync` | Token (below) | 400 `{"error":"authorization_pending"}` / `slow_down`; otherwise login fails |

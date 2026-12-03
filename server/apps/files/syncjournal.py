@@ -44,19 +44,52 @@ def _mark(files=(), folders=(), *, now=False):
     dirty[1].update(folders)
 
 
+def _collection_file_ids(collections) -> set:
+    """Every file of those collections' owners whose tags match any collection
+    (plus attachments embedded in matching notes)."""
+    from django.db.models import F, Q
+
+    from .models import File, Link, Tag
+
+    pairs = {(c.owner_id, c.tag_key) for c in collections if c is not None}
+    if not pairs:
+        return set()
+    q = Q()
+    for owner_id, tag_key in pairs:
+        q |= Q(file__owner_id=owner_id) & (Q(key=tag_key) | Q(key__startswith=tag_key + "/"))
+    matched = set(Tag.objects.filter(q).values_list("file_id", flat=True))
+    if matched:
+        embedded = set(
+            Link.objects.filter(
+                source_id__in=matched,
+                embed=True,
+                target__kind=File.Kind.ATTACHMENT,
+                target__owner_id=F("source__owner_id"),
+            ).values_list("target_id", flat=True)
+        )
+        matched |= embedded
+    return matched
+
+
 def _mark_rows(model, rows, *, now=False):
-    from .models import File, Folder, Revision, Share
+    from .models import Collection, File, Folder, Revision, Share
 
     rows = list(rows)
     if model is File:
         _mark(files=[r.pk for r in rows], now=now)
     elif model is Folder:
         _mark(folders=[r.pk for r in rows], now=now)
+    elif model is Collection:
+        _mark(files=_collection_file_ids(rows), now=now)
     elif model is Revision:
         _mark(files=[r.file_id for r in rows], now=now)
     elif model is Share:
+        coll_ids = {r.collection_id for r in rows if r.collection_id}
+        coll_files = (
+            _collection_file_ids(Collection.objects.filter(pk__in=coll_ids)) if coll_ids else set()
+        )
         _mark(
-            files=[r.file_id for r in rows if r.file_id],
+            files=[r.file_id for r in rows if r.file_id] + list(coll_files),
             folders=[r.folder_id for r in rows if r.folder_id],
             now=now,
         )
@@ -64,16 +97,24 @@ def _mark_rows(model, rows, *, now=False):
 
 def _expand(file_ids, folder_ids) -> set:
     """Every file whose path or inherited roles can depend on these rows."""
-    from .models import File, Folder
+    from .models import File, Folder, Link
 
-    files, folders, seen_lists = set(file_ids), set(), set()
+    files, folders, seen_files = set(file_ids), set(), set()
     frontier = set(folder_ids)
     while True:
-        # Notes on a list's items follow its shares and deletion.
-        lists = files - seen_lists
-        seen_lists |= lists
-        if lists:
-            files |= set(File.objects.filter(item_list__in=lists).values_list("pk", flat=True))
+        # Notes on a list's items follow its shares and deletion; attachments
+        # embedded in a note follow its collection shares and deletion.
+        batch = files - seen_files
+        seen_files |= batch
+        if batch:
+            files |= set(File.objects.filter(item_list__in=batch).values_list("pk", flat=True))
+            files |= set(
+                Link.objects.filter(
+                    source_id__in=batch,
+                    embed=True,
+                    target__kind=File.Kind.ATTACHMENT,
+                ).values_list("target_id", flat=True)
+            )
         if not frontier:
             return files
         folders |= frontier
@@ -239,7 +280,7 @@ def _file_image(file, number, rev=_UNKNOWN, frontmatter=_UNKNOWN, tags=_UNKNOWN)
         "modified_at": int(file.updated_at.timestamp() * 1000),
         "deleted": file.deleted_at is not None,
     }
-    if file.kind == File.Kind.ATTACHMENT:
+    if file.kind in (File.Kind.ATTACHMENT, File.Kind.LIST):
         if tags is _UNKNOWN:
             from .tags import stored
 
@@ -339,7 +380,7 @@ def _roles(file, chain):
     from django.db.models import Q
 
     from . import permissions
-    from .models import Share
+    from .models import File, Link, Share, Tag
 
     roles = {file.owner_id: permissions.OWNER}
     if chain:
@@ -349,6 +390,29 @@ def _roles(file, chain):
         found |= Q(folder__in=chain)
     for user_id, role in Share.objects.filter(found).values_list("user_id", "role"):
         roles[user_id] = permissions.strongest(roles.get(user_id), role)
+    # Collection shares matching the file's tags (or, for an attachment, an
+    # owner's live note that embeds it).
+    coll_shares = list(
+        Share.objects.filter(collection__owner_id=file.owner_id).values_list(
+            "user_id", "collection__tag_key", "role"
+        )
+    )
+    if coll_shares:
+        keys = set(Tag.objects.filter(file=file).values_list("key", flat=True))
+        if file.kind == File.Kind.ATTACHMENT:
+            embedder_ids = Link.objects.filter(
+                target=file,
+                embed=True,
+                source__owner_id=file.owner_id,
+                source__kind=File.Kind.NOTE,
+                source__deleted_at__isnull=True,
+            ).values_list("source_id", flat=True)
+            keys.update(Tag.objects.filter(file_id__in=embedder_ids).values_list("key", flat=True))
+        if keys:
+            for user_id, tag_key, role in coll_shares:
+                prefix = tag_key + "/"
+                if any(k == tag_key or k.startswith(prefix) for k in keys):
+                    roles[user_id] = permissions.strongest(roles.get(user_id), role)
     # A note on a list item: whoever holds the list (permissions.item_list_role).
     lst = file.item_list if file.item_list_id else None
     if lst is not None and lst.owner_id == file.owner_id and lst.kind == lst.Kind.LIST and lst.deleted_at is None:
@@ -395,7 +459,9 @@ def _reconcile_files(clock, file_ids):
     }
     from .tags import stored_many
 
-    stored_tags = stored_many([pk for pk, f in files.items() if f.kind == File.Kind.ATTACHMENT])
+    stored_tags = stored_many(
+        [pk for pk, f in files.items() if f.kind in (File.Kind.ATTACHMENT, File.Kind.LIST)]
+    )
     folders = _Folders(files.values())
     chains = {pk: folders.chain(f.folder_id) for pk, f in files.items()}
     shared_ids = set(

@@ -1,6 +1,13 @@
 from django.contrib import admin
 
-from .models import File, Folder, Revision
+from .models import Collection, File, Folder, Revision
+
+
+@admin.register(Collection)
+class CollectionAdmin(admin.ModelAdmin):
+    list_display = ("name", "tag", "owner", "colour", "is_archived", "updated_at")
+    list_filter = ("colour", "is_archived")
+    list_select_related = ("owner", "overview_note")
 
 
 @admin.register(Folder)

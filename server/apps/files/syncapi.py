@@ -30,9 +30,10 @@ from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from oauth2_provider.models import get_access_token_model, get_refresh_token_model
 
-from . import editing, events, item_notes, listfmt, names, notes, permissions, pins, tags
+from . import collections, editing, events, item_notes, listfmt, names, notes, permissions, pins, sharing, tags
 from .models import (
     ChangeLog,
+    Collection,
     File,
     SyncDevice,
     SyncFileIdentity,
@@ -452,8 +453,8 @@ def file_tags(request, user, file_id):
     file = _visible(user, file_id)
     if file.deleted_at is not None:
         raise ApiProblem(410, "deleted")
-    if file.kind != File.Kind.ATTACHMENT:
-        raise ApiProblem(422, "only attachments have stored tags; a note's are in its text")
+    if file.kind not in tags.STORED_KINDS:
+        raise ApiProblem(422, "only attachments and lists have stored tags; a note's are in its text")
     if not permissions.can_edit(user, file):
         raise PermissionDenied
     if add:
@@ -523,6 +524,104 @@ def pin_list(request, user):
     if request.method != "GET":
         return HttpResponseNotAllowed(["GET", "PUT"])
     return JsonResponse({"pins": pins.keys(user)})
+
+
+def _collection_entry(user, collection_id):
+    for entry in collections.visible_collections(user, include_archived=True):
+        if entry.collection.pk == collection_id:
+            return entry
+    raise File.DoesNotExist
+
+
+@api
+def collections_list(request, user):
+    """GET: every collection visible to the caller (owned and shared with them).
+    POST: create a collection owned by the caller."""
+    if request.method == "GET":
+        entries = collections.visible_collections(user, include_archived=True)
+        return JsonResponse(
+            {"collections": [collections.serialize_collection(e) for e in entries]}
+        )
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["GET", "POST"])
+    body = _json(request)
+    try:
+        coll = collections.create_collection(
+            user,
+            tag=body.get("tag", ""),
+            name=body.get("name", ""),
+            colour=body.get("colour", Collection.Colour.TEAL),
+            description=body.get("description", ""),
+            overview_note=body.get("overview_note_id"),
+            hide_prefix=body.get("hide_prefix", ""),
+        )
+    except ValidationError as exc:
+        raise ApiProblem(422, exc.messages[0]) from None
+    entry = _collection_entry(user, coll.pk)
+    return JsonResponse(collections.serialize_collection(entry))
+
+
+@api
+def collection_detail(request, user, collection_id):
+    """GET, PATCH, DELETE one collection."""
+    if request.method not in ("GET", "PATCH", "DELETE"):
+        return HttpResponseNotAllowed(["GET", "PATCH", "DELETE"])
+    entry = _collection_entry(user, collection_id)
+    if request.method == "GET":
+        return JsonResponse(collections.serialize_collection(entry))
+    if request.method == "DELETE":
+        collections.delete_collection(user, entry.collection)
+        return JsonResponse({"deleted": True})
+    body = _json(request)
+    kwargs = {}
+    for key, arg in (
+        ("name", "name"),
+        ("colour", "colour"),
+        ("description", "description"),
+        ("overview_note_id", "overview_note"),
+        ("hide_prefix", "hide_prefix"),
+        ("is_archived", "is_archived"),
+    ):
+        if key in body:
+            kwargs[arg] = body[key]
+    try:
+        collections.update_collection(user, entry.collection, **kwargs)
+    except ValidationError as exc:
+        raise ApiProblem(422, exc.messages[0]) from None
+    return JsonResponse(collections.serialize_collection(_collection_entry(user, collection_id)))
+
+
+@api
+def collection_shares(request, user, collection_id):
+    """POST {"username": "...", "role": "edit"|"read"}: share a collection."""
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    entry = _collection_entry(user, collection_id)
+    body = _json(request)
+    username = body.get("username")
+    role = body.get("role", "edit")
+    if not isinstance(username, str) or not username.strip():
+        raise ApiProblem(422, "username is required")
+    try:
+        sharing.share(user, entry.collection, username, role)
+    except (ValidationError, UnknownUser) as exc:
+        msg = exc.messages[0] if isinstance(exc, ValidationError) else str(exc)
+        raise ApiProblem(422, msg) from None
+    return JsonResponse(collections.serialize_collection(_collection_entry(user, collection_id)))
+
+
+@api
+def collection_share_remove(request, user, collection_id, username):
+    """DELETE: remove someone's access to a collection."""
+    if request.method != "DELETE":
+        return HttpResponseNotAllowed(["DELETE"])
+    entry = _collection_entry(user, collection_id)
+    try:
+        sharing.unshare(user, entry.collection, username)
+    except (ValidationError, UnknownUser) as exc:
+        msg = exc.messages[0] if isinstance(exc, ValidationError) else str(exc)
+        raise ApiProblem(422, msg) from None
+    return JsonResponse(collections.serialize_collection(_collection_entry(user, collection_id)))
 
 
 def _device_image(device):

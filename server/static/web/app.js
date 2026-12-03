@@ -543,6 +543,30 @@ function loadEditor(src) {
         return;
       }
       if (resp.status === 204) { showSavedNote(); return; }
+      if (resp.status === 409 && resp.headers.get("content-type")?.includes("application/json")) {
+        const data = await resp.json().catch(() => null);
+        if (data?.needs_share_confirm && window.vjournalShareConfirm) {
+          submitting = false;
+          const ok = await window.vjournalShareConfirm(data.title || "this note", "note", data.collections || []);
+          if (ok) {
+            let input = form.querySelector('input[name="confirm_share"]');
+            if (!input) {
+              input = document.createElement("input");
+              input.type = "hidden";
+              input.name = "confirm_share";
+              form.append(input);
+            }
+            input.value = "1";
+            await save();
+            input.value = "";
+          } else {
+            // Keep unsaved text locally without re-prompting until edited again.
+            again = false;
+            showDirty();
+          }
+          return;
+        }
+      }
       if ((resp.status === 409 || resp.status === 400) && main) {
         const html = await resp.text();
         if (html.includes("data-editor")) {
@@ -801,4 +825,151 @@ window.addEventListener("vjournal:problem", (event) => {
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && panel.classList.contains("open")) { set(false); toggle.focus(); }
   });
+})();
+
+// --- Collections: section expanders, Make a collection modal, share warning ---
+(() => {
+  // Expand "Show all N" rows in collection sections.
+  document.addEventListener("click", (event) => {
+    const btn = event.target.closest("[data-coll-expand]");
+    if (!btn) return;
+    const card = btn.closest("[data-coll-section]");
+    const more = card?.querySelector("[data-coll-more]");
+    if (!more) return;
+    more.hidden = false;
+    btn.remove();
+  });
+
+  // "Make #tag a collection" modal on /tags/.
+  const mcModal = document.getElementById("make-collection-modal");
+  if (mcModal) {
+    const tagInput = mcModal.querySelector("[data-mc-tag]");
+    const tagLabel = mcModal.querySelector("[data-mc-tag-label]");
+    const sub = mcModal.querySelector("[data-mc-sub]");
+    const nameInput = mcModal.querySelector("[data-mc-name]");
+    const prefixInput = mcModal.querySelector("[data-mc-prefix]");
+    const closeMc = () => { mcModal.hidden = true; };
+
+    document.addEventListener("click", (event) => {
+      const trigger = event.target.closest("[data-make-collection]");
+      if (!trigger) return;
+      event.preventDefault();
+      const tag = trigger.dataset.tag || "";
+      const name = trigger.dataset.name || tag;
+      const notes = Number(trigger.dataset.notes || 0);
+      const files = Number(trigger.dataset.files || 0);
+      const lists = Number(trigger.dataset.lists || 0);
+      if (tagInput) tagInput.value = tag;
+      if (tagLabel) tagLabel.textContent = tag;
+      if (nameInput) nameInput.value = name;
+      if (prefixInput) prefixInput.value = "";
+      if (sub) {
+        const parts = [];
+        if (notes) parts.push(`${notes} note${notes === 1 ? "" : "s"}`);
+        if (files) parts.push(`${files} file${files === 1 ? "" : "s"}`);
+        if (lists) parts.push(`${lists} list${lists === 1 ? "" : "s"}`);
+        sub.textContent = parts.length
+          ? `${parts.join(" and ")} already have this tag. They'll all be in it.`
+          : "Any note, list or file with this tag will appear here.";
+      }
+      mcModal.hidden = false;
+      nameInput?.focus();
+    });
+    mcModal.querySelector("[data-mc-cancel]")?.addEventListener("click", closeMc);
+    mcModal.addEventListener("click", (event) => { if (event.target === mcModal) closeMc(); });
+    document.addEventListener("keydown", (event) => { if (event.key === "Escape" && !mcModal.hidden) closeMc(); });
+  }
+
+  // "This will share..." confirmation modal (notes, files, and lists).
+  const swModal = document.getElementById("share-warn-modal");
+  if (swModal) {
+    const titleEl = swModal.querySelector("[data-sw-title]");
+    const bodyEl = swModal.querySelector("[data-sw-body]");
+    const peopleEl = swModal.querySelector("[data-sw-people]");
+    const cancelBtn = swModal.querySelector("[data-sw-cancel]");
+    const confirmBtn = swModal.querySelector("[data-sw-confirm]");
+    let pendingResolve = null;
+
+    const finish = (answer) => {
+      swModal.hidden = true;
+      const r = pendingResolve;
+      pendingResolve = null;
+      r?.(answer);
+    };
+    cancelBtn?.addEventListener("click", () => finish(false));
+    confirmBtn?.addEventListener("click", () => finish(true));
+    swModal.addEventListener("click", (event) => { if (event.target === swModal) finish(false); });
+    document.addEventListener("keydown", (event) => { if (event.key === "Escape" && !swModal.hidden) finish(false); });
+
+    window.vjournalShareConfirm = (itemTitle, itemKind, colls) => new Promise((resolve) => {
+      pendingResolve = resolve;
+      if (titleEl) titleEl.textContent = itemTitle;
+      const first = colls[0];
+      if (bodyEl && first) {
+        bodyEl.textContent = colls.length === 1
+          ? `#${first.tag} is a shared collection. Adding the tag puts this ${itemKind} in it, and everyone ${first.name} is shared with will see it.`
+          : `Adding these tags puts this ${itemKind} in shared collections (${colls.map((c) => c.name).join(", ")}), and everyone they're shared with will see it.`;
+      }
+      if (peopleEl) {
+        peopleEl.innerHTML = "";
+        const seen = new Map();
+        for (const c of colls) {
+          for (const s of c.shares || []) {
+            if (!seen.has(s.username)) seen.set(s.username, s);
+          }
+        }
+        const people = [...seen.values()];
+        const avatars = document.createElement("div");
+        avatars.className = "share-warn-avatars";
+        for (const p of people.slice(0, 4)) {
+          const av = document.createElement("span");
+          av.className = "share-warn-avatar";
+          av.textContent = (p.display_name || p.username || "?").slice(0, 1).toUpperCase();
+          avatars.append(av);
+        }
+        const text = document.createElement("span");
+        text.className = "share-warn-text";
+        const names = people.map((p) => p.display_name || p.username).join(", ");
+        text.textContent = `${names} · ${people.length} ${people.length === 1 ? "person" : "people"}`;
+        peopleEl.append(avatars, text);
+      }
+      swModal.hidden = false;
+      confirmBtn?.focus();
+    });
+
+    // Intercept stored-tag add forms on file and list pages.
+    const sharedEl = document.getElementById("shared-collections-data");
+    const existingEl = document.getElementById("existing-tags-data");
+    const sharedColls = sharedEl ? JSON.parse(sharedEl.textContent || "[]") : [];
+    const existingKeys = new Set(existingEl ? JSON.parse(existingEl.textContent || "[]") : []);
+    const matchesTag = (k, tk) => k === tk || k.startsWith(tk + "/");
+
+    if (sharedColls.length) {
+      document.addEventListener("submit", async (event) => {
+        const form = event.target.closest("[data-tag-add-form]");
+        if (!form || form.dataset.shareConfirmed === "1") return;
+        const raw = form.querySelector('input[name="add"]')?.value || "";
+        const newKeys = raw.replace(/,/g, " ").split(/\s+/).map((t) => t.replace(/^#/, "").trim().toLowerCase()).filter(Boolean);
+        const triggered = sharedColls.filter((c) => {
+          const wasIn = [...existingKeys].some((k) => matchesTag(k, c.tag_key));
+          const nowIn = newKeys.some((k) => matchesTag(k, c.tag_key));
+          return nowIn && !wasIn;
+        });
+        if (!triggered.length) return;
+        event.preventDefault();
+        const ok = await window.vjournalShareConfirm(form.dataset.itemTitle || "this item", "item", triggered);
+        if (!ok) return;
+        let input = form.querySelector('input[name="confirm_share"]');
+        if (!input) {
+          input = document.createElement("input");
+          input.type = "hidden";
+          input.name = "confirm_share";
+          form.append(input);
+        }
+        input.value = "1";
+        form.dataset.shareConfirmed = "1";
+        form.submit();
+      });
+    }
+  }
 })();

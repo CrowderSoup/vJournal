@@ -999,6 +999,19 @@
   }
 }
 
+.frame-dot {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  margin: 0 4.5px;
+  border-radius: 50%;
+  background: var(--coll-teal);
+}
+.frame-dot[data-colour="copper"] { background: var(--coll-copper); }
+.frame-dot[data-colour="plum"] { background: var(--coll-plum); }
+.frame-dot[data-colour="moss"] { background: var(--coll-moss); }
+.frame-dot[data-colour="slate"] { background: var(--coll-slate); }
+
 @media (prefers-reduced-motion: reduce) {
   .frame-sidebar,
   .frame-scrim {

@@ -11,6 +11,16 @@
 {% block content %}
   <article class="paper file-page">
     <header class="note-head">
+      {% if collection_crumbs %}
+        <nav class="coll-crumbs" aria-label="Collections">
+          {% for cc in collection_crumbs %}
+            <a class="coll-crumb" href="{% url 'collection' cc.id %}">
+              <span class="coll-dot" data-colour="{{ cc.colour }}" aria-hidden="true"></span>
+              <span>{{ cc.name }}</span>
+            </a>
+          {% endfor %}
+        </nav>
+      {% endif %}
       <h1>{{ entry.file.name }}</h1>
       <div class="tags">
         <span class="chip plain"><time datetime="{{ entry.file.updated_at|date:'c' }}">Added {{ entry.file.updated_at|changed:"mid" }}</time></span>
@@ -40,7 +50,7 @@
       {% endif %}
       {% if from_notes %}<p class="muted" style="margin:0">Faded tags come from the notes it's in.</p>{% endif %}
       {% if can_edit %}
-        <form method="post" class="row">
+        <form method="post" class="row" data-tag-add-form data-item-title="{{ entry.file.name }}">
           {% csrf_token %}
           <input type="text" name="add" placeholder="Add a tag, like trip" aria-label="Add tags" autocomplete="off" autocapitalize="none" spellcheck="false" required>
           <button class="btn" type="submit">Add</button>
@@ -59,4 +69,7 @@
       <p class="muted" style="margin:0 4px">Not in any note yet. Add it to one with ![[{{ entry.file.name }}]].</p>
     {% endif %}
   </div>
+  {{ shared_collections|json_script:"shared-collections-data" }}
+  {{ existing_tag_keys|json_script:"existing-tags-data" }}
+  {% include "web/_share_warning_modal.html" %}
 {% endblock %}

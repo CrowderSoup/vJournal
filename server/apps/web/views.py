@@ -32,10 +32,10 @@ from django.utils.safestring import mark_safe
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 
-from apps.files import attaching, daily, editing, exporting, importing, uploads, item_notes, listfmt, notefmt, permissions, pins, reading, services, sharing
+from apps.files import attaching, collections, daily, editing, exporting, importing, uploads, item_notes, listfmt, notefmt, permissions, pins, reading, services, sharing
 from apps.files import search as note_search
 from apps.files import tags as file_tags
-from apps.files.models import File, Folder, Link, NoteMeta, Share, Tag
+from apps.files.models import Collection, File, Folder, Link, NoteMeta, Share, Tag
 from apps.files.notes import content_type_for, note_title
 from apps.files.paths import PathNotFound, display_path, folder_tag, in_share, resolve_folder, shared_folder_paths
 from apps.files.storage import get_store, revision_key
@@ -163,15 +163,23 @@ def new(request):
     if picked and picked not in top:
         top.insert(0, picked)
     templates = daily.templates(request.user)
-    return render(request, "web/new.html", {"folders": top, "chosen": chosen, "templates": templates})
+    prefill_tag = (request.GET.get("tag") or "").strip().lstrip("#")
+    return render(
+        request,
+        "web/new.html",
+        {"folders": top, "chosen": chosen, "templates": templates, "prefill_tag": prefill_tag},
+    )
 
 
 @login_required
 @require_POST
 def create_list(request):
     folder = _folder_or_none(request.POST.get("folder"))
+    prefill_tag = (request.POST.get("tag") or "").strip().lstrip("#")
     try:
         state = services.create_list(request.user, request.POST.get("title", ""), folder=folder)
+        if prefill_tag:
+            file_tags.add(state.file, [prefill_tag])
     except (listfmt.ListFormatError, ValidationError, PermissionDenied) as exc:
         messages.error(request, _message(exc))
         return redirect(_new_url(folder))
@@ -424,6 +432,44 @@ def list_items(request, file_id):
 
 
 @login_required
+@require_POST
+def list_tags_edit(request, file_id):
+    """Add or remove stored tags on a list, confirming first if the owner adds
+    a tag belonging to a shared collection."""
+    state = _get_list(request, file_id)
+    file = state.file
+    if not permissions.can_edit(request.user, file):
+        raise PermissionDenied
+    added = [t.lstrip("#") for t in request.POST.get("add", "").replace(",", " ").split() if t.strip()]
+    removed = request.POST.get("remove", "").strip()
+    if added and file.owner_id == request.user.pk and request.POST.get("confirm_share") != "1":
+        old_keys = {notefmt.tag_key(t) for t in file_tags.stored(file)}
+        new_keys = old_keys | {notefmt.tag_key(t) for t in added if notefmt.clean_tag(t)}
+        triggered = collections.newly_shared_collections(request.user, old_keys, new_keys)
+        if triggered:
+            return render(
+                request,
+                "web/share_confirm.html",
+                {
+                    "item_title": state.doc.title,
+                    "item_kind": "list",
+                    "collections": triggered,
+                    "action_url": reverse("list-tags", args=[file.id]),
+                    "cancel_url": reverse("list", args=[file.id]),
+                    "fields": [("add", request.POST.get("add", ""))],
+                },
+            )
+    try:
+        if added:
+            file_tags.add(file, added)
+        if removed:
+            file_tags.remove(file, [removed])
+    except ValidationError as exc:
+        messages.error(request, _message(exc))
+    return redirect("list", file_id=file.id)
+
+
+@login_required
 def share_page(request, kind, target_id):
     target = _share_target(request, kind, target_id)
     if request.method == "POST":
@@ -447,15 +493,24 @@ def share_page(request, kind, target_id):
         except (sharing.UnknownUser, ValidationError, PermissionDenied) as exc:
             messages.error(request, _message(exc))
         return redirect(request.path)
+    if kind == "collection":
+        shown_path = target.name
+        back_url = reverse("collection", args=[target.id])
+    elif kind == "list":
+        shown_path = display_path(request.user, target)
+        back_url = reverse("list", args=[target.id])
+    else:
+        shown_path = display_path(request.user, target)
+        back_url = _folder_url(request.user, target)
     return render(
         request,
         "web/share.html",
         {
             "target": target,
             "kind": kind,
-            "path": display_path(request.user, target),
+            "path": shown_path,
             "shares": sharing.shares_of(request.user, target),
-            "back": reverse("list", args=[target.id]) if kind == "list" else _folder_url(request.user, target),
+            "back": back_url,
         },
     )
 
@@ -596,18 +651,44 @@ def _item_counts(files) -> dict:
 def _tag_counts(user) -> list[dict]:
     """Your tags, most used first, as the Tags page and the search filter
     show them."""
-    visible = [e for e in sharing.visible_files(user, kinds=(File.Kind.NOTE, File.Kind.ATTACHMENT)) if not is_hidden(e.path)]
-    notes_open = {e.file.id for e in visible if e.file.kind == File.Kind.NOTE}
-    files = [e.file.id for e in visible if e.file.kind == File.Kind.ATTACHMENT]
-    # key -> (name, files with it): notes' own tags, and files' tags,
-    # stored or from the notes that embed them.
+    # Read notes+files and lists separately so RequestMemoMiddleware reuses the
+    # same cached reads that /search/ already made.
+    visible_nf = [
+        e
+        for e in sharing.visible_files(user, kinds=(File.Kind.NOTE, File.Kind.ATTACHMENT))
+        if not is_hidden(e.path)
+    ]
+    visible_lists = [
+        e for e in sharing.visible_files(user, kinds=(File.Kind.LIST,)) if not is_hidden(e.path)
+    ]
+    notes_open = {e.file.id for e in visible_nf if e.file.kind == File.Kind.NOTE}
+    files = [e.file.id for e in visible_nf if e.file.kind == File.Kind.ATTACHMENT]
+    lists = [e.file.id for e in visible_lists]
+    # key -> [name, note_ids, file_ids, list_ids]
     counted: dict = {}
-    for file_id, key, name in Tag.objects.filter(file_id__in=notes_open).filter(Q(in_frontmatter=True) | Q(in_body=True)).values_list("file_id", "key", "name"):
-        counted.setdefault(key, [name, set()])[1].add(file_id)
+    for file_id, key, name in (
+        Tag.objects.filter(file_id__in=notes_open)
+        .filter(Q(in_frontmatter=True) | Q(in_body=True))
+        .values_list("file_id", "key", "name")
+    ):
+        counted.setdefault(key, [name, set(), set(), set()])[1].add(file_id)
     for file_id, names in file_tags.file_tags(files, notes_open).items():
         for name in names:
-            counted.setdefault(notefmt.tag_key(name), [name, set()])[1].add(file_id)
-    rows = [{"key": key, "name": name, "count": len(ids)} for key, (name, ids) in counted.items()]
+            counted.setdefault(notefmt.tag_key(name), [name, set(), set(), set()])[2].add(file_id)
+    for file_id, names in file_tags.stored_many(lists).items():
+        for name in names:
+            counted.setdefault(notefmt.tag_key(name), [name, set(), set(), set()])[3].add(file_id)
+    rows = [
+        {
+            "key": key,
+            "name": name,
+            "count": len(nids) + len(fids) + len(lids),
+            "notes_count": len(nids),
+            "files_count": len(fids),
+            "lists_count": len(lids),
+        }
+        for key, (name, nids, fids, lids) in counted.items()
+    ]
     rows.sort(key=lambda r: (-r["count"], r["key"]))
     return rows
 
@@ -717,9 +798,224 @@ def _shared_name(title: str, text: str) -> str:
     return name or f"Shared {timezone.localdate():%Y-%m-%d}"
 
 
+def _own_note_options(user) -> list[dict]:
+    """The user's own live notes for the Collection overview note picker."""
+    own_notes = list(
+        File.objects.filter(owner=user, kind=File.Kind.NOTE, deleted_at__isnull=True)
+        .exclude(name__startswith="_")
+        .order_by("-updated_at")[:200]
+    )
+    fms = dict(
+        NoteMeta.objects.filter(file_id__in=[f.id for f in own_notes]).values_list("file_id", "frontmatter")
+    )
+    return [
+        {"id": str(f.id), "title": note_title(f, fms.get(f.id) or {})}
+        for f in own_notes
+    ]
+
+
 @login_required
 def tags(request):
-    return render(request, "web/tags.html", {"tags": _tag_counts(request.user)})
+    raw_tags = _tag_counts(request.user)
+    own_colls = {
+        e.collection.tag_key: e.collection
+        for e in collections.visible_collections(request.user, include_archived=True)
+        if e.role == permissions.OWNER
+    }
+    # Roll up nested tags into their top-level counts for Make-a-collection hints,
+    # while keeping every tag visible in the list.
+    for row in raw_tags:
+        coll = own_colls.get(row["key"])
+        row["collection"] = coll
+        row["suggested_name"] = row["name"].rsplit("/", 1)[-1]
+    return render(
+        request,
+        "web/tags.html",
+        {
+            "tags": raw_tags,
+            "colours": collections.VALID_COLOURS,
+            "note_options": _own_note_options(request.user),
+        },
+    )
+
+
+@login_required
+def collection_create(request):
+    """Promote a tag into a collection, or create a brand-new collection."""
+    prefill_tag = (request.GET.get("tag") or "").strip().lstrip("#")
+    if request.method == "POST":
+        raw_tag = request.POST.get("tag", "").strip().lstrip("#")
+        name = request.POST.get("name", "").strip()
+        colour = request.POST.get("colour", Collection.Colour.TEAL)
+        description = request.POST.get("description", "")
+        overview_id = request.POST.get("overview_note") or None
+        hide_prefix = request.POST.get("hide_prefix", "")
+        if request.POST.get("hide_prefix_toggle") == "0":
+            hide_prefix = ""
+        try:
+            coll = collections.create_collection(
+                request.user,
+                tag=raw_tag,
+                name=name,
+                colour=colour,
+                description=description,
+                overview_note=overview_id,
+                hide_prefix=hide_prefix,
+            )
+        except (ValidationError, PermissionDenied) as exc:
+            messages.error(request, _message(exc))
+            prefill_tag = raw_tag
+        else:
+            messages.success(request, f"Created collection {coll.name}.")
+            return redirect("collection", collection_id=coll.id)
+
+    suggested_name = prefill_tag.rsplit("/", 1)[-1] if prefill_tag else ""
+    suggested_prefix = ""
+    tag_notes_count = 0
+    tag_files_count = 0
+    if prefill_tag:
+        tk = notefmt.tag_key(prefill_tag)
+        matched_ids = list(
+            Tag.objects.filter(file__owner=request.user, file__deleted_at__isnull=True)
+            .filter(Q(key=tk) | Q(key__startswith=tk + "/"))
+            .values_list("file_id", "file__kind")
+        )
+        nids = {fid for fid, kind in matched_ids if kind == File.Kind.NOTE}
+        fids = {fid for fid, kind in matched_ids if kind == File.Kind.ATTACHMENT}
+        tag_notes_count = len(nids)
+        tag_files_count = len(fids)
+        if nids:
+            fms = dict(NoteMeta.objects.filter(file_id__in=nids).values_list("file_id", "frontmatter"))
+            titles = [
+                note_title(f, fms.get(f.id) or {})
+                for f in File.objects.filter(pk__in=nids)
+            ]
+            suggested_prefix = collections.detect_prefix(titles, suggested_name)
+
+    return render(
+        request,
+        "web/collection_form.html",
+        {
+            "mode": "create",
+            "prefill_tag": prefill_tag,
+            "suggested_name": suggested_name,
+            "suggested_prefix": suggested_prefix,
+            "tag_notes_count": tag_notes_count,
+            "tag_files_count": tag_files_count,
+            "colours": collections.VALID_COLOURS,
+            "note_options": _own_note_options(request.user),
+        },
+    )
+
+
+def _get_collection_entry(user, collection_id):
+    for entry in collections.visible_collections(user, include_archived=True):
+        if entry.collection.pk == collection_id:
+            return entry
+    raise Http404
+
+
+@login_required
+def collection_detail(request, collection_id):
+    """Collection home page: overview, nested-tag sections, files, lists, and
+    optional Venn overlap filter (?also=<other_id>&mode=both|only)."""
+    entry = _get_collection_entry(request.user, collection_id)
+    contents = collections.collection_contents(request.user, entry)
+    coll = entry.collection
+
+    also_id = (request.GET.get("also") or "").strip()
+    overlap_mode = "only" if request.GET.get("mode") == "only" else "both"
+    active_overlap = None
+    filtered_notes = None
+    if also_id:
+        for ov in contents.overlaps:
+            if str(ov.entry.collection.pk) == also_id:
+                active_overlap = ov
+                filtered_notes = collections.overlap_notes(
+                    contents, ov.entry.collection, mode=overlap_mode
+                )
+                break
+
+    return render(
+        request,
+        "web/collection.html",
+        {
+            "entry": entry,
+            "coll": coll,
+            "contents": contents,
+            "is_owner": entry.role == permissions.OWNER,
+            "can_edit": entry.role in (permissions.OWNER, permissions.EDIT),
+            "has_rail": bool(contents.files or contents.lists),
+            "active_overlap": active_overlap,
+            "overlap_mode": overlap_mode,
+            "filtered_notes": filtered_notes,
+            "colours": collections.VALID_COLOURS,
+            "note_options": _own_note_options(request.user) if entry.role == permissions.OWNER else [],
+        },
+    )
+
+
+@login_required
+def collection_edit(request, collection_id):
+    entry = _get_collection_entry(request.user, collection_id)
+    coll = entry.collection
+    if entry.role != permissions.OWNER:
+        raise PermissionDenied
+    if request.method == "POST":
+        hide_prefix = request.POST.get("hide_prefix", "")
+        if request.POST.get("hide_prefix_toggle") == "0":
+            hide_prefix = ""
+        try:
+            collections.update_collection(
+                request.user,
+                coll,
+                name=request.POST.get("name", ""),
+                colour=request.POST.get("colour", coll.colour),
+                description=request.POST.get("description", ""),
+                overview_note=request.POST.get("overview_note") or None,
+                hide_prefix=hide_prefix,
+            )
+        except (ValidationError, PermissionDenied) as exc:
+            messages.error(request, _message(exc))
+        else:
+            messages.success(request, f"Updated {coll.name}.")
+            return redirect("collection", collection_id=coll.id)
+    return render(
+        request,
+        "web/collection_form.html",
+        {
+            "mode": "edit",
+            "coll": coll,
+            "colours": collections.VALID_COLOURS,
+            "note_options": _own_note_options(request.user),
+        },
+    )
+
+
+@login_required
+@require_POST
+def collection_archive(request, collection_id):
+    entry = _get_collection_entry(request.user, collection_id)
+    coll = entry.collection
+    if entry.role != permissions.OWNER:
+        raise PermissionDenied
+    archived = not coll.is_archived
+    collections.update_collection(request.user, coll, is_archived=archived)
+    messages.success(request, f"{'Archived' if archived else 'Unarchived'} {coll.name}.")
+    return redirect("tags" if archived else "collection", **({} if archived else {"collection_id": coll.id}))
+
+
+@login_required
+@require_POST
+def collection_delete(request, collection_id):
+    entry = _get_collection_entry(request.user, collection_id)
+    coll = entry.collection
+    if entry.role != permissions.OWNER:
+        raise PermissionDenied
+    name = coll.name
+    collections.delete_collection(request.user, coll)
+    messages.success(request, f"Removed collection {name}. Your notes and tags are untouched.")
+    return redirect("tags")
 
 
 NOTES_PAGE = 100
@@ -966,6 +1262,10 @@ def note_detail(request, file_id):
         }
         for target in targets
     ]
+    note_tags = list(Tag.objects.filter(file=file).values_list("name", "key"))
+    collection_crumbs = collections.collections_for_file(
+        request.user, file, [k for _, k in note_tags]
+    )
     return render(
         request,
         "web/note.html",
@@ -975,7 +1275,8 @@ def note_detail(request, file_id):
             "html": html,
             "outline": _outline(html),
             "properties": [(k, _property(v)) for k, v in frontmatter.items() if k not in ("title", "tags", "tag", "aliases")],
-            "tags": list(Tag.objects.filter(file=file).values_list("name", flat=True)),
+            "tags": [n for n, _ in note_tags],
+            "collection_crumbs": collection_crumbs,
             "backlinks": backlinks,
             "links_out": links_out,
             "back_url": _shared_url(folder) if _in_shared(entry.path) else reverse("notes"),
@@ -1016,6 +1317,37 @@ def note_edit(request, file_id):
             base = int(request.POST.get("base_revision", ""))
         except ValueError:
             base = -1
+        # If the owner adds a tag belonging to one of their shared collections,
+        # ask before saving unless they already confirmed.
+        if entry.role == permissions.OWNER and request.POST.get("confirm_share") != "1":
+            old_keys = set(Tag.objects.filter(file=file).values_list("key", flat=True))
+            new_keys = {t.key for t in notefmt.parse(text).tags}
+            triggered = collections.newly_shared_collections(request.user, old_keys, new_keys)
+            if triggered:
+                meta = NoteMeta.objects.filter(file=file).first()
+                note_name = display_title(entry.path, note_title(file, meta.frontmatter if meta else {}))
+                if request.headers.get("X-Requested-With") == FETCH_HEADER:
+                    return JsonResponse(
+                        {
+                            "needs_share_confirm": True,
+                            "title": note_name,
+                            "collections": triggered,
+                        },
+                        status=409,
+                    )
+                return render(
+                    request,
+                    "web/share_confirm.html",
+                    {
+                        "item_title": note_name,
+                        "item_kind": "note",
+                        "collections": triggered,
+                        "action_url": reverse("note-edit", args=[file.id]),
+                        "cancel_url": reverse("note", args=[file.id]),
+                        "fields": [("text", text), ("base_revision", str(base))],
+                    },
+                    status=409,
+                )
         try:
             state = editing.update_note(request.user, file.id, text, base_revision=base)
         except services.Conflict as exc:
@@ -1107,16 +1439,22 @@ def note_preview(request, file_id):
 @login_required
 @require_POST
 def create_note(request):
-    """New note: a name, a folder, and optionally a template. Opens the editor."""
+    """New note: a name, a folder, and optionally a template or tag. Opens the editor."""
     name = request.POST.get("name", "").strip()
     folder = _folder_or_none(request.POST.get("folder"))
     template = request.POST.get("template", "").strip()
+    prefill_tag = (request.POST.get("tag") or "").strip().lstrip("#")
     path = f"{display_path(request.user, folder)}/{name}" if folder is not None else name
     try:
         if template:
             state = daily.create_from_template(request.user, template, path)
+            if prefill_tag:
+                updated = file_tags.retag(state.text, add=[prefill_tag])
+                if updated != state.text:
+                    state = editing.update_note(request.user, state.file.id, updated, base_revision=state.revision)
         else:
-            state = editing.create_note(request.user, path, "")
+            initial = file_tags.retag("", add=[prefill_tag]) if prefill_tag else ""
+            state = editing.create_note(request.user, path, initial)
     except (ValidationError, PermissionDenied, File.DoesNotExist) as exc:
         messages.error(request, _message(exc) if not isinstance(exc, File.DoesNotExist) else "You can't add notes there.")
         return redirect(_new_url(folder))
@@ -1246,9 +1584,27 @@ def file_page(request, file_id):
     if request.method == "POST":
         if not can_edit:
             raise PermissionDenied
+        added = [t.lstrip("#") for t in request.POST.get("add", "").replace(",", " ").split() if t.strip()]
+        if added and file.owner_id == request.user.pk and request.POST.get("confirm_share") != "1":
+            old_keys = {notefmt.tag_key(t) for t in file_tags.stored(file)}
+            new_keys = old_keys | {notefmt.tag_key(t) for t in added if notefmt.clean_tag(t)}
+            triggered = collections.newly_shared_collections(request.user, old_keys, new_keys)
+            if triggered:
+                return render(
+                    request,
+                    "web/share_confirm.html",
+                    {
+                        "item_title": file.name,
+                        "item_kind": "file",
+                        "collections": triggered,
+                        "action_url": reverse("file", args=[file.id]),
+                        "cancel_url": reverse("file", args=[file.id]),
+                        "fields": [("add", request.POST.get("add", ""))],
+                    },
+                )
         try:
-            if added := request.POST.get("add", "").replace(",", " ").split():
-                file_tags.add(file, [t.lstrip("#") for t in added])
+            if added:
+                file_tags.add(file, added)
             if removed := request.POST.get("remove", "").strip():
                 file_tags.remove(file, [removed])
         except ValidationError as exc:
@@ -1286,6 +1642,14 @@ def file_page(request, file_id):
             "from_notes": [t for t in from_notes if notefmt.tag_key(t) not in stored_keys],
             "in_notes": in_notes,
             "can_edit": can_edit,
+            "is_owner": entry.role == permissions.OWNER,
+            "collection_crumbs": collections.collections_for_file(
+                request.user, file, list(stored_keys | {notefmt.tag_key(t) for t in from_notes})
+            ),
+            "shared_collections": collections.shared_collections_for_owner(request.user)
+            if entry.role == permissions.OWNER
+            else [],
+            "existing_tag_keys": sorted(stored_keys),
             "back_url": _shared_url(entry.path.rpartition("/")[0]) if _in_shared(entry.path) else reverse("notes"),
         },
     )
@@ -1413,14 +1777,21 @@ def _get_list(request, file_id) -> services.ListState:
 
 
 def _list_context(request, state) -> dict:
+    stored = file_tags.stored(state.file)
+    stored_keys = [notefmt.tag_key(t) for t in stored]
+    is_owner = state.file.owner_id == request.user.pk
     return {
         "state": state,
         "path": display_path(request.user, state.file),
         "can_edit": permissions.can_edit(request.user, state.file),
-        "is_owner": state.file.owner_id == request.user.pk,
+        "is_owner": is_owner,
         "list_data": _list_json(request, state),
         "shared_with": _shared_with(request.user, state.file),
         "pinned": pins.is_pinned(request.user, state.file.id),
+        "stored_tags": stored,
+        "collection_crumbs": collections.collections_for_file(request.user, state.file, stored_keys),
+        "shared_collections": collections.shared_collections_for_owner(request.user) if is_owner else [],
+        "existing_tag_keys": sorted(set(stored_keys)),
     }
 
 
@@ -1491,7 +1862,7 @@ def _folder_or_none(value):
 
 
 def _share_target(request, kind, target_id):
-    model = {"list": File, "folder": Folder}.get(kind)
+    model = {"list": File, "folder": Folder, "collection": Collection}.get(kind)
     if model is None:
         raise Http404
     target = model.objects.filter(pk=target_id).select_related("owner").first()

@@ -42,6 +42,53 @@ pub enum Call {
     SetHomePins {
         pins: Vec<String>,
     },
+    /// Cached collections (owned and shared with you).
+    GetCollections,
+    /// Create a collection on the server.
+    CreateCollection {
+        tag: String,
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        colour: String,
+        #[serde(default)]
+        description: String,
+        #[serde(default)]
+        overview_note_id: Option<Uuid>,
+        #[serde(default)]
+        hide_prefix: String,
+    },
+    /// Update a collection on the server.
+    UpdateCollection {
+        id: Uuid,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        colour: Option<String>,
+        #[serde(default)]
+        description: Option<String>,
+        #[serde(default)]
+        overview_note_id: Option<Option<Uuid>>,
+        #[serde(default)]
+        hide_prefix: Option<String>,
+        #[serde(default)]
+        is_archived: Option<bool>,
+    },
+    /// Delete a collection on the server (files and tags stay).
+    DeleteCollection {
+        id: Uuid,
+    },
+    /// Share a collection with someone by username.
+    ShareCollection {
+        id: Uuid,
+        username: String,
+        role: String,
+    },
+    /// Remove someone's access to a collection.
+    UnshareCollection {
+        id: Uuid,
+        username: String,
+    },
     Download {
         path: String,
     },
@@ -437,6 +484,9 @@ impl Client {
     }
     pub async fn set_home_pins(&self, pins: Vec<String>) -> Result<Vec<String>> {
         self.typed(Call::SetHomePins { pins }).await
+    }
+    pub async fn collections(&self) -> Result<Vec<vj_model::collections::Collection>> {
+        self.typed(Call::GetCollections).await
     }
     pub async fn download(&self, path: &str) -> Result<vj_model::FileMeta> {
         self.typed(Call::Download { path: path.into() }).await

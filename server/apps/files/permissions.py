@@ -6,6 +6,9 @@ tools. A person's role on a file is the strongest of:
 - owner, if it's theirs;
 - a share on the file itself;
 - a share on its folder or any folder above it;
+- a share on a collection of its owner's whose tag matches one of the file's
+  tags (or, for an attachment, a tag on one of its owner's live notes that
+  embeds it);
 - for a note on a list item (File.item_list: its frontmatter names one of
   its owner's lists), the role on that list, however it's held. A note
   attached to a shared list's item opens for everyone the list is shared
@@ -80,6 +83,53 @@ def grant_role(user, file) -> str | None:
     return _cap(user, _grant_role(_principal(user), file))
 
 
+def collection_role(user, collection) -> str | None:
+    if collection is None or not user.is_authenticated:
+        return None
+    return _cap(user, _collection_role(_principal(user), collection))
+
+
+def _collection_role(user, collection) -> str | None:
+    if collection.owner_id == user.pk:
+        return OWNER
+    from .models import Share
+
+    return Share.objects.filter(user=user, collection=collection).values_list("role", flat=True).first()
+
+
+def _file_collection_role(user, file) -> str | None:
+    """Role granted through any of the file owner's shared collections whose
+    tag matches the file's tags (or, for an attachment, the tags of an owner's
+    live note that embeds it)."""
+    from .models import File, Link, Share, Tag
+
+    shares = list(
+        Share.objects.filter(user=user, collection__owner_id=file.owner_id).values_list(
+            "collection__tag_key", "role"
+        )
+    )
+    if not shares:
+        return None
+    keys = set(Tag.objects.filter(file=file).values_list("key", flat=True))
+    if file.kind == File.Kind.ATTACHMENT:
+        embedder_ids = Link.objects.filter(
+            target=file,
+            embed=True,
+            source__owner_id=file.owner_id,
+            source__kind=File.Kind.NOTE,
+            source__deleted_at__isnull=True,
+        ).values_list("source_id", flat=True)
+        keys.update(Tag.objects.filter(file_id__in=embedder_ids).values_list("key", flat=True))
+    if not keys:
+        return None
+    best = None
+    for tag_key, role in shares:
+        prefix = tag_key + "/"
+        if any(k == tag_key or k.startswith(prefix) for k in keys):
+            best = strongest(best, role)
+    return best
+
+
 def _grant_role(user, file) -> str | None:
     if file.owner_id == user.pk:
         return OWNER
@@ -87,7 +137,8 @@ def _grant_role(user, file) -> str | None:
 
     direct = Share.objects.filter(user=user, file=file).values_list("role", flat=True)
     inherited = _folder_role(user, file.folder) if file.folder_id else None
-    return strongest(None, inherited, item_list_role(user, file), *direct)
+    from_collection = _file_collection_role(user, file)
+    return strongest(None, inherited, from_collection, item_list_role(user, file), *direct)
 
 
 def item_list_role(user, file) -> str | None:

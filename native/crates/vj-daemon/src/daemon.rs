@@ -513,6 +513,7 @@ fn answer_from_index(index: &Index, call: &Call) -> Option<Result<Value>> {
             Call::Backlinks { target } => serde_json::to_value(index.backlinks(target)?)?,
             Call::GetFolders => serde_json::to_value(index.folder_picks()?)?,
             Call::GetHomePins => serde_json::to_value(index.home_pins()?.0)?,
+            Call::GetCollections => serde_json::to_value(index.collections()?)?,
             _ => unreachable!(),
         })
     };
@@ -526,6 +527,7 @@ fn answer_from_index(index: &Index, call: &Call) -> Option<Result<Value>> {
             | Call::Backlinks { .. }
             | Call::GetFolders
             | Call::GetHomePins
+            | Call::GetCollections
     )
     .then(value)
 }
@@ -547,6 +549,76 @@ async fn handle(engine: &mut Engine, call: &Call) -> Result<(Value, bool)> {
                 .set_home_pins(pins, true)
                 .map_err(|_| RpcError::new(422, "invalid home pins"))?,
         )?,
+        Call::CreateCollection {
+            tag,
+            name,
+            colour,
+            description,
+            overview_note_id,
+            hide_prefix,
+        } => {
+            let body = vj_model::collections::CreateCollection {
+                tag: tag.clone(),
+                name: name.clone(),
+                colour: if colour.is_empty() {
+                    "teal".into()
+                } else {
+                    colour.clone()
+                },
+                description: description.clone(),
+                overview_note_id: *overview_note_id,
+                hide_prefix: hide_prefix.clone(),
+            };
+            let created = engine
+                .create_collection(&body)
+                .await
+                .map_err(collection_rpc_error)?;
+            serde_json::to_value(created)?
+        }
+        Call::UpdateCollection {
+            id,
+            name,
+            colour,
+            description,
+            overview_note_id,
+            hide_prefix,
+            is_archived,
+        } => {
+            let body = vj_model::collections::UpdateCollection {
+                name: name.clone(),
+                colour: colour.clone(),
+                description: description.clone(),
+                overview_note_id: *overview_note_id,
+                hide_prefix: hide_prefix.clone(),
+                is_archived: *is_archived,
+            };
+            let updated = engine
+                .update_collection(&id.to_string(), &body)
+                .await
+                .map_err(collection_rpc_error)?;
+            serde_json::to_value(updated)?
+        }
+        Call::DeleteCollection { id } => {
+            engine
+                .delete_collection(&id.to_string())
+                .await
+                .map_err(collection_rpc_error)?;
+            serde_json::json!({"deleted": true})
+        }
+        Call::ShareCollection { id, username, role } => {
+            let updated = engine
+                .share_collection(&id.to_string(), username, role)
+                .await
+                .map_err(collection_rpc_error)?;
+            serde_json::to_value(updated)?
+        }
+        Call::UnshareCollection { id, username } => {
+            let updated = engine
+                .unshare_collection(&id.to_string(), username)
+                .await
+                .map_err(collection_rpc_error)?;
+            serde_json::to_value(updated)?
+        }
         Call::Download { path } => serde_json::to_value(engine.download(path).await?)?,
         Call::Evict { path } => {
             engine.evict(path)?;
@@ -568,7 +640,7 @@ async fn handle(engine: &mut Engine, call: &Call) -> Result<(Value, bool)> {
                 .index
                 .by_path(&path)?
                 .ok_or_else(|| RpcError::new(404, "file not found"))?;
-            if file.meta.kind != Kind::Attachment {
+            if !matches!(file.meta.kind, Kind::Attachment | Kind::List) {
                 return Err(RpcError::new(422, "a note's tags are in its text").into());
             }
             let meta = if add.is_empty() && remove.is_empty() {
@@ -680,13 +752,29 @@ async fn handle(engine: &mut Engine, call: &Call) -> Result<(Value, bool)> {
         | Call::Search { .. }
         | Call::Backlinks { .. }
         | Call::GetFolders
-        | Call::GetHomePins => unreachable!("answered from the index"),
+        | Call::GetHomePins
+        | Call::GetCollections => unreachable!("answered from the index"),
         Call::Subscribe => {
             return Err(RpcError::new(-32601, "subscribe is a transport operation").into())
         }
     };
     Ok((result, wakes_sync(call)))
 }
+fn collection_rpc_error(error: anyhow::Error) -> anyhow::Error {
+    match error.downcast_ref::<ApiError>() {
+        Some(ApiError::Status(s)) if s.as_u16() == 403 => {
+            RpcError::new(403, "only the owner can change this collection").into()
+        }
+        Some(ApiError::Status(s)) if s.as_u16() == 404 => {
+            RpcError::new(404, "collection not found").into()
+        }
+        Some(ApiError::Status(s)) if s.as_u16() == 422 => {
+            RpcError::new(422, "invalid collection settings or duplicate tag").into()
+        }
+        _ => RpcError::new(503, "collections need a connection to the server").into(),
+    }
+}
+
 fn wakes_sync(call: &Call) -> bool {
     matches!(
         call,
@@ -694,6 +782,8 @@ fn wakes_sync(call: &Call) -> bool {
             | Call::WriteNote { .. }
             | Call::SetFolders { .. }
             | Call::SetHomePins { .. }
+            | Call::ShareCollection { .. }
+            | Call::UnshareCollection { .. }
             | Call::Download { .. }
             | Call::Evict { .. }
     )

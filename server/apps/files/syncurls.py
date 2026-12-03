@@ -13,5 +13,9 @@ urlpatterns = [
     path("api/files/<uuid:file_id>/related", syncapi.related),
     path("api/devices", syncapi.devices),
     path("api/pins", syncapi.pin_list),
+    path("api/collections", syncapi.collections_list),
+    path("api/collections/<uuid:collection_id>", syncapi.collection_detail),
+    path("api/collections/<uuid:collection_id>/shares", syncapi.collection_shares),
+    path("api/collections/<uuid:collection_id>/shares/<str:username>", syncapi.collection_share_remove),
     path("api/devices/<uuid:device_id>", syncapi.device),
 ]

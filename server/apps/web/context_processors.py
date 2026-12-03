@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from functools import cached_property
 
-from apps.files import permissions, pins, sharing
+from apps.files import collections, permissions, pins, sharing
 from apps.files.models import File, NoteMeta
 from apps.files.notes import note_title
 from apps.files.paths import SHARED_ROOT
@@ -29,6 +29,7 @@ class NavItem:
     current: bool = False
     kind: str = File.Kind.NOTE
     icon: str = ""
+    colour: str = ""
 
 
 def _shared(entry: sharing.Entry) -> bool:
@@ -102,9 +103,36 @@ class Shell:
         places = [NavItem("Home", "/", icon="home", current=path == "/")]
         if self.has_notes:
             places.append(NavItem("Today", "/today", icon="calendar", current=path == "/today"))
-            places.append(NavItem("Notes", "/notes/", icon="note", current=path in ("/notes/", "/tags/")))
+            places.append(NavItem("Notes", "/notes/", icon="note", current=path == "/notes/"))
         places.append(NavItem("Lists", "/lists/", icon="list", current=path == "/lists/"))
+        if self.has_notes:
+            places.append(NavItem("Tags", "/tags/", icon="hash", current=path == "/tags/"))
         return places
+
+    @cached_property
+    def collections(self) -> list[NavItem]:
+        """Active collections (owned and shared with you), with item counts."""
+        entries = collections.visible_collections(self.user, include_archived=False)
+        if not entries:
+            return []
+        counts = collections.collection_counts(self.user, entries)
+        items = []
+        for entry in entries:
+            coll = entry.collection
+            url = f"/c/{coll.id}/"
+            theirs = coll.owner_id != self.user.pk
+            cnt = counts.get(coll.pk, 0)
+            items.append(
+                NavItem(
+                    name=coll.name,
+                    url=url,
+                    count=cnt if cnt else "",
+                    meta=coll.owner.username if theirs else "",
+                    current=self.request.path == url,
+                    colour=coll.colour,
+                )
+            )
+        return items
 
     @cached_property
     def pinned(self) -> list[NavItem]:

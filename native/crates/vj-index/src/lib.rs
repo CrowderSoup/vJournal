@@ -3,7 +3,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use vj_model::{list, note, path, pins, FileMeta};
+use vj_model::{collections::Collection, list, note, path, pins, FileMeta};
 
 /// Where a search snippet's match starts and ends. Control characters, not
 /// markup, so whoever shows the snippet escapes the note's text as text.
@@ -280,8 +280,12 @@ impl Index {
             .or(file.meta.title.as_deref())
             .unwrap_or(&file.meta.path);
         let attachment = file.meta.kind == vj_model::Kind::Attachment;
+        let stored_tags = matches!(
+            file.meta.kind,
+            vj_model::Kind::Attachment | vj_model::Kind::List
+        );
         // An attachment has no text: its stored tags are what search finds
-        // besides its name.
+        // besides its name. Lists also carry stored tags in FileMeta.
         let tag_words = file
             .meta
             .tags
@@ -294,8 +298,8 @@ impl Index {
         } else {
             raw.as_ref()
         };
-        let mut refs = note::references(if attachment { "" } else { body });
-        if attachment {
+        let mut refs = note::references(if stored_tags { "" } else { body });
+        if stored_tags {
             refs.tags = file.meta.tags.iter().cloned().collect();
         }
         let id = file.meta.id.to_string();
@@ -397,6 +401,16 @@ impl Index {
             })?,
         )?;
         Ok(pins)
+    }
+    /// Collections as last fetched from the server.
+    pub fn collections(&self) -> Result<Vec<Collection>> {
+        Ok(match self.setting("collections")? {
+            Some(raw) => serde_json::from_str(&raw)?,
+            None => Vec::new(),
+        })
+    }
+    pub fn set_collections(&self, collections: &[Collection]) -> Result<()> {
+        self.set_setting("collections", &serde_json::to_string(collections)?)
     }
     pub fn selected(&self, raw: &str) -> Result<bool> {
         let key = path::collision_key(raw)?;

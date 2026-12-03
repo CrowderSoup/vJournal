@@ -19,8 +19,10 @@ pub struct RelatedFile {
     pub title: String,
 }
 use vj_model::{
-    pins::HomePins, ChangeBatch, Device, DeviceAck, DeviceCode, DeviceState, Document, FileMeta,
-    Snapshot, Token, WriteRequest,
+    collections::{Collection, CollectionList, CreateCollection, UpdateCollection},
+    pins::HomePins,
+    ChangeBatch, Device, DeviceAck, DeviceCode, DeviceState, Document, FileMeta, Snapshot, Token,
+    WriteRequest,
 };
 #[derive(Debug, Error)]
 pub enum ApiError {
@@ -344,6 +346,86 @@ impl Client {
         Self::decode(
             self.send(self.request(Method::PUT, "api/pins")?.json(pins))
                 .await?,
+        )
+        .await
+    }
+    /// Every collection visible to the caller (owned and shared with them).
+    pub async fn collections(&self) -> Result<CollectionList, ApiError> {
+        Self::decode(
+            self.send(self.request(Method::GET, "api/collections")?)
+                .await?,
+        )
+        .await
+    }
+    /// Create a collection owned by the caller.
+    pub async fn create_collection(&self, body: &CreateCollection) -> Result<Collection, ApiError> {
+        Self::decode(
+            self.send(self.request(Method::POST, "api/collections")?.json(body))
+                .await?,
+        )
+        .await
+    }
+    /// Update a collection owned by the caller.
+    pub async fn update_collection(
+        &self,
+        id: &str,
+        body: &UpdateCollection,
+    ) -> Result<Collection, ApiError> {
+        Self::decode(
+            self.send(
+                self.request(Method::PATCH, &format!("api/collections/{id}"))?
+                    .json(body),
+            )
+            .await?,
+        )
+        .await
+    }
+    /// Delete a collection owned by the caller (files and tags stay).
+    pub async fn delete_collection(&self, id: &str) -> Result<(), ApiError> {
+        let r = self
+            .send(self.request(Method::DELETE, &format!("api/collections/{id}"))?)
+            .await?;
+        if r.status().is_success() {
+            Ok(())
+        } else if r.status() == StatusCode::UNAUTHORIZED {
+            Err(ApiError::Unauthorized)
+        } else {
+            Err(ApiError::Status(r.status()))
+        }
+    }
+    /// Share a collection with someone by username.
+    pub async fn share_collection(
+        &self,
+        id: &str,
+        username: &str,
+        role: &str,
+    ) -> Result<Collection, ApiError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            username: &'a str,
+            role: &'a str,
+        }
+        Self::decode(
+            self.send(
+                self.request(Method::POST, &format!("api/collections/{id}/shares"))?
+                    .json(&Body { username, role }),
+            )
+            .await?,
+        )
+        .await
+    }
+    /// Remove someone's access to a collection.
+    pub async fn unshare_collection(
+        &self,
+        id: &str,
+        username: &str,
+    ) -> Result<Collection, ApiError> {
+        Self::decode(
+            self.send(self.request(
+                Method::DELETE,
+                &format!("api/collections/{id}/shares/{username}"),
+            )?)
+            .await?,
         )
         .await
     }

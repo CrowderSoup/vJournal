@@ -1,0 +1,277 @@
+{% extends "base.html" %}
+{% load names %}
+{% block title %}{{ coll.name }} · vJournal{% endblock %}
+{% block topbar %}
+  <div class="topbar">
+    <a class="round" href="{% url 'tags' %}" data-back aria-label="Back"><svg class="i"><use href="#i-back"/></svg></a>
+    <span class="title muted" style="font-weight:600">{{ coll.name }}</span>
+    {% if is_owner %}
+      <a class="round" href="{% url 'share' 'collection' coll.id %}" aria-label="Share {{ coll.name }}"><svg class="i"><use href="#i-share"/></svg></a>
+      <details class="sheet">
+        <summary class="round" aria-label="Collection options"><svg class="i"><use href="#i-more"/></svg></summary>
+        <div class="sheet-panel" role="dialog" aria-label="Collection options">
+          <p class="sheet-title">{{ coll.name }}</p>
+          <div class="sheet-actions">
+            <a class="btn quiet" href="{% url 'collection-edit' coll.id %}"><svg class="i"><use href="#i-edit"/></svg>Edit collection</a>
+            <a class="btn quiet" href="{% url 'share' 'collection' coll.id %}"><svg class="i"><use href="#i-share"/></svg>Share…</a>
+            <form method="post" action="{% url 'collection-archive' coll.id %}">{% csrf_token %}<button class="btn quiet" type="submit">{% if coll.is_archived %}Unarchive collection{% else %}Archive collection{% endif %}</button></form>
+            <details class="confirm">
+              <summary class="btn danger"><svg class="i"><use href="#i-trash"/></svg>Remove collection…</summary>
+              <form method="post" action="{% url 'collection-delete' coll.id %}">
+                {% csrf_token %}
+                <p class="muted" style="margin:8px 4px">Removes this collection page and stops sharing it as a collection. Your notes, lists, files and #{{ coll.tag }} tags stay untouched.</p>
+                <button class="btn solid-danger" type="submit">Remove “{{ coll.name }}”</button>
+              </form>
+            </details>
+          </div>
+        </div>
+      </details>
+    {% else %}
+      <span class="round ghost" aria-hidden="true"></span>
+    {% endif %}
+  </div>
+{% endblock %}
+{% block content %}
+<div class="coll-page">
+  <header class="coll-head">
+    <div class="coll-head-main">
+      <div class="coll-eyebrow">
+        <span class="coll-dot" data-colour="{{ coll.colour }}" aria-hidden="true"></span>
+        <span>Collection</span>
+        <span>·</span>
+        <code>#{{ coll.tag }}</code>
+        <span>·</span>
+        <span>{{ contents.notes|length }} note{{ contents.notes|length|pluralize }}</span>
+        {% if contents.files %}<span>·</span><span>{{ contents.files|length }} file{{ contents.files|length|pluralize }}</span>{% endif %}
+        {% if contents.lists %}<span>·</span><span>{{ contents.lists|length }} list{{ contents.lists|length|pluralize }}</span>{% endif %}
+        {% if not is_owner %}<span>·</span><span>{{ coll.owner.username }}'s{% if entry.role == "read" %} (read-only){% endif %}</span>{% elif entry.shares %}<span>·</span><span>Shared with {{ entry.shares|length }}</span>{% endif %}
+      </div>
+      <h1>{{ coll.name }}</h1>
+      {% if coll.description %}<p class="coll-desc">{{ coll.description }}</p>{% endif %}
+    </div>
+    <div class="coll-actions">
+      {% if is_owner %}
+        <a class="coll-btn-quiet" href="{% url 'share' 'collection' coll.id %}"><svg class="i sm"><use href="#i-share"/></svg>Share</a>
+        <a class="coll-btn-primary" href="{% url 'new' %}?tag={{ coll.tag|urlencode }}#note"><svg class="i sm"><use href="#i-plus"/></svg>New note</a>
+        <details class="sheet">
+          <summary class="round" aria-label="Collection options"><svg class="i"><use href="#i-more"/></svg></summary>
+          <div class="sheet-panel" role="dialog" aria-label="Collection options">
+            <p class="sheet-title">{{ coll.name }}</p>
+            <div class="sheet-actions">
+              <a class="btn quiet" href="{% url 'collection-edit' coll.id %}"><svg class="i"><use href="#i-edit"/></svg>Edit collection</a>
+              <form method="post" action="{% url 'collection-archive' coll.id %}">{% csrf_token %}<button class="btn quiet" type="submit">{% if coll.is_archived %}Unarchive collection{% else %}Archive collection{% endif %}</button></form>
+              <details class="confirm">
+                <summary class="btn danger"><svg class="i"><use href="#i-trash"/></svg>Remove collection…</summary>
+                <form method="post" action="{% url 'collection-delete' coll.id %}">
+                  {% csrf_token %}
+                  <p class="muted" style="margin:8px 4px">Removes this collection page and stops sharing it as a collection. Your notes, lists, files and #{{ coll.tag }} tags stay untouched.</p>
+                  <button class="btn solid-danger" type="submit">Remove “{{ coll.name }}”</button>
+                </form>
+              </details>
+            </div>
+          </div>
+        </details>
+      {% endif %}
+    </div>
+  </header>
+
+  {% if contents.overlaps %}
+  <div class="coll-overlap-bar" aria-label="Overlapping collections">
+    <span class="coll-overlap-label">Also in</span>
+    {% for ov in contents.overlaps %}
+      {% if active_overlap and active_overlap.entry.collection.id == ov.entry.collection.id %}
+        <a class="coll-chip active" href="{% url 'collection' coll.id %}" title="Clear overlap filter">
+          <span class="coll-dot" data-colour="{{ ov.entry.collection.colour }}" aria-hidden="true"></span>
+          <span>{{ ov.entry.collection.name }}</span>
+          <span class="coll-chip-count">{{ ov.both_count }}</span>
+          <span aria-hidden="true">×</span>
+        </a>
+      {% else %}
+        <a class="coll-chip" href="{% url 'collection' coll.id %}?also={{ ov.entry.collection.id }}&mode=both">
+          <span class="coll-dot" data-colour="{{ ov.entry.collection.colour }}" aria-hidden="true"></span>
+          <span>{{ ov.entry.collection.name }}</span>
+          <span class="coll-chip-count">{{ ov.both_count }}</span>
+        </a>
+      {% endif %}
+    {% endfor %}
+    {% if active_overlap %}
+      <div class="coll-seg" role="group" aria-label="Overlap mode">
+        <a href="{% url 'collection' coll.id %}?also={{ active_overlap.entry.collection.id }}&mode=both"{% if overlap_mode == "both" %} class="active" aria-current="true"{% endif %}>In both</a>
+        <a href="{% url 'collection' coll.id %}?also={{ active_overlap.entry.collection.id }}&mode=only"{% if overlap_mode == "only" %} class="active" aria-current="true"{% endif %}>{{ coll.name }} only</a>
+      </div>
+    {% endif %}
+  </div>
+  {% endif %}
+
+  {% if active_overlap %}
+    {% with other=active_overlap.entry.collection %}
+    <section class="coll-venn-card" aria-label="Collection overlap">
+      <svg class="coll-venn-svg" viewBox="0 0 210 124" aria-hidden="true">
+        <circle cx="72" cy="54" r="46" fill="var(--coll-{{ coll.colour }}-soft)" fill-opacity="0.72" stroke="var(--coll-{{ coll.colour }})" stroke-width="2"/>
+        <circle cx="136" cy="54" r="46" fill="var(--coll-{{ other.colour }}-soft)" fill-opacity="0.68" stroke="var(--coll-{{ other.colour }})" stroke-width="2"/>
+        <text x="48" y="59" text-anchor="middle" font-size="16" font-weight="750" fill="var(--ink)">{{ active_overlap.this_only_count }}</text>
+        <text x="104" y="60" text-anchor="middle" font-size="18" font-weight="800" fill="var(--ink)">{{ active_overlap.both_count }}</text>
+        <text x="160" y="59" text-anchor="middle" font-size="16" font-weight="750" fill="var(--ink)">{{ active_overlap.other_only_count }}</text>
+        <text x="68" y="116" text-anchor="middle" font-size="12" font-weight="600" fill="var(--ink-soft)">{{ coll.name }}</text>
+        <text x="140" y="116" text-anchor="middle" font-size="12" font-weight="600" fill="var(--ink-soft)">{{ other.name }}</text>
+      </svg>
+      <div class="coll-venn-copy">
+        {% if overlap_mode == "only" %}
+          <h2>{{ filtered_notes|length }} note{{ filtered_notes|length|pluralize }} in {{ coll.name }} only</h2>
+          <p>Showing notes in {{ coll.name }} that aren't tagged #{{ other.tag }}. Switch to “In both” to see the {{ active_overlap.both_count }} shared item{{ active_overlap.both_count|pluralize }}.</p>
+        {% else %}
+          <h2>{{ active_overlap.both_count }} item{{ active_overlap.both_count|pluralize }} in both {{ coll.name }} and {{ other.name }}</h2>
+          <p>Tap a collection under “Also in” to see where they overlap. “{{ coll.name }} only” shows the {{ active_overlap.this_only_count }} that aren't in {{ other.name }}. A note joins a collection by having its tag, so one note can sit in as many as it needs.</p>
+        {% endif %}
+      </div>
+    </section>
+
+    <section class="coll-section">
+      <div class="coll-section-label">
+        {% if overlap_mode == "only" %}In {{ coll.name }} only{% else %}In {{ coll.name }} and {{ other.name }}{% endif %}
+        <span>·</span>
+        <span class="count">{{ filtered_notes|length }}</span>
+      </div>
+      {% if filtered_notes %}
+        <div class="card">
+          {% for n in filtered_notes %}
+            <a class="row-link" href="{% url 'note' n.file.id %}">
+              <span class="badge"><svg class="i sm"><use href="#i-note"/></svg></span>
+              <span class="text">
+                <span class="title">{{ n.display_title }}</span>
+                <span class="meta">Edited {{ n.updated_at|changed:"mid" }}{% for t in n.tags %} · #{{ t }}{% endfor %}</span>
+              </span>
+              <svg class="i sm"><use href="#i-chevron"/></svg>
+            </a>
+          {% endfor %}
+        </div>
+      {% else %}
+        <p class="empty">No matching notes in this slice.</p>
+      {% endif %}
+    </section>
+    {% endwith %}
+  {% else %}
+    <div class="coll-grid{% if has_rail %} has-rail{% endif %}">
+      <div class="coll-col">
+        {% if contents.overview %}
+          <section class="coll-section">
+            <div class="coll-section-label">Overview</div>
+            <a class="coll-overview" data-colour="{{ coll.colour }}" href="{% url 'note' contents.overview.file.id %}">
+              <span class="coll-overview-head"><svg class="i sm"><use href="#i-pin"/></svg>{{ contents.overview.title }}</span>
+              {% if contents.overview.excerpt %}<p class="coll-overview-excerpt">{{ contents.overview.excerpt }}</p>{% endif %}
+            </a>
+          </section>
+        {% endif %}
+
+        {% for sec in contents.sections %}
+          <section class="coll-section" id="section-{{ sec.key }}">
+            <div class="coll-section-label">{{ sec.label }} <span>·</span> <span class="count">{{ sec.items|length }}</span></div>
+            <div class="card" data-coll-section>
+              {% for n in sec.items|slice:":4" %}
+                <a class="row-link" href="{% url 'note' n.file.id %}">
+                  <span class="badge"><svg class="i sm"><use href="#i-note"/></svg></span>
+                  <span class="text">
+                    <span class="title">{{ n.display_title }}</span>
+                    <span class="meta">Edited {{ n.updated_at|changed:"mid" }}</span>
+                  </span>
+                  <svg class="i sm"><use href="#i-chevron"/></svg>
+                </a>
+              {% endfor %}
+              {% if sec.items|length > 4 %}
+                <div class="coll-more-rows" data-coll-more hidden>
+                  {% for n in sec.items|slice:"4:" %}
+                    <a class="row-link" href="{% url 'note' n.file.id %}">
+                      <span class="badge"><svg class="i sm"><use href="#i-note"/></svg></span>
+                      <span class="text">
+                        <span class="title">{{ n.display_title }}</span>
+                        <span class="meta">Edited {{ n.updated_at|changed:"mid" }}</span>
+                      </span>
+                      <svg class="i sm"><use href="#i-chevron"/></svg>
+                    </a>
+                  {% endfor %}
+                </div>
+                <button type="button" class="coll-show-all" data-coll-expand>Show all {{ sec.items|length }}</button>
+              {% endif %}
+            </div>
+          </section>
+        {% endfor %}
+
+        {% if contents.unsectioned %}
+          <section class="coll-section">
+            <div class="coll-section-label">{% if contents.sections %}General{% else %}Notes{% endif %} <span>·</span> <span class="count">{{ contents.unsectioned|length }}</span></div>
+            <div class="card" data-coll-section>
+              {% for n in contents.unsectioned|slice:":8" %}
+                <a class="row-link" href="{% url 'note' n.file.id %}">
+                  <span class="badge"><svg class="i sm"><use href="#i-note"/></svg></span>
+                  <span class="text">
+                    <span class="title">{{ n.display_title }}</span>
+                    <span class="meta">Edited {{ n.updated_at|changed:"mid" }}</span>
+                  </span>
+                  <svg class="i sm"><use href="#i-chevron"/></svg>
+                </a>
+              {% endfor %}
+              {% if contents.unsectioned|length > 8 %}
+                <div class="coll-more-rows" data-coll-more hidden>
+                  {% for n in contents.unsectioned|slice:"8:" %}
+                    <a class="row-link" href="{% url 'note' n.file.id %}">
+                      <span class="badge"><svg class="i sm"><use href="#i-note"/></svg></span>
+                      <span class="text">
+                        <span class="title">{{ n.display_title }}</span>
+                        <span class="meta">Edited {{ n.updated_at|changed:"mid" }}</span>
+                      </span>
+                      <svg class="i sm"><use href="#i-chevron"/></svg>
+                    </a>
+                  {% endfor %}
+                </div>
+                <button type="button" class="coll-show-all" data-coll-expand>Show all {{ contents.unsectioned|length }}</button>
+              {% endif %}
+            </div>
+          </section>
+        {% endif %}
+
+        {% if not contents.overview and not contents.sections and not contents.unsectioned and not contents.files and not contents.lists %}
+          <p class="empty">Nothing in {{ coll.name }} yet. Tag any note, list or file with <code>#{{ coll.tag }}</code> (or nested tags like <code>#{{ coll.tag }}/spec</code> for sections) and it will show up here.</p>
+        {% endif %}
+      </div>
+
+      {% if has_rail %}
+        <aside class="coll-col" aria-label="Files and lists">
+          {% if contents.files %}
+            <section class="coll-section">
+              <div class="coll-section-label">Files <span>·</span> <span class="count">{{ contents.files|length }}</span></div>
+              <div class="card">
+                {% for f in contents.files %}
+                  <a class="row-link" href="{% url 'file' f.file.id %}">
+                    <span class="badge"><svg class="i sm"><use href="#i-{% if f.is_image %}image{% else %}file{% endif %}"/></svg></span>
+                    <span class="text">
+                      <span class="title">{{ f.name }}</span>
+                      <span class="meta">{% if f.source_note_title %}Embedded in {{ f.source_note_title }}{% elif f.matched_tag %}Tagged #{{ f.matched_tag }}{% else %}File{% endif %}</span>
+                    </span>
+                  </a>
+                {% endfor %}
+              </div>
+            </section>
+          {% endif %}
+
+          {% if contents.lists %}
+            <section class="coll-section">
+              <div class="coll-section-label">Lists <span>·</span> <span class="count">{{ contents.lists|length }}</span></div>
+              <div class="card">
+                {% for lst in contents.lists %}
+                  <a class="row-link" href="{% url 'list' lst.file.id %}">
+                    <span class="badge"><svg class="i sm"><use href="#i-list"/></svg></span>
+                    <span class="text">
+                      <span class="title">{{ lst.title }}</span>
+                      <span class="meta">{{ lst.done }} of {{ lst.total }} done</span>
+                    </span>
+                  </a>
+                {% endfor %}
+              </div>
+            </section>
+          {% endif %}
+        </aside>
+      {% endif %}
+    </div>
+  {% endif %}
+</div>
+{% endblock %}

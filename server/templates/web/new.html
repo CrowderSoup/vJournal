@@ -12,6 +12,10 @@
     <span class="label">A note</span>
     <form class="card stack" style="padding:16px" method="post" action="{% url 'create-note' %}">
       {% csrf_token %}
+      {% if prefill_tag %}
+        <input type="hidden" name="tag" value="{{ prefill_tag }}">
+        <p class="muted" style="margin:0">Will be tagged <strong>#{{ prefill_tag }}</strong>.</p>
+      {% endif %}
       <label class="field"><span>Name</span>
         <input type="text" name="name" placeholder="Garden plan" required maxlength="200" autocomplete="off" enterkeyhint="go">
       </label>
@@ -39,6 +43,10 @@
     <span class="label">A list</span>
     <form class="card stack" style="padding:16px" method="post" action="{% url 'create-list' %}">
       {% csrf_token %}
+      {% if prefill_tag %}
+        <input type="hidden" name="tag" value="{{ prefill_tag }}">
+        <p class="muted" style="margin:0">Will be tagged <strong>#{{ prefill_tag }}</strong>.</p>
+      {% endif %}
       <label class="field"><span>Name</span>
         <input type="text" name="title" placeholder="Groceries" required maxlength="200" autocomplete="off" enterkeyhint="go">
       </label>

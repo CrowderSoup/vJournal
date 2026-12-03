@@ -44,6 +44,17 @@
   <div class="note-layout">
     <article class="paper">
       <header class="note-head">
+        {% if collection_crumbs %}
+          <nav class="coll-crumbs" aria-label="Collections">
+            {% for cc in collection_crumbs %}
+              <a class="coll-crumb" href="{% url 'collection' cc.id %}{% if cc.section_key %}#section-{{ cc.section_key }}{% endif %}">
+                <span class="coll-dot" data-colour="{{ cc.colour }}" aria-hidden="true"></span>
+                <span>{{ cc.name }}</span>
+                {% if cc.section %}<span class="coll-crumb-sep">&rsaquo;</span><span>{{ cc.section }}</span>{% endif %}
+              </a>
+            {% endfor %}
+          </nav>
+        {% endif %}
         {% if from_list %}<a class="from-list" href="{% url 'list' from_list.id %}"><svg class="i"><use href="#i-list"/></svg><span>{{ from_list.title }}{% if from_list.item %} · {{ from_list.item }}{% endif %}</span></a>{% endif %}
         {% if crumbs %}<p class="crumbs" style="padding:0">{% for crumb, url in crumbs %}{% if not forloop.first %} / {% endif %}<a href="{{ url }}">{{ crumb }}</a>{% endfor %}</p>{% endif %}
         <h1{% if title_in_text %} data-title-in-text{% endif %}>{{ title }}</h1>
@@ -95,4 +106,5 @@
       {% endif %}
     </aside>
   </div>
+  {% include "web/_share_warning_modal.html" %}
 {% endblock %}

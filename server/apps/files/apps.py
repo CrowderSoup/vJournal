@@ -8,10 +8,10 @@ class FilesConfig(AppConfig):
     def ready(self):
         from django.db.models.signals import post_delete, post_save
 
-        from .models import File, Folder, Share
+        from .models import Collection, File, Folder, Share, Tag
         from .sharing import forget_visible_files
 
-        for model in (File, Folder, Share):
+        for model in (Collection, File, Folder, Share, Tag):
             for signal in (post_save, post_delete):
                 signal.connect(
                     forget_visible_files,

@@ -1,5 +1,26 @@
 export type Kind = 'note' | 'list' | 'attachment';
 export type Role = 'owner' | 'edit' | 'read' | 'revoked';
+export type CollectionColour = 'teal' | 'copper' | 'plum' | 'moss' | 'slate';
+export interface CollectionShare {
+  username: string;
+  display_name: string;
+  role: Role;
+}
+export interface Collection {
+  id: string;
+  tag: string;
+  tag_key: string;
+  name: string;
+  colour: CollectionColour | string;
+  description: string;
+  overview_note_id: string | null;
+  hide_prefix: string;
+  is_archived: boolean;
+  owner: string;
+  role: Role;
+  shares: CollectionShare[];
+  updated_at: number;
+}
 export interface Entry {
   id: string;
   path: string;
@@ -52,9 +73,42 @@ export type Call =
         | 'files'
         | 'conflicts'
         | 'get_folders'
-        | 'get_home_pins';
+        | 'get_home_pins'
+        | 'get_collections';
     }
   | { method: 'set_home_pins'; params: { pins: string[] } }
+  | {
+      method: 'create_collection';
+      params: {
+        tag: string;
+        name?: string;
+        colour?: string;
+        description?: string;
+        overview_note_id?: string | null;
+        hide_prefix?: string;
+      };
+    }
+  | {
+      method: 'update_collection';
+      params: {
+        id: string;
+        name?: string;
+        colour?: string;
+        description?: string;
+        overview_note_id?: string | null;
+        hide_prefix?: string;
+        is_archived?: boolean;
+      };
+    }
+  | { method: 'delete_collection'; params: { id: string } }
+  | {
+      method: 'share_collection';
+      params: { id: string; username: string; role: string };
+    }
+  | {
+      method: 'unshare_collection';
+      params: { id: string; username: string };
+    }
   | { method: 'search'; params: { query: string } }
   | { method: 'backlinks'; params: { target: string } }
   | { method: 'read_note' | 'download' | 'evict'; params: { path: string } }

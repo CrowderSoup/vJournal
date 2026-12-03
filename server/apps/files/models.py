@@ -280,8 +280,53 @@ class Tag(models.Model):
         ordering = ["file", "key"]
 
 
+class Collection(SyncTrackedModel):
+    """A tag promoted into a first-class home page for notes, lists and files.
+
+    Membership comes from tags: any live file of `owner` tagged `#<tag>` or
+    `#<tag>/...` belongs to the collection, so one file can sit in several
+    collections at once. Sharing a collection shares every file in it with
+    those people; deleting the collection only removes the page and its
+    collection shares, never the files or their tags.
+    """
+
+    class Colour(models.TextChoices):
+        TEAL = "teal"
+        COPPER = "copper"
+        PLUM = "plum"
+        MOSS = "moss"
+        SLATE = "slate"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="collections")
+    # Tag spelling without '#', and its casefolded key (matches notefmt.tag_key).
+    tag = models.CharField(max_length=120)
+    tag_key = models.CharField(max_length=120, db_index=True)
+    name = models.CharField(max_length=120)
+    colour = models.CharField(max_length=16, choices=Colour.choices, default=Colour.TEAL)
+    description = models.TextField(blank=True, default="")
+    overview_note = models.ForeignKey(
+        File, null=True, blank=True, on_delete=models.SET_NULL, related_name="overview_for_collections"
+    )
+    # Prefix hidden from display titles inside this collection without renaming
+    # the underlying files, e.g. "vFitness - ".
+    hide_prefix = models.CharField(max_length=120, blank=True, default="")
+    is_archived = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["owner", "tag_key"], name="collection_unique_owner_tag"),
+        ]
+        ordering = ["name", "tag_key"]
+
+    def __str__(self):
+        return f"{self.name} (#{self.tag})"
+
+
 class Share(SyncTrackedModel):
-    """Access for one person to one file, or to a folder and everything in it.
+    """Access for one person to one file, a folder, or a collection.
 
     Only the owner shares. A share grants access, never ownership: removing
     it removes the access and nothing else.
@@ -293,6 +338,9 @@ class Share(SyncTrackedModel):
 
     file = models.ForeignKey(File, null=True, blank=True, on_delete=models.CASCADE, related_name="shares")
     folder = models.ForeignKey(Folder, null=True, blank=True, on_delete=models.CASCADE, related_name="shares")
+    collection = models.ForeignKey(
+        Collection, null=True, blank=True, on_delete=models.CASCADE, related_name="shares"
+    )
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="shares")
     role = models.CharField(max_length=8, choices=Role.choices)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -300,17 +348,23 @@ class Share(SyncTrackedModel):
     class Meta:
         constraints = [
             models.CheckConstraint(
-                condition=(Q(file__isnull=False) & Q(folder__isnull=True))
-                | (Q(file__isnull=True) & Q(folder__isnull=False)),
-                name="share_file_xor_folder",
+                condition=(Q(file__isnull=False) & Q(folder__isnull=True) & Q(collection__isnull=True))
+                | (Q(file__isnull=True) & Q(folder__isnull=False) & Q(collection__isnull=True))
+                | (Q(file__isnull=True) & Q(folder__isnull=True) & Q(collection__isnull=False)),
+                name="share_exactly_one_target",
             ),
             models.UniqueConstraint(fields=["file", "user"], name="share_unique_file_user"),
             models.UniqueConstraint(fields=["folder", "user"], name="share_unique_folder_user"),
+            models.UniqueConstraint(fields=["collection", "user"], name="share_unique_collection_user"),
         ]
 
     @property
     def target(self):
-        return self.file if self.file_id else self.folder
+        if self.file_id:
+            return self.file
+        if self.folder_id:
+            return self.folder
+        return self.collection
 
 
 class SyncClock(models.Model):

@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}Share confirmation · vJournal{% endblock %}
+{% block topbar %}
+  <div class="topbar">
+    <a class="round" href="{{ cancel_url }}" data-back aria-label="Back"><svg class="i"><use href="#i-back"/></svg></a>
+    <span class="title">Confirm sharing</span>
+    <span class="round ghost" aria-hidden="true"></span>
+  </div>
+{% endblock %}
+{% block content %}
+  <div class="card stack" style="padding:24px;max-width:480px;margin:20px auto">
+    <div class="share-warn-icon"><svg class="i"><use href="#i-people"/></svg></div>
+    <h1 style="margin:0;font-size:1.3rem">This will share “{{ item_title }}”</h1>
+    {% for coll in collections %}
+      <p class="muted" style="margin:0">#{{ coll.tag }} is a shared collection. Adding the tag puts this {{ item_kind }} in it, and everyone {{ coll.name }} is shared with will see it.</p>
+      <div class="share-warn-box">
+        <div class="share-warn-avatars" aria-hidden="true">
+          {% for s in coll.shares|slice:":4" %}<span class="share-warn-avatar">{{ s.display_name|slice:":1"|upper }}</span>{% endfor %}
+        </div>
+        <span class="share-warn-text">
+          {% for s in coll.shares %}{% if not forloop.first %}, {% endif %}{{ s.display_name }}{% endfor %}
+          · {{ coll.shares|length }} {{ coll.shares|length|pluralize:"person,people" }}
+        </span>
+      </div>
+    {% endfor %}
+    <p class="muted" style="margin:0">Removing the tag later stops sharing it, unless it's also shared another way.</p>
+    <form method="post" action="{{ action_url }}" class="modal-actions">
+      {% csrf_token %}
+      <input type="hidden" name="confirm_share" value="1">
+      {% for name, val in fields %}<input type="hidden" name="{{ name }}" value="{{ val }}">{% endfor %}
+      <a class="btn quiet" href="{{ cancel_url }}">Don't add</a>
+      <button class="btn" type="submit">Add and share</button>
+    </form>
+  </div>
+{% endblock %}
