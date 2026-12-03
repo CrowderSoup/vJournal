@@ -8,12 +8,94 @@
   </div>
 {% endblock %}
 {% block content %}
+  <div class="page-head" style="display:flex;align-items:flex-end;justify-content:space-between;gap:12px;flex-wrap:wrap">
+    <div>
+      <h1>Tags</h1>
+      <p class="muted">Tags stay tags until you make one a collection. Nothing gets a page on its own.</p>
+    </div>
+    <a class="coll-btn-primary" href="{% url 'collection-create' %}"><svg class="i sm"><use href="#i-plus"/></svg>New collection</a>
+  </div>
+
   {% if tags %}
-    <p class="muted" style="padding:0 4px">{{ tags|length }} tag{{ tags|length|pluralize }}, most used first.</p>
-    <div class="tags" style="gap:8px">
-      {% for t in tags %}<a class="chip" href="{% url 'search' %}?tag={{ t.key|urlencode }}">#{{ t.name }} <span style="opacity:.7;font-variant-numeric:tabular-nums">{{ t.count }}</span></a>{% endfor %}
+    <div class="card">
+      {% for t in tags %}
+        <div class="tag-list-row">
+          <a class="tag-list-main" href="{% url 'search' %}?tag={{ t.key|urlencode }}">
+            {% if t.collection %}<span class="coll-dot" data-colour="{{ t.collection.colour }}" aria-hidden="true"></span>{% endif %}
+            <span>#{{ t.name }}</span>
+          </a>
+          <span class="tag-list-meta">
+            {% if t.notes_count %}{{ t.notes_count }} note{{ t.notes_count|pluralize }}{% endif %}{% if t.notes_count and t.files_count %} · {% endif %}{% if t.files_count %}{{ t.files_count }} file{{ t.files_count|pluralize }}{% endif %}{% if t.lists_count %}{% if t.notes_count or t.files_count %} · {% endif %}{{ t.lists_count }} list{{ t.lists_count|pluralize }}{% endif %}
+          </span>
+          {% if t.collection %}
+            <a class="tag-list-cta" href="{% url 'collection' t.collection.id %}">
+              <span class="coll-dot" data-colour="{{ t.collection.colour }}" aria-hidden="true"></span>
+              {{ t.collection.name }}
+            </a>
+          {% else %}
+            <a class="tag-list-cta"
+               href="{% url 'collection-create' %}?tag={{ t.name|urlencode }}"
+               data-make-collection
+               data-tag="{{ t.name }}"
+               data-name="{{ t.suggested_name }}"
+               data-notes="{{ t.notes_count }}"
+               data-files="{{ t.files_count }}"
+               data-lists="{{ t.lists_count }}"><svg class="i sm"><use href="#i-plus"/></svg>Make a collection</a>
+          {% endif %}
+        </div>
+      {% endfor %}
     </div>
   {% else %}
     <p class="empty">No tags yet. Notes with #tags, or tags in their frontmatter, show up here.</p>
   {% endif %}
+
+  <div class="modal-backdrop" id="make-collection-modal" hidden role="dialog" aria-modal="true" aria-labelledby="mc-title">
+    <form class="modal-dialog" method="post" action="{% url 'collection-create' %}">
+      {% csrf_token %}
+      <input type="hidden" name="tag" data-mc-tag>
+      <h2 id="mc-title">Make #<span data-mc-tag-label></span> a collection</h2>
+      <p class="modal-sub" data-mc-sub></p>
+
+      <label class="field">
+        <span>Name</span>
+        <input type="text" name="name" data-mc-name required maxlength="120" autocomplete="off">
+      </label>
+
+      <div class="field">
+        <span>Colour</span>
+        <div class="swatch-row">
+          {% for c in colours %}
+            <label style="position:relative;display:inline-flex">
+              <input class="swatch-radio" type="radio" name="colour" value="{{ c }}"{% if forloop.first %} checked{% endif %}>
+              <span class="swatch" data-colour="{{ c }}" title="{{ c|capfirst }}"></span>
+            </label>
+          {% endfor %}
+        </div>
+      </div>
+
+      <label class="field">
+        <span>Description (optional)</span>
+        <input type="text" name="description" placeholder="Specs, code notes and run records…" maxlength="1000">
+      </label>
+
+      <label class="field">
+        <span>Overview note (optional)</span>
+        <select name="overview_note">
+          <option value="">None</option>
+          {% for n in note_options %}<option value="{{ n.id }}">{{ n.title }}</option>{% endfor %}
+        </select>
+      </label>
+
+      <label class="field">
+        <span>Hide title prefix inside this collection (optional)</span>
+        <input type="text" name="hide_prefix" data-mc-prefix placeholder="e.g. vFitness - " maxlength="120" autocomplete="off">
+        <span class="muted" style="font-size:.82rem">Hides the prefix inside the collection without renaming anything.</span>
+      </label>
+
+      <div class="modal-actions">
+        <button type="button" class="btn quiet" data-mc-cancel>Cancel</button>
+        <button type="submit" class="btn">Make collection</button>
+      </div>
+    </form>
+  </div>
 {% endblock %}

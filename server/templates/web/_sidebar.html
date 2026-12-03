@@ -24,6 +24,21 @@
       {% for item in shell.places %}<a class="frame-link" href="{{ item.url }}"{% if item.current %} aria-current="page"{% endif %}><svg class="i sm"><use href="#i-{{ item.icon }}"/></svg><span class="name">{{ item.name }}</span></a>{% endfor %}
     </div>
 
+    {% if shell.has_notes or shell.collections %}
+    <details class="frame-section" open data-section="collections">
+      <summary>Collections</summary>
+      {% for item in shell.collections %}
+        <a class="frame-link" href="{{ item.url }}"{% if item.current %} aria-current="page"{% endif %}>
+          <span class="frame-dot" data-colour="{{ item.colour }}" aria-hidden="true"></span>
+          <span class="name">{{ item.name }}</span>
+          {% if item.meta %}<span class="frame-meta">{{ item.meta }}</span>{% endif %}
+          {% if item.count %}<span class="frame-count">{{ item.count }}</span>{% endif %}
+        </a>
+      {% endfor %}
+      <a class="frame-link frame-add" href="{% url 'collection-create' %}"><svg class="i sm"><use href="#i-plus"/></svg><span class="name">New collection</span></a>
+    </details>
+    {% endif %}
+
     {% if shell.pinned %}
     <details class="frame-section" open data-section="pinned">
       <summary>Pinned</summary>

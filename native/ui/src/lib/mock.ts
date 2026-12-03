@@ -1,8 +1,10 @@
 import type {
   Call,
+  Collection,
   DaemonEvent,
   Entry,
   Note,
+  Role,
   SearchHit,
   Status,
 } from './types';
@@ -133,6 +135,23 @@ export function createMock() {
   let folders: string[] | null = ['Notes', 'Lists', 'Shared'];
   // The demo pins today's note and the weekend list.
   let homePins = ['today', '00000000-0000-4000-8000-000000000003'];
+  let collections: Collection[] = [
+    {
+      id: '10000000-0000-4000-8000-000000000001',
+      tag: 'journal',
+      tag_key: 'journal',
+      name: 'Journal',
+      colour: 'teal',
+      description: 'Everyday notes and ideas.',
+      overview_note_id: '00000000-0000-4000-8000-000000000001',
+      hide_prefix: '',
+      is_archived: false,
+      owner: 'you',
+      role: 'owner',
+      shares: [],
+      updated_at: Date.now(),
+    },
+  ];
   const emit = (event: DaemonEvent) => {
     for (const listener of listeners) listener(event);
   };
@@ -228,6 +247,95 @@ export function createMock() {
           emit({ type: 'sync_status', state: 'queued' });
           result = homePins;
           break;
+        case 'get_collections':
+          result = collections.map((c) => ({ ...c, shares: [...c.shares] }));
+          break;
+        case 'create_collection': {
+          const tag = call.params.tag.trim().replace(/^#/, '');
+          const tagKey = tag.toLowerCase();
+          if (!tagKey || collections.some((c) => c.tag_key === tagKey))
+            throw new Error('422: invalid or duplicate collection tag');
+          const created: Collection = {
+            id: crypto.randomUUID(),
+            tag,
+            tag_key: tagKey,
+            name: (call.params.name ?? '').trim() || tag,
+            colour: call.params.colour || 'teal',
+            description: call.params.description ?? '',
+            overview_note_id: call.params.overview_note_id ?? null,
+            hide_prefix: call.params.hide_prefix ?? '',
+            is_archived: false,
+            owner: 'you',
+            role: 'owner',
+            shares: [],
+            updated_at: Date.now(),
+          };
+          collections = [...collections, created];
+          result = created;
+          break;
+        }
+        case 'update_collection': {
+          const existing = collections.find((c) => c.id === call.params.id);
+          if (!existing) throw new Error('404: collection not found');
+          const updated: Collection = {
+            ...existing,
+            name: call.params.name ?? existing.name,
+            colour: call.params.colour ?? existing.colour,
+            description: call.params.description ?? existing.description,
+            overview_note_id:
+              call.params.overview_note_id !== undefined
+                ? call.params.overview_note_id
+                : existing.overview_note_id,
+            hide_prefix: call.params.hide_prefix ?? existing.hide_prefix,
+            is_archived: call.params.is_archived ?? existing.is_archived,
+            updated_at: Date.now(),
+          };
+          collections = collections.map((c) =>
+            c.id === updated.id ? updated : c,
+          );
+          result = updated;
+          break;
+        }
+        case 'delete_collection':
+          collections = collections.filter((c) => c.id !== call.params.id);
+          result = { deleted: true };
+          break;
+        case 'share_collection': {
+          const existing = collections.find((c) => c.id === call.params.id);
+          if (!existing) throw new Error('404: collection not found');
+          const username = call.params.username.trim();
+          const role = (call.params.role || 'edit') as Role;
+          const rest = existing.shares.filter(
+            (s) => s.username.toLowerCase() !== username.toLowerCase(),
+          );
+          const updated: Collection = {
+            ...existing,
+            shares: [...rest, { username, display_name: username, role }],
+            updated_at: Date.now(),
+          };
+          collections = collections.map((c) =>
+            c.id === updated.id ? updated : c,
+          );
+          result = updated;
+          break;
+        }
+        case 'unshare_collection': {
+          const existing = collections.find((c) => c.id === call.params.id);
+          if (!existing) throw new Error('404: collection not found');
+          const username = call.params.username.trim();
+          const updated: Collection = {
+            ...existing,
+            shares: existing.shares.filter(
+              (s) => s.username.toLowerCase() !== username.toLowerCase(),
+            ),
+            updated_at: Date.now(),
+          };
+          collections = collections.map((c) =>
+            c.id === updated.id ? updated : c,
+          );
+          result = updated;
+          break;
+        }
         case 'set_folders':
           folders = call.params.folders;
           emit({ type: 'sync_status', state: 'queued' });
@@ -295,7 +403,7 @@ export function createMock() {
           break;
         case 'file_tags': {
           const file = files.get(call.params.path);
-          if (!file || file.kind !== 'attachment')
+          if (!file || (file.kind !== 'attachment' && file.kind !== 'list'))
             throw new Error("422: a note's tags are in its text");
           const key = (t: string) => t.replace(/^#/, '').toLowerCase();
           const own = (file.tags ?? []).filter(

@@ -48,12 +48,15 @@ def test_rejects_what_isnt_a_tag(photo, bad):
     assert rows(photo) == set()
 
 
-def test_notes_and_lists_take_no_stored_tags(aaron):
+def test_notes_take_no_stored_tags_and_lists_do(aaron):
     note = editing.create_note(aaron, "Plan", "text\n").file
     lst = File.objects.create(owner=aaron, name="Groceries.list", kind=File.Kind.LIST)
-    for file in (note, lst):
-        with pytest.raises(ValidationError):
-            tags.add(file, ["x"])
+    with pytest.raises(ValidationError):
+        tags.add(note, ["x"])
+    assert tags.add(lst, ["vFitness", "#vfitness/ops"]) == ["vfitness", "vfitness/ops"]
+    assert tags.stored(lst) == ["vFitness", "vfitness/ops"]
+    assert tags.remove(lst, ["vfitness/ops"]) == ["vfitness/ops"]
+    assert tags.stored(lst) == ["vFitness"]
 
 
 def test_rebuilding_a_notes_tags_keeps_stored_rows(aaron):

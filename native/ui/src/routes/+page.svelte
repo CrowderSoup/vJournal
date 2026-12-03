@@ -6,6 +6,16 @@
   import Icon from '#lib/Icon.svelte';
   import ListView from '#lib/ListView.svelte';
   import Tree from '#lib/Tree.svelte';
+  import CollectionView from '#lib/CollectionView.svelte';
+  import CollectionModal from '#lib/CollectionModal.svelte';
+  import ShareWarningModal from '#lib/ShareWarningModal.svelte';
+  import TagsView from '#lib/TagsView.svelte';
+  import {
+    collectionItemCount,
+    collectionsForFile,
+    extractNoteTags,
+    newlySharedCollections,
+  } from '#lib/collections.ts';
   import {
     recentMore,
     recentTree,
@@ -75,7 +85,7 @@
     type EmbeddedInfo,
     type LoginStep,
   } from '#lib/backend.ts';
-  import type { FileTags } from '#lib/types.ts';
+  import type { Collection, FileTags } from '#lib/types.ts';
   import type {
     Entry,
     Note,
@@ -114,6 +124,36 @@
   let conflicts = $state<Conflict[]>([]);
   // The home screen's pins (#lib/pins.ts), kept by the server.
   let homePins = $state<string[]>([]);
+  // Collections synced from the server, plus full-vault search hits for counts/tags.
+  let collections = $state<Collection[]>([]);
+  let allHits = $state<SearchHit[]>([]);
+  const hitsById = $derived(new Map(allHits.map((h) => [h.id, h])));
+  const activeCollections = $derived(collections.filter((c) => !c.is_archived));
+  let activeCollectionId = $state<string | null>(null);
+  const activeCollection = $derived(
+    activeCollectionId
+      ? (collections.find((c) => c.id === activeCollectionId) ?? null)
+      : null,
+  );
+  let showTags = $state(false);
+  let collectionModal = $state<{
+    mode: 'create' | 'edit' | 'share';
+    tag?: string;
+    collection?: Collection | null;
+  } | null>(null);
+  let collectionModalBusy = $state(false);
+  let collectionModalError = $state('');
+  let newTag = $state('');
+  let shareWarning = $state<{
+    itemTitle: string;
+    itemKind: string;
+    collections: Collection[];
+    onconfirm: () => void;
+    oncancel: () => void;
+  } | null>(null);
+  const confirmedShareSaves = new Set<string>();
+  let listTags = $state<string[]>([]);
+  let listTagDraft = $state('');
   // Conflict copies sit beside your other notes and lists; the daemon's
   // list says which they are.
   const conflictPaths = $derived(new Set(conflicts.map((c) => c.path)));
@@ -225,6 +265,13 @@
   const dirty = $derived(note !== null && buffer !== note.content);
   const dirtyCount = $derived(Object.keys(drafts).length);
   const current = $derived(entries.find((entry) => entry.path === note?.path));
+  const noteCrumbs = $derived(
+    collectionsForFile(
+      collections,
+      current,
+      current?.kind === 'list' ? listTags : extractNoteTags(buffer),
+    ),
+  );
   const title = $derived(
     current?.title ||
       note?.path
@@ -289,6 +336,8 @@
     account = false;
     file = null;
     browse = null;
+    activeCollectionId = null;
+    showTags = false;
     filters = { ...NO_FILTERS };
     query = '';
     opening++;
@@ -298,11 +347,43 @@
     loading = false;
     drawer = false;
   }
+  function openCollection(id: string) {
+    flushSave();
+    settings = false;
+    account = false;
+    file = null;
+    browse = null;
+    showTags = false;
+    opening++;
+    note = null;
+    buffer = '';
+    backlinks = [];
+    loading = false;
+    drawer = false;
+    activeCollectionId = id;
+  }
+  function openTags() {
+    flushSave();
+    settings = false;
+    account = false;
+    file = null;
+    browse = null;
+    activeCollectionId = null;
+    opening++;
+    note = null;
+    buffer = '';
+    backlinks = [];
+    loading = false;
+    drawer = false;
+    showTags = true;
+  }
   function openSettings(nextTab: 'general' | 'sync' = 'general') {
     flushSave();
     account = false;
     file = null;
     browse = null;
+    activeCollectionId = null;
+    showTags = false;
     opening++;
     note = null;
     buffer = '';
@@ -329,6 +410,8 @@
   /** The bar's Notes and Lists: every one, newest edit first, as the web's
    * Notes and Lists pages. */
   function browseTab(next: Tab) {
+    activeCollectionId = null;
+    showTags = false;
     tab = next;
     showMore();
   }
@@ -373,16 +456,29 @@
     }
     error = '';
     try {
+      const initialContent =
+        kind === 'list'
+          ? newListText(name)
+          : newTag
+            ? `---\ntags:\n  - ${newTag}\n---\n`
+            : '';
       await rpc<Note>({
         method: 'write_note',
         params: {
           path,
-          content: kind === 'list' ? newListText(name) : '',
+          content: initialContent,
           if_hash: null,
         },
       });
+      if (kind === 'list' && newTag) {
+        await rpc<FileTags>({
+          method: 'file_tags',
+          params: { path, add: [newTag], remove: [] },
+        }).catch(() => {});
+      }
       creating = null;
       newName = '';
+      newTag = '';
       syncState = requested(syncState);
       await refresh();
       const made = entries.find((entry) => entry.path === path);
@@ -415,22 +511,36 @@
     const own = session;
     const readFiles = files || filesStale;
     filesStale = false;
-    const [nextStatus, nextEntries, nextConflicts, nextPins] =
-      await Promise.all([
-        rpc<Status>({ method: 'status' }),
-        readFiles ? rpc<Entry[]>({ method: 'files' }) : null,
-        rpc<Conflict[]>({ method: 'conflicts' }),
-        // A daemon from before pins: show today's note, as a new account does.
-        rpc<string[]>({ method: 'get_home_pins' }).catch(() => [TODAY]),
-      ]).catch((cause) => {
-        if (readFiles) filesStale = true;
-        throw cause;
-      });
+    const [
+      nextStatus,
+      nextEntries,
+      nextConflicts,
+      nextPins,
+      nextCollections,
+      nextHits,
+    ] = await Promise.all([
+      rpc<Status>({ method: 'status' }),
+      readFiles ? rpc<Entry[]>({ method: 'files' }) : null,
+      rpc<Conflict[]>({ method: 'conflicts' }),
+      // A daemon from before pins: show today's note, as a new account does.
+      rpc<string[]>({ method: 'get_home_pins' }).catch(() => [TODAY]),
+      rpc<Collection[]>({ method: 'get_collections' }).catch(() => []),
+      readFiles
+        ? rpc<SearchHit[]>({ method: 'search', params: { query: '' } }).catch(
+            () => [],
+          )
+        : null,
+    ]).catch((cause) => {
+      if (readFiles) filesStale = true;
+      throw cause;
+    });
     if (own !== session) return;
     status = nextStatus;
     if (nextEntries) entries = nextEntries;
     conflicts = nextConflicts;
     homePins = nextPins;
+    collections = nextCollections;
+    if (nextHits) allHits = nextHits;
   }
   async function getBacklinks(path: string) {
     const own = session;
@@ -588,14 +698,171 @@
       error = describe(cause);
     }
   }
-  async function retag(add: string[], remove: string[]) {
+  async function retag(add: string[], remove: string[], confirmed = false) {
     if (!file || (!add.length && !remove.length)) return;
+    if (!confirmed && add.length && file.role === 'owner') {
+      const triggered = newlySharedCollections(collections, fileTags.tags, [
+        ...fileTags.tags,
+        ...add,
+      ]);
+      if (triggered.length) {
+        const targetName = file.path.split('/').at(-1) ?? file.path;
+        shareWarning = {
+          itemTitle: targetName,
+          itemKind: 'file',
+          collections: triggered,
+          oncancel: () => {
+            shareWarning = null;
+          },
+          onconfirm: () => {
+            shareWarning = null;
+            void retag(add, remove, true);
+          },
+        };
+        return;
+      }
+    }
     try {
       fileTags = await rpc<FileTags>({
         method: 'file_tags',
         params: { path: file.path, add, remove },
       });
       tagDraft = '';
+      await refresh(true);
+    } catch (cause) {
+      error = describe(cause);
+    }
+  }
+  async function retagList(add: string[], remove: string[], confirmed = false) {
+    if (!note || current?.kind !== 'list' || (!add.length && !remove.length))
+      return;
+    if (!confirmed && add.length && current.role === 'owner') {
+      const triggered = newlySharedCollections(collections, listTags, [
+        ...listTags,
+        ...add,
+      ]);
+      if (triggered.length) {
+        shareWarning = {
+          itemTitle: title,
+          itemKind: 'list',
+          collections: triggered,
+          oncancel: () => {
+            shareWarning = null;
+          },
+          onconfirm: () => {
+            shareWarning = null;
+            void retagList(add, remove, true);
+          },
+        };
+        return;
+      }
+    }
+    try {
+      const res = await rpc<FileTags>({
+        method: 'file_tags',
+        params: { path: note.path, add, remove },
+      });
+      listTags = res.tags;
+      listTagDraft = '';
+      await refresh(true);
+    } catch (cause) {
+      error = describe(cause);
+    }
+  }
+  async function saveCollectionModal(payload: {
+    tag: string;
+    name: string;
+    colour: string;
+    description: string;
+    overview_note_id: string | null;
+    hide_prefix: string;
+  }) {
+    if (!collectionModal) return;
+    collectionModalBusy = true;
+    collectionModalError = '';
+    try {
+      if (collectionModal.mode === 'create') {
+        const created = await rpc<Collection>({
+          method: 'create_collection',
+          params: payload,
+        });
+        collections = [...collections, created];
+        collectionModal = null;
+        openCollection(created.id);
+      } else if (
+        collectionModal.mode === 'edit' &&
+        collectionModal.collection
+      ) {
+        const updated = await rpc<Collection>({
+          method: 'update_collection',
+          params: {
+            id: collectionModal.collection.id,
+            name: payload.name,
+            colour: payload.colour,
+            description: payload.description,
+            overview_note_id: payload.overview_note_id,
+            hide_prefix: payload.hide_prefix,
+          },
+        });
+        collections = collections.map((c) =>
+          c.id === updated.id ? updated : c,
+        );
+        collectionModal = null;
+      }
+    } catch (cause) {
+      collectionModalError = describe(cause);
+    } finally {
+      collectionModalBusy = false;
+    }
+  }
+  async function shareCollectionModal(username: string, role: string) {
+    if (!collectionModal?.collection) return;
+    collectionModalBusy = true;
+    collectionModalError = '';
+    try {
+      const updated = await rpc<Collection>({
+        method: 'share_collection',
+        params: { id: collectionModal.collection.id, username, role },
+      });
+      collections = collections.map((c) => (c.id === updated.id ? updated : c));
+      collectionModal = { ...collectionModal, collection: updated };
+    } catch (cause) {
+      collectionModalError = describe(cause);
+    } finally {
+      collectionModalBusy = false;
+    }
+  }
+  async function unshareCollectionModal(username: string) {
+    if (!collectionModal?.collection) return;
+    collectionModalBusy = true;
+    collectionModalError = '';
+    try {
+      const updated = await rpc<Collection>({
+        method: 'unshare_collection',
+        params: { id: collectionModal.collection.id, username },
+      });
+      collections = collections.map((c) => (c.id === updated.id ? updated : c));
+      collectionModal = { ...collectionModal, collection: updated };
+    } catch (cause) {
+      collectionModalError = describe(cause);
+    } finally {
+      collectionModalBusy = false;
+    }
+  }
+  async function deleteCollectionAction(coll: Collection) {
+    if (
+      !confirm(
+        `Remove collection "${coll.name}"? Your notes, lists, files and #${coll.tag} tags stay untouched.`,
+      )
+    )
+      return;
+    try {
+      await rpc({ method: 'delete_collection', params: { id: coll.id } });
+      collections = collections.filter((c) => c.id !== coll.id);
+      if (activeCollectionId === coll.id) {
+        activeCollectionId = null;
+        showTags = true;
+      }
     } catch (cause) {
       error = describe(cause);
     }
@@ -626,6 +893,16 @@
       note = next;
       buffer = draft?.buffer ?? next.content;
       mode = entry.kind === 'list' ? 'list' : 'source';
+      listTags = [];
+      listTagDraft = '';
+      if (entry.kind === 'list') {
+        rpc<FileTags>({ method: 'file_tags', params: { path: entry.path } })
+          .then((res) => {
+            if (own === session && note?.path === entry.path)
+              listTags = res.tags;
+          })
+          .catch(() => {});
+      }
       remoteChanged = Boolean(draft);
       backlinks = [];
       await refresh();
@@ -710,6 +987,33 @@
     if (!draft || draft.note.readonly) return;
     const own = session;
     const content = draft.buffer;
+    const entry = entries.find((e) => e.path === path);
+    if (entry?.role === 'owner' && entry.kind === 'note') {
+      const oldTags = extractNoteTags(draft.note.content);
+      const newTags = extractNoteTags(content);
+      const triggered = newlySharedCollections(collections, oldTags, newTags);
+      const confirmKey = `${path}::${triggered.map((c) => c.id).join(',')}`;
+      if (triggered.length && !confirmedShareSaves.has(confirmKey)) {
+        const itemTitle =
+          entry.title || path.split('/').at(-1)!.replace(/\.md$/, '');
+        shareWarning = {
+          itemTitle,
+          itemKind: 'note',
+          collections: triggered,
+          oncancel: () => {
+            shareWarning = null;
+            if (note?.path === path) buffer = draft.note.content;
+            delete drafts[path];
+          },
+          onconfirm: () => {
+            shareWarning = null;
+            confirmedShareSaves.add(confirmKey);
+            void save();
+          },
+        };
+        return;
+      }
+    }
     written[path] = content;
     try {
       const saved = await rpc<Note>({
@@ -1389,7 +1693,9 @@
             !file &&
             !conflictOnly &&
             !browse &&
-            !settings
+            !settings &&
+            !activeCollection &&
+            !showTags
               ? 'page'
               : undefined}
             onclick={() => {
@@ -1421,6 +1727,15 @@
             ><Icon name="list" size="sm" /><span class="name">Lists</span
             ></button
           >
+          <button
+            class="frame-link"
+            aria-current={showTags && !note && !file && !settings
+              ? 'page'
+              : undefined}
+            onclick={openTags}
+            ><Icon name="hash" size="sm" /><span class="name">Tags</span
+            ></button
+          >
           <button class="frame-link" onclick={find}
             ><Icon name="search" size="sm" /><span class="name"
               >Find a note</span
@@ -1435,6 +1750,46 @@
               ><span class="frame-count">{conflicts.length}</span></button
             >{/if}
         </div>
+        {#if !conflictOnly && !filter}
+          <details class="frame-section" open>
+            <summary>Collections</summary>
+            {#each activeCollections as coll (coll.id)}
+              {@const cnt = collectionItemCount(coll, entries, hitsById)}
+              <button
+                class="frame-link"
+                aria-current={activeCollectionId === coll.id &&
+                !note &&
+                !file &&
+                !settings
+                  ? 'page'
+                  : undefined}
+                onclick={() => openCollection(coll.id)}
+              >
+                <span
+                  class="frame-dot"
+                  data-colour={coll.colour}
+                  aria-hidden="true"
+                ></span>
+                <span class="name">{coll.name}</span>
+                {#if coll.role !== 'owner'}<span class="frame-meta"
+                    >{coll.owner}</span
+                  >{/if}
+                {#if cnt}<span class="frame-count">{cnt}</span>{/if}
+              </button>
+            {/each}
+            <button
+              class="frame-link frame-add"
+              onclick={() => {
+                collectionModalError = '';
+                collectionModal = { mode: 'create', tag: '' };
+                drawer = false;
+              }}
+              ><Icon name="plus" size="sm" /><span class="name"
+                >New collection</span
+              ></button
+            >
+          </details>
+        {/if}
         {#if conflictOnly}
           <div class="frame-section">
             <span class="label">Conflict copies</span>
@@ -1634,6 +1989,29 @@
               </div>
             </div>{/if}
           <header class="note-head">
+            {#if noteCrumbs.length}
+              <nav class="coll-crumbs" aria-label="Collections">
+                {#each noteCrumbs as cc (cc.collection.id)}
+                  <button
+                    type="button"
+                    class="coll-crumb"
+                    style="background:none;border:0;padding:0;cursor:pointer;font:inherit"
+                    onclick={() => openCollection(cc.collection.id)}
+                  >
+                    <span
+                      class="coll-dot"
+                      data-colour={cc.collection.colour}
+                      aria-hidden="true"
+                    ></span>
+                    <span>{cc.collection.name}</span>
+                    {#if cc.section}
+                      <span class="coll-crumb-sep">&rsaquo;</span>
+                      <span>{cc.section}</span>
+                    {/if}
+                  </button>
+                {/each}
+              </nav>
+            {/if}
             {#if folderOf(note.path).length}<p class="crumbs">
                 {folderOf(note.path).join(' / ')}
               </p>{/if}
@@ -1643,6 +2021,31 @@
               {#if current?.kind === 'list'}<span class="chip"
                   ><Icon name="list" size="sm" />List</span
                 >{/if}
+              {#if current?.kind === 'list'}
+                {#each listTags as t (t)}
+                  {#if !note.readonly}
+                    <span class="tag-form">
+                      <button
+                        type="button"
+                        class="tag"
+                        onclick={() => showTag(t)}>#{t}</button
+                      >
+                      <button
+                        type="button"
+                        class="tag-x"
+                        aria-label="Remove #{t}"
+                        onclick={() => void retagList([], [t])}
+                      >
+                        <Icon name="close" size="sm" />
+                      </button>
+                    </span>
+                  {:else}
+                    <button type="button" class="tag" onclick={() => showTag(t)}
+                      >#{t}</button
+                    >
+                  {/if}
+                {/each}
+              {/if}
               {#if current?.role === 'read'}<span class="chip plain"
                   >Shared with you · read-only</span
                 >{:else if current?.role === 'edit'}<span class="chip plain"
@@ -1652,6 +2055,30 @@
                   class="chip danger">Conflict copy</span
                 >{/if}
             </div>
+            {#if current?.kind === 'list' && !note.readonly}
+              <form
+                class="row"
+                style="margin-top:8px;max-width:340px"
+                onsubmit={(e) => {
+                  e.preventDefault();
+                  const added = listTagDraft
+                    .replace(/,/g, ' ')
+                    .split(/\s+/)
+                    .map((t) => t.replace(/^#/, '').trim())
+                    .filter(Boolean);
+                  if (added.length) void retagList(added, []);
+                }}
+              >
+                <input
+                  type="text"
+                  bind:value={listTagDraft}
+                  placeholder="Add tag (e.g. vfitness)"
+                  aria-label="Add tag to list"
+                  autocomplete="off"
+                />
+                <button class="btn quiet" type="submit">Tag</button>
+              </form>
+            {/if}
             {#if current?.kind === 'list'}<div class="tabs" role="tablist">
                 <button
                   role="tab"
@@ -2171,6 +2598,46 @@
             </div>
           </div>
         </main>
+      {:else if activeCollection}
+        <CollectionView
+          collection={activeCollection}
+          allCollections={collections}
+          {entries}
+          {hitsById}
+          onback={openTags}
+          onopen={(entry) => void open(entry)}
+          onnewnote={(tag) => {
+            newTag = tag;
+            newName = '';
+            creating = 'note';
+          }}
+          onedit={(coll) => {
+            collectionModalError = '';
+            collectionModal = { mode: 'edit', collection: coll };
+          }}
+          onshare={(coll) => {
+            collectionModalError = '';
+            collectionModal = { mode: 'share', collection: coll };
+          }}
+          ondelete={(coll) => void deleteCollectionAction(coll)}
+        />
+      {:else if showTags}
+        <TagsView
+          {entries}
+          {hitsById}
+          {collections}
+          onback={home}
+          onsearchtag={(t) => showTag(t)}
+          onopencollection={(id) => openCollection(id)}
+          onmakecollection={(t) => {
+            collectionModalError = '';
+            collectionModal = { mode: 'create', tag: t };
+          }}
+          onnewcollection={() => {
+            collectionModalError = '';
+            collectionModal = { mode: 'create', tag: '' };
+          }}
+        />
       {:else}
         <div class="scene home-scene" class:searching={viewing}>
           {#if !viewing}{@render hills()}{/if}
@@ -2325,6 +2792,29 @@
       >
     </form>
   </dialog>{/if}
+{#if collectionModal}
+  <CollectionModal
+    mode={collectionModal.mode}
+    initialTag={collectionModal.tag ?? ''}
+    collection={collectionModal.collection ?? null}
+    noteEntries={entries.filter((e) => e.kind === 'note' && e.role === 'owner')}
+    busy={collectionModalBusy}
+    error={collectionModalError}
+    onclose={() => (collectionModal = null)}
+    onsave={(payload) => void saveCollectionModal(payload)}
+    onshare={(u, r) => void shareCollectionModal(u, r)}
+    onunshare={(u) => void unshareCollectionModal(u)}
+  />
+{/if}
+{#if shareWarning}
+  <ShareWarningModal
+    itemTitle={shareWarning.itemTitle}
+    itemKind={shareWarning.itemKind}
+    collections={shareWarning.collections}
+    oncancel={shareWarning.oncancel}
+    onconfirm={shareWarning.onconfirm}
+  />
+{/if}
 
 <style>
   .solo {

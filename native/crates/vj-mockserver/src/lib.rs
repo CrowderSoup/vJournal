@@ -40,6 +40,7 @@ struct Store {
     next_write_gate: Option<Arc<WriteGate>>,
     /// None until set: a new account's pins (today's note).
     home_pins: Option<Vec<String>>,
+    collections: Vec<vj_model::collections::Collection>,
 }
 /// Deterministic library-only fault control for edits made while a PUT is in flight.
 #[derive(Default)]
@@ -156,6 +157,21 @@ impl MockServer {
             .route("/api/files/:id/related", get(related))
             .route("/api/devices", post(register_device))
             .route("/api/pins", get(get_home_pins).put(put_home_pins))
+            .route(
+                "/api/collections",
+                get(get_collections).post(post_collection),
+            )
+            .route(
+                "/api/collections/:id",
+                get(get_collection)
+                    .patch(patch_collection)
+                    .delete(delete_collection),
+            )
+            .route("/api/collections/:id/shares", post(post_collection_share))
+            .route(
+                "/api/collections/:id/shares/:username",
+                axum::routing::delete(delete_collection_share),
+            )
             .route("/api/devices/:id", get(device_state).delete(revoke_device))
             .route("/api/devices/:id/ack", post(acknowledge))
             .route("/o/device-authorization/", post(device_code))
@@ -405,7 +421,7 @@ async fn patch_tags(
     let Some(mut doc) = s.files.get(&id).cloned() else {
         return error(StatusCode::NOT_FOUND);
     };
-    if doc.meta.kind != Kind::Attachment {
+    if !matches!(doc.meta.kind, Kind::Attachment | Kind::List) {
         return error(StatusCode::UNPROCESSABLE_ENTITY);
     }
     if !doc.meta.role.can_write() {
@@ -629,6 +645,158 @@ async fn put_home_pins(
     };
     s.home_pins = Some(kept.clone());
     Json(pins::HomePins { pins: kept }).into_response()
+}
+async fn get_collections(State(server): State<MockServer>) -> Response {
+    let s = server.store.lock().unwrap();
+    if !permitted(&s) {
+        return error(StatusCode::UNAUTHORIZED);
+    }
+    Json(vj_model::collections::CollectionList {
+        collections: s.collections.clone(),
+    })
+    .into_response()
+}
+async fn post_collection(
+    State(server): State<MockServer>,
+    Json(body): Json<vj_model::collections::CreateCollection>,
+) -> Response {
+    let mut s = server.store.lock().unwrap();
+    if !permitted(&s) {
+        return error(StatusCode::UNAUTHORIZED);
+    }
+    let tag = body.tag.trim().trim_start_matches('#').to_string();
+    let tag_key = tag.to_lowercase();
+    if tag_key.is_empty() || s.collections.iter().any(|c| c.tag_key == tag_key) {
+        return error(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let name = if body.name.trim().is_empty() {
+        tag.clone()
+    } else {
+        body.name.trim().to_string()
+    };
+    let coll = vj_model::collections::Collection {
+        id: Uuid::new_v4(),
+        tag,
+        tag_key,
+        name,
+        colour: if vj_model::collections::valid_colour(&body.colour) {
+            body.colour
+        } else {
+            "teal".into()
+        },
+        description: body.description,
+        overview_note_id: body.overview_note_id,
+        hide_prefix: body.hide_prefix,
+        is_archived: false,
+        owner: "aaron".into(),
+        role: Role::Owner,
+        shares: Vec::new(),
+        updated_at: now(),
+    };
+    s.collections.push(coll.clone());
+    Json(coll).into_response()
+}
+async fn get_collection(State(server): State<MockServer>, Path(id): Path<Uuid>) -> Response {
+    let s = server.store.lock().unwrap();
+    if !permitted(&s) {
+        return error(StatusCode::UNAUTHORIZED);
+    }
+    match s.collections.iter().find(|c| c.id == id) {
+        Some(c) => Json(c.clone()).into_response(),
+        None => error(StatusCode::NOT_FOUND),
+    }
+}
+async fn patch_collection(
+    State(server): State<MockServer>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<vj_model::collections::UpdateCollection>,
+) -> Response {
+    let mut s = server.store.lock().unwrap();
+    if !permitted(&s) {
+        return error(StatusCode::UNAUTHORIZED);
+    }
+    let Some(coll) = s.collections.iter_mut().find(|c| c.id == id) else {
+        return error(StatusCode::NOT_FOUND);
+    };
+    if let Some(name) = body.name {
+        coll.name = name;
+    }
+    if let Some(colour) = body.colour {
+        coll.colour = colour;
+    }
+    if let Some(desc) = body.description {
+        coll.description = desc;
+    }
+    if let Some(ov) = body.overview_note_id {
+        coll.overview_note_id = ov;
+    }
+    if let Some(prefix) = body.hide_prefix {
+        coll.hide_prefix = prefix;
+    }
+    if let Some(arch) = body.is_archived {
+        coll.is_archived = arch;
+    }
+    coll.updated_at = now();
+    Json(coll.clone()).into_response()
+}
+async fn delete_collection(State(server): State<MockServer>, Path(id): Path<Uuid>) -> Response {
+    let mut s = server.store.lock().unwrap();
+    if !permitted(&s) {
+        return error(StatusCode::UNAUTHORIZED);
+    }
+    let before = s.collections.len();
+    s.collections.retain(|c| c.id != id);
+    if s.collections.len() == before {
+        return error(StatusCode::NOT_FOUND);
+    }
+    Json(serde_json::json!({"deleted": true})).into_response()
+}
+#[derive(Deserialize)]
+struct ShareCollectionBody {
+    username: String,
+    role: Role,
+}
+async fn post_collection_share(
+    State(server): State<MockServer>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<ShareCollectionBody>,
+) -> Response {
+    let mut s = server.store.lock().unwrap();
+    if !permitted(&s) {
+        return error(StatusCode::UNAUTHORIZED);
+    }
+    let Some(coll) = s.collections.iter_mut().find(|c| c.id == id) else {
+        return error(StatusCode::NOT_FOUND);
+    };
+    if let Some(existing) = coll
+        .shares
+        .iter_mut()
+        .find(|sh| sh.username.eq_ignore_ascii_case(&body.username))
+    {
+        existing.role = body.role;
+    } else {
+        coll.shares.push(vj_model::collections::CollectionShare {
+            display_name: body.username.clone(),
+            username: body.username,
+            role: body.role,
+        });
+    }
+    Json(coll.clone()).into_response()
+}
+async fn delete_collection_share(
+    State(server): State<MockServer>,
+    Path((id, username)): Path<(Uuid, String)>,
+) -> Response {
+    let mut s = server.store.lock().unwrap();
+    if !permitted(&s) {
+        return error(StatusCode::UNAUTHORIZED);
+    }
+    let Some(coll) = s.collections.iter_mut().find(|c| c.id == id) else {
+        return error(StatusCode::NOT_FOUND);
+    };
+    coll.shares
+        .retain(|sh| !sh.username.eq_ignore_ascii_case(&username));
+    Json(coll.clone()).into_response()
 }
 #[derive(Deserialize)]
 struct Register {

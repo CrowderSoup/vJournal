@@ -5,8 +5,7 @@ write, so a note never has a tag only the database knows about: the native
 app's copy, an export and the note itself agree. An image or a PDF has
 nowhere to write a tag, so its tags are stored rows (Tag.stored).
 
-Only attachments take stored tags. Lists may later, once it's decided
-whether they hold tags in their frontmatter instead (vTodo #365).
+Only attachments and lists take stored tags. A note's tags live in its text.
 
 retag() adds and removes tags in a note's own text, for when vJournal tags
 a note itself (a folder's files leaving it, a note made from a template).
@@ -37,9 +36,12 @@ def _names(names: Iterable[str]) -> dict[str, str]:
     return cleaned
 
 
+STORED_KINDS = (File.Kind.ATTACHMENT, File.Kind.LIST)
+
+
 def _check(file: File) -> None:
-    if file.kind != File.Kind.ATTACHMENT:
-        raise ValidationError("Only files like images and PDFs have stored tags. A note's tags are in its text.")
+    if file.kind not in STORED_KINDS:
+        raise ValidationError("Only files and lists have stored tags. A note's tags are in its text.")
 
 
 def add(file: File, names: Iterable[str]) -> list[str]:

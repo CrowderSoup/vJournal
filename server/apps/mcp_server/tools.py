@@ -38,11 +38,11 @@ from mcp.types import ToolAnnotations
 
 import observability
 from observability import profiling
-from apps.files import daily, editing, exporting, item_notes, listfmt, memory, services, sharing
+from apps.files import collections, daily, editing, exporting, item_notes, listfmt, memory, services, sharing
 from apps.files import notefmt, permissions, reading
 from apps.files import tags as file_tags
 from apps.files import search as note_search
-from apps.files.models import File
+from apps.files.models import Collection, File
 from apps.files.paths import (
     PathNotFound,
     display_path,
@@ -62,17 +62,21 @@ people share. A list is a title and items, optionally grouped in sections. \
 Items have a stable id: use it to check, rename, move, or remove them. Dateless \
 checklists belong here; anything with a due date, owner, or status is a vTodo \
 task instead. There are no folders for your own things: a note or list goes \
-by its name (names are unique per person), and #tags group notes. Folders \
-are only for sharing: what's in a shared folder, yours included, appears \
-under Shared/<owner>/<folder>/, and a list shared on its own under \
-Shared/<owner>/. vJournal also holds notes (Markdown): find them with \
-search, open one with read_note, and see what links to it with backlinks. To \
-jot something down for today, use append_to_daily. To change a note, prefer \
-append_to_note; update_note replaces the whole text and needs the revision \
-from read_note. Write Markdown with [[wikilinks]] to other notes, #tags, \
-and frontmatter between --- lines. For long-term agent memories across \
-conversations, use remember, recall, and forget: any note tagged \
-#agent-memory is a memory, visible and editable like any other note."""
+by its name (names are unique per person), and #tags group notes. A Collection \
+is a tag promoted into a home page (list_collections, get_collection): nested \
+tags like #vfitness/spec become sections inside it, lists and attachments can \
+join via tag_file or create_list(collection=...), and sharing a collection \
+shares everything with its tag. Folders are only for sharing: what's in a \
+shared folder, yours included, appears under Shared/<owner>/<folder>/, and a \
+file shared on its own or via a collection under Shared/<owner>/. vJournal \
+also holds notes (Markdown): find them with search, open one with read_note, \
+and see what links to it with backlinks. To jot something down for today, use \
+append_to_daily. To change a note, prefer append_to_note; update_note replaces \
+the whole text and needs the revision from read_note. Write Markdown with \
+[[wikilinks]] to other notes, #tags, and frontmatter between --- lines. For \
+long-term agent memories across conversations, use remember, recall, and \
+forget: any note tagged #agent-memory is a memory, visible and editable like \
+any other note."""
 
 server = MCPServer(
     "vjournal",
@@ -180,6 +184,10 @@ def _run(fn, args, kwargs, read_only):
             f"It changed since the revision you sent; it's now at revision {exc.current_revision}. "
             "Read it again (get_list or read_note) and redo the edit if it still makes sense."
         ) from None
+    except collections.CollectionNotFound as exc:
+        raise ToolError(
+            f"{exc}. Use list_collections to see your collections."
+        ) from None
     except (PathNotFound, File.DoesNotExist):
         raise ToolError(
             "Nothing there that you can open. Use list_files to see your lists, or search to find notes."
@@ -257,7 +265,12 @@ def get_list(user, list: str) -> dict:
 
 @tool(READ_ONLY)
 def search(
-    user, query: str = "", tags: list[str] | None = None, path: str | None = None, limit: int = 10
+    user,
+    query: str = "",
+    tags: list[str] | None = None,
+    collection: str | None = None,
+    path: str | None = None,
+    limit: int = 10,
 ) -> dict:
     """Search your notes and files (images, PDFs), and those shared with
     you. Lists aren't searched: use list_files for those.
@@ -269,7 +282,8 @@ def search(
     Quotes or -excluded mean exact words only. Leave it empty to list
     notes, most recently changed first. `tags`
     keeps notes that have every one ("project" also matches
-    #project/vjournal). `path` keeps notes in that shared folder or below it,
+    #project/vjournal). `collection` narrows to a collection (by name, tag,
+    or id). `path` keeps notes in that shared folder or below it,
     e.g. "Shared/aaron/Recipes". `limit` is 1 to 50.
 
     A file is found by its name and its tags: its own (tag_file) and those
@@ -278,37 +292,47 @@ def search(
     Each result has its kind ("note" or "attachment"), path, title, tags,
     and for a note a snippet with matches in <mark></mark> (or, for a match
     by meaning, the passage that matched)."""
-    hits = note_search.search(user, query, tags=tags or (), path=path, limit=limit)
+    tag_filters = list(tags or ())
+    if collection:
+        coll = collections.resolve_collection(user, collection).collection
+        tag_filters.append(coll.tag_key)
+    hits = note_search.search(user, query, tags=tag_filters, path=path, limit=limit)
     return {"results": [hit.as_dict() for hit in hits]}
 
 
 @tool(EDIT)
 def tag_file(user, file: str, add: list[str] | None = None, remove: list[str] | None = None) -> dict:
-    """Tag a file (an image or a PDF): `add` and `remove` tag names, without
-    the #. `file` is its path as you see it (as search shows it) or its id.
-    A note's tags are in its text: change those with append_to_note or
-    update_note instead.
+    """Tag a file (image or PDF) or a list: `add` and `remove` tag names,
+    without the #. `file` is its path as you see it (as search or list_files
+    shows it) or its id. A note's tags are in its text: change those with
+    append_to_note or update_note instead.
 
-    Returns the file's path, its own `tags`, and `from_notes`: the tags it
-    also has from the notes that embed it, which change in those notes."""
+    Returns the file's path, its own `tags`, and (for attachments)
+    `from_notes`: the tags it also has from the notes that embed it."""
     target = resolve_file(user, file)
-    if target.kind != File.Kind.ATTACHMENT:
-        raise ValidationError("That's a note or a list, not a file. A note's tags are in its text.")
+    if target.kind not in file_tags.STORED_KINDS:
+        raise ValidationError("That's a note. A note's tags are in its text.")
     if not permissions.can_edit(user, target):
         raise PermissionDenied("It's shared with you read-only.")
     if add:
         file_tags.add(target, add)
     if remove:
         file_tags.remove(target, remove)
-    vault = reading.Vault.for_user(user)
-    readable = {k for k, e in vault.entries.items() if e.file.kind == File.Kind.NOTE}
     stored = file_tags.stored(target)
-    keys = {notefmt.tag_key(t) for t in stored}
-    inherited = file_tags.inherited([target.id], readable).get(target.id, [])
+    if target.kind == File.Kind.ATTACHMENT:
+        vault = reading.Vault.for_user(user)
+        readable = {k for k, e in vault.entries.items() if e.file.kind == File.Kind.NOTE}
+        keys = {notefmt.tag_key(t) for t in stored}
+        inherited = file_tags.inherited([target.id], readable).get(target.id, [])
+        from_notes = [t for t in inherited if notefmt.tag_key(t) not in keys]
+        shown_path = vault.entries[target.id].path
+    else:
+        from_notes = []
+        shown_path = display_path(user, target)
     return {
-        "path": vault.entries[target.id].path,
+        "path": shown_path,
         "tags": stored,
-        "from_notes": [t for t in inherited if notefmt.tag_key(t) not in keys],
+        "from_notes": from_notes,
     }
 
 
@@ -362,22 +386,44 @@ def _note_result(state: editing.NoteState) -> dict:
 
 
 @tool(EDIT)
-def create_note(user, path: str, text: str = "", template: str | None = None) -> dict:
+def create_note(
+    user,
+    path: str,
+    text: str = "",
+    template: str | None = None,
+    collection: str | None = None,
+    section: str | None = None,
+) -> dict:
     """Create a note. `path` is its name ("Garden plan"; .md is added), or
     a path inside a shared folder ("Shared/aaron/Trips/Packing" puts it in
     a folder aaron shares with you for editing). There are no other
-    folders: to group notes, give them a #tag. With `template` (a name
-    from list_templates), the note starts as that template filled in and
-    `text` is added after it.
+    folders: to group notes, give them a #tag or pass `collection` (a
+    collection's name, tag, or id) and optionally `section` (e.g. "spec"
+    tags it `#vfitness/spec`). With `template` (a name from list_templates),
+    the note starts as that template filled in and `text` is added after it.
 
     Names are unique per person, ignoring case, and can't contain
     : * ? " < > |. A taken name gets a number ("Garden plan 2"); the
     result's `path` says where the note went."""
+    tag_to_add = None
+    if collection:
+        coll = collections.resolve_collection(user, collection).collection
+        if section and section.strip():
+            sec = section.strip().lstrip("#/")
+            tag_to_add = f"{coll.tag}/{sec}"
+        else:
+            tag_to_add = coll.tag
     if template:
         state = daily.create_from_template(user, template, path)
         if text.strip():
             state = editing.append_to_note(user, state.file.id, text)
+        if tag_to_add:
+            updated = file_tags.retag(state.text, add=[tag_to_add])
+            if updated != state.text:
+                state = editing.update_note(user, state.file.id, updated, base_revision=state.revision)
         return _note_result(state)
+    if tag_to_add:
+        text = file_tags.retag(text, add=[tag_to_add])
     return _note_result(editing.create_note(user, path, text))
 
 
@@ -523,12 +569,24 @@ def forget(user, note: str, delete: bool = False) -> dict:
 
 
 @tool(EDIT)
-def create_list(user, title: str, folder: str | None = None, items: list[str] | None = None) -> dict:
+def create_list(
+    user,
+    title: str,
+    folder: str | None = None,
+    items: list[str] | None = None,
+    collection: str | None = None,
+) -> dict:
     """Create a list, optionally inside a shared folder (a path such as
-    "Shared/aaron/Household") and with initial items. A title the owner
-    already uses for a list gets a number ("Groceries 2")."""
+    "Shared/aaron/Household"), in a `collection` (by name, tag, or id), and
+    with initial items. A title the owner already uses for a list gets a
+    number ("Groceries 2")."""
+    coll_tag = None
+    if collection:
+        coll_tag = collections.resolve_collection(user, collection).collection.tag
     parent = resolve_folder(user, folder)
     state = services.create_list(user, title, folder=parent)
+    if coll_tag:
+        file_tags.add(state.file, [coll_tag])
     if items:
         return _edit(user, str(state.file.id), [{"op": "add", "text": text} for text in items], None)
     return _list_result(user, state)
@@ -681,3 +739,191 @@ def create_shared_folder(
         if folder.owner_id == user.pk
         else [],
     }
+
+
+# --- collections -------------------------------------------------------------
+
+
+@tool(READ_ONLY)
+def list_collections(user, include_archived: bool = False) -> dict:
+    """List your collections and collections shared with you, with item counts.
+    A collection is a tag promoted into a home page for notes, lists and files."""
+    entries = collections.visible_collections(user, include_archived=include_archived)
+    counts = collections.collection_counts(user, entries)
+    return {
+        "collections": [
+            {**collections.serialize_collection(e), "item_count": counts.get(e.collection.pk, 0)}
+            for e in entries
+        ]
+    }
+
+
+@tool(READ_ONLY)
+def get_collection(user, collection: str) -> dict:
+    """Read a collection (by name, tag, or id): its metadata, overview note,
+    sections (from nested `#<tag>/<section>` tags), unsectioned notes, files,
+    lists, and overlapping collections."""
+    entry = collections.resolve_collection(user, collection)
+    contents = collections.collection_contents(user, entry)
+    data = collections.serialize_collection(entry)
+    data["overview"] = (
+        {
+            "id": str(contents.overview.file.id),
+            "path": contents.overview.path,
+            "title": contents.overview.title,
+            "excerpt": contents.overview.excerpt,
+        }
+        if contents.overview
+        else None
+    )
+    data["sections"] = [
+        {
+            "key": sec.key,
+            "label": sec.label,
+            "notes": [
+                {
+                    "id": str(n.file.id),
+                    "path": n.path,
+                    "title": n.title,
+                    "display_title": n.display_title,
+                    "tags": n.tags,
+                    "updated_at": n.updated_at.isoformat(),
+                }
+                for n in sec.items
+            ],
+        }
+        for sec in contents.sections
+    ]
+    data["unsectioned"] = [
+        {
+            "id": str(n.file.id),
+            "path": n.path,
+            "title": n.title,
+            "display_title": n.display_title,
+            "tags": n.tags,
+            "updated_at": n.updated_at.isoformat(),
+        }
+        for n in contents.unsectioned
+    ]
+    data["files"] = [
+        {
+            "id": str(f.file.id),
+            "path": display_path(user, f.file),
+            "name": f.name,
+            "tags": f.tags,
+            "source_note_title": f.source_note_title or None,
+        }
+        for f in contents.files
+    ]
+    data["lists"] = [
+        {
+            "id": str(lst.file.id),
+            "path": display_path(user, lst.file),
+            "title": lst.title,
+            "done": lst.done,
+            "total": lst.total,
+            "tags": lst.tags,
+        }
+        for lst in contents.lists
+    ]
+    data["overlaps"] = [
+        {
+            "id": str(ov.entry.collection.id),
+            "name": ov.entry.collection.name,
+            "tag": ov.entry.collection.tag,
+            "both_count": ov.both_count,
+            "this_only_count": ov.this_only_count,
+            "other_only_count": ov.other_only_count,
+        }
+        for ov in contents.overlaps
+    ]
+    return data
+
+
+@tool(EDIT)
+def create_collection(
+    user,
+    tag: str,
+    name: str = "",
+    colour: str = "teal",
+    description: str = "",
+    overview_note: str | None = None,
+    hide_prefix: str = "",
+) -> dict:
+    """Promote a tag into a collection (home page). `tag` is without the #.
+    `colour` is teal, copper, plum, moss, or slate. `overview_note` is a note
+    path/name/id to pin at the top. `hide_prefix` hides a title prefix like
+    "vFitness - " inside the collection without renaming files."""
+    ov = _note(user, overview_note) if overview_note else None
+    coll = collections.create_collection(
+        user,
+        tag=tag,
+        name=name,
+        colour=colour,
+        description=description,
+        overview_note=ov,
+        hide_prefix=hide_prefix,
+    )
+    entry = collections.resolve_collection(user, str(coll.pk))
+    return collections.serialize_collection(entry)
+
+
+@tool(EDIT)
+def update_collection(
+    user,
+    collection: str,
+    name: str | None = None,
+    colour: str | None = None,
+    description: str | None = None,
+    overview_note: str | None = None,
+    hide_prefix: str | None = None,
+    is_archived: bool | None = None,
+) -> dict:
+    """Update a collection you own (by name, tag, or id). Pass `overview_note=""`
+    to clear the overview note."""
+    entry = collections.resolve_collection(user, collection)
+    kwargs = {}
+    if name is not None:
+        kwargs["name"] = name
+    if colour is not None:
+        kwargs["colour"] = colour
+    if description is not None:
+        kwargs["description"] = description
+    if overview_note is not None:
+        kwargs["overview_note"] = _note(user, overview_note) if overview_note.strip() else None
+    if hide_prefix is not None:
+        kwargs["hide_prefix"] = hide_prefix
+    if is_archived is not None:
+        kwargs["is_archived"] = is_archived
+    collections.update_collection(user, entry.collection, **kwargs)
+    return collections.serialize_collection(collections.resolve_collection(user, str(entry.collection.pk)))
+
+
+@tool(DESTRUCTIVE)
+def delete_collection(user, collection: str) -> dict:
+    """Delete a collection you own (removes its page and collection shares;
+    never deletes any notes, lists, files, or tags)."""
+    entry = collections.resolve_collection(user, collection)
+    cid, name = str(entry.collection.pk), entry.collection.name
+    collections.delete_collection(user, entry.collection)
+    return {"id": cid, "name": name, "deleted": True}
+
+
+@tool(EDIT)
+def share_collection(user, collection: str, username: str, role: str = "edit") -> dict:
+    """Share a collection you own with someone by their vJournal username
+    (`role` is "edit" or "read"). Every note, list and file in the collection
+    becomes visible to them."""
+    entry = collections.resolve_collection(user, collection)
+    sharing.share(user, entry.collection, username, role)
+    return collections.serialize_collection(collections.resolve_collection(user, str(entry.collection.pk)))
+
+
+@tool(DESTRUCTIVE)
+def unshare_collection(user, collection: str, username: str) -> dict:
+    """Remove someone's access to a collection you own. Nothing is deleted."""
+    entry = collections.resolve_collection(user, collection)
+    removed = sharing.unshare(user, entry.collection, username)
+    data = collections.serialize_collection(collections.resolve_collection(user, str(entry.collection.pk)))
+    data["removed"] = removed
+    return data

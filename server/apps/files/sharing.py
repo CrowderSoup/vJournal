@@ -19,10 +19,10 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db.models import F
+from django.db.models import F, Q
 
 from . import permissions
-from .models import File, Folder, Share, validate_name
+from .models import Collection, File, Folder, Link, Share, Tag, validate_name
 from .paths import SHARED_ROOT, UnknownUser, display_paths, find_user, in_share, shared_folder_paths
 
 __all__ = ["SHARED_ROOT", "UnknownUser", "find_user"]
@@ -54,7 +54,17 @@ def create_folder(
     return folder
 
 
-def share(user, target: File | Folder, username: str, role: str) -> Share:
+def _share_field(target: File | Folder | Collection) -> str:
+    if isinstance(target, File):
+        return "file"
+    if isinstance(target, Folder):
+        return "folder"
+    if isinstance(target, Collection):
+        return "collection"
+    raise ValidationError("can only share a file, folder, or collection")
+
+
+def share(user, target: File | Folder | Collection, username: str, role: str) -> Share:
     """Give someone access, or change the access they have."""
     if role not in Share.Role.values:
         raise ValidationError(f"role must be one of {Share.Role.values}")
@@ -62,17 +72,17 @@ def share(user, target: File | Folder, username: str, role: str) -> Share:
     other = find_user(username)
     if other.pk == target.owner_id:
         raise ValidationError("that's the owner")
-    field = "file" if isinstance(target, File) else "folder"
+    field = _share_field(target)
     with sync_atomic():
         existing, _ = Share.objects.update_or_create(**{field: target, "user": other}, defaults={"role": role})
     return existing
 
 
-def unshare(user, target: File | Folder, username: str) -> bool:
+def unshare(user, target: File | Folder | Collection, username: str) -> bool:
     """Take someone's access away. Returns False if they didn't have any."""
     _require_owner(user, target)
     other = find_user(username)
-    field = "file" if isinstance(target, File) else "folder"
+    field = _share_field(target)
     with sync_atomic():
         deleted, _ = Share.objects.filter(**{field: target, "user": other}).delete()
         if deleted and isinstance(target, Folder) and not in_share(target):
@@ -82,9 +92,9 @@ def unshare(user, target: File | Folder, username: str) -> bool:
     return bool(deleted)
 
 
-def shares_of(user, target: File | Folder) -> list[Share]:
+def shares_of(user, target: File | Folder | Collection) -> list[Share]:
     _require_owner(user, target)
-    field = "file" if isinstance(target, File) else "folder"
+    field = _share_field(target)
     return list(Share.objects.filter(**{field: target}).select_related("user").order_by("user__username"))
 
 
@@ -174,19 +184,53 @@ def _visible_files(user, kinds=(File.Kind.LIST,), *, shared_only: bool = False) 
         own_files = own_files.filter(folder_id__in=in_shares.keys())
     own = list(own_files)
 
-    direct = {
-        s.file_id: s.role for s in Share.objects.filter(user=user, file__isnull=False).exclude(file__owner=user)
-    }
-    folder_roles = _folder_roles_for(user)
+    direct: dict = {}
+    folder_frontier: dict = {}
+    coll_shares: list[tuple] = []
+    for file_id, file_owner, folder_id, folder_owner, coll_owner, coll_tag, role in (
+        Share.objects.filter(user=user).values_list(
+            "file_id",
+            "file__owner_id",
+            "folder_id",
+            "folder__owner_id",
+            "collection__owner_id",
+            "collection__tag_key",
+            "role",
+        )
+    ):
+        if file_id is not None and file_owner != user.pk:
+            direct[file_id] = role
+        elif folder_id is not None and folder_owner != user.pk:
+            folder_frontier[folder_id] = role
+        elif coll_owner is not None and coll_owner != user.pk:
+            coll_shares.append((coll_owner, coll_tag, role))
+
+    folder_roles = _folder_roles_from(folder_frontier)
+    collection_roles = _collection_file_roles(coll_shares, kinds)
     live = File.objects.filter(deleted_at__isnull=True, kind__in=kinds)
-    shared = live.filter(pk__in=direct.keys()) | live.filter(folder_id__in=folder_roles.keys())
+    shared = (
+        live.filter(pk__in=direct.keys())
+        | live.filter(folder_id__in=folder_roles.keys())
+        | live.filter(pk__in=collection_roles.keys())
+    )
     list_roles = {}
     if File.Kind.NOTE in kinds:
         # Notes on the items of lists they hold, wherever those notes are.
+        list_coll_roles = (
+            collection_roles
+            if File.Kind.LIST in kinds
+            else _collection_file_roles(coll_shares, (File.Kind.LIST,))
+        )
         lists = File.objects.filter(kind=File.Kind.LIST, deleted_at__isnull=True).exclude(owner=user)
-        reachable = lists.filter(pk__in=direct.keys()) | lists.filter(folder_id__in=folder_roles.keys())
+        reachable = (
+            lists.filter(pk__in=direct.keys())
+            | lists.filter(folder_id__in=folder_roles.keys())
+            | lists.filter(pk__in=list_coll_roles.keys())
+        )
         list_roles = {
-            lst.pk: permissions.strongest(None, direct.get(lst.pk), folder_roles.get(lst.folder_id))
+            lst.pk: permissions.strongest(
+                None, direct.get(lst.pk), folder_roles.get(lst.folder_id), list_coll_roles.get(lst.pk)
+            )
             for lst in reachable.distinct()
         }
         shared = shared | live.filter(item_list_id__in=list_roles.keys(), owner=F("item_list__owner"))
@@ -198,7 +242,11 @@ def _visible_files(user, kinds=(File.Kind.LIST,), *, shared_only: bool = False) 
     entries = [Entry(file=f, path=paths[f.pk], role=permissions.OWNER) for f in own]
     for f in shared:
         role = permissions.strongest(
-            None, direct.get(f.id), folder_roles.get(f.folder_id), list_roles.get(f.item_list_id)
+            None,
+            direct.get(f.id),
+            folder_roles.get(f.folder_id),
+            collection_roles.get(f.id),
+            list_roles.get(f.item_list_id),
         )
         entries.append(Entry(file=f, path=paths[f.pk], role=role))
 
@@ -228,14 +276,59 @@ def newest_own(user, kinds, limit: int, *, keep=lambda entry: True) -> list[Entr
     return found
 
 
+def _collection_file_roles(coll_shares: list[tuple], kinds) -> dict:
+    """Every live file of another owner this person reaches through a shared
+    collection, mapped to the strongest role any matching collection gives."""
+    if not coll_shares:
+        return {}
+    roles: dict = {}
+    want_attachments = File.Kind.ATTACHMENT in kinds
+    tag_kinds = set(kinds) | ({File.Kind.NOTE} if want_attachments else set())
+    q = Q()
+    for owner_id, tag_key, _ in coll_shares:
+        q |= Q(file__owner_id=owner_id) & (Q(key=tag_key) | Q(key__startswith=tag_key + "/"))
+    by_owner: dict = {}
+    for owner_id, tag_key, role in coll_shares:
+        by_owner.setdefault(owner_id, []).append((tag_key, tag_key + "/", role))
+
+    note_roles: dict = {}
+    for file_id, owner_id, kind, key in (
+        Tag.objects.filter(q, file__deleted_at__isnull=True, file__kind__in=tag_kinds)
+        .values_list("file_id", "file__owner_id", "file__kind", "key")
+    ):
+        for tag_key, prefix, role in by_owner.get(owner_id, ()):
+            if key == tag_key or key.startswith(prefix):
+                if kind in kinds:
+                    roles[file_id] = permissions.strongest(roles.get(file_id), role)
+                if kind == File.Kind.NOTE:
+                    note_roles[file_id] = permissions.strongest(note_roles.get(file_id), role)
+
+    if want_attachments and note_roles:
+        for target_id, source_id in (
+            Link.objects.filter(
+                source_id__in=note_roles.keys(),
+                embed=True,
+                target__kind=File.Kind.ATTACHMENT,
+                target__deleted_at__isnull=True,
+                target__owner_id=F("source__owner_id"),
+            ).values_list("target_id", "source_id")
+        ):
+            roles[target_id] = permissions.strongest(roles.get(target_id), note_roles[source_id])
+    return roles
+
+
 def _folder_roles_for(user) -> dict:
     """Every folder this person gets through a folder share, including
     subfolders, mapped to the strongest role that reaches it."""
-    roles: dict = {}
     frontier = {
         s.folder_id: s.role
         for s in Share.objects.filter(user=user, folder__isnull=False).exclude(folder__owner=user)
     }
+    return _folder_roles_from(frontier)
+
+
+def _folder_roles_from(frontier: dict) -> dict:
+    roles: dict = {}
     while frontier:
         nxt: dict = {}
         for folder_id, role in frontier.items():

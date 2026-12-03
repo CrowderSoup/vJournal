@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% block title %}{% if mode == "edit" %}Edit {{ coll.name }}{% else %}New collection{% endif %} · vJournal{% endblock %}
+{% block topbar %}
+  <div class="topbar">
+    <a class="round" href="{% if mode == 'edit' %}{% url 'collection' coll.id %}{% else %}{% url 'tags' %}{% endif %}" data-back aria-label="Back"><svg class="i"><use href="#i-back"/></svg></a>
+    <span class="title">{% if mode == "edit" %}Edit collection{% elif prefill_tag %}Make #{{ prefill_tag }} a collection{% else %}New collection{% endif %}</span>
+    <span class="round ghost" aria-hidden="true"></span>
+  </div>
+{% endblock %}
+{% block content %}
+  <div class="page-head">
+    <h1>{% if mode == "edit" %}Edit {{ coll.name }}{% elif prefill_tag %}Make #{{ prefill_tag }} a collection{% else %}New collection{% endif %}</h1>
+    {% if mode == "create" and prefill_tag and tag_notes_count or tag_files_count %}
+      <p class="muted">{{ tag_notes_count }} note{{ tag_notes_count|pluralize }}{% if tag_files_count %} and {{ tag_files_count }} file{{ tag_files_count|pluralize }}{% endif %} already have this tag. They'll all be in it.</p>
+    {% elif mode == "create" %}
+      <p class="muted">A collection gives a tag its own home page. Any note, list or file with this tag joins automatically.</p>
+    {% else %}
+      <p class="muted">Tag: <code>#{{ coll.tag }}</code></p>
+    {% endif %}
+  </div>
+
+  <form class="card stack" style="padding:20px;max-width:520px" method="post">
+    {% csrf_token %}
+    {% if mode == "create" %}
+      <label class="field">
+        <span>Tag</span>
+        <input type="text" name="tag" value="{{ prefill_tag }}" placeholder="vfitness" required autocomplete="off" autocapitalize="none" spellcheck="false">
+      </label>
+    {% endif %}
+
+    <label class="field">
+      <span>Name</span>
+      <input type="text" name="name" value="{% if mode == 'edit' %}{{ coll.name }}{% else %}{{ suggested_name }}{% endif %}" placeholder="vFitness" required maxlength="120" autocomplete="off">
+    </label>
+
+    <div class="field">
+      <span>Colour</span>
+      <div class="swatch-row">
+        {% for c in colours %}
+          <label style="position:relative;display:inline-flex">
+            <input class="swatch-radio" type="radio" name="colour" value="{{ c }}"{% if mode == "edit" and coll.colour == c %} checked{% elif mode == "create" and forloop.first %} checked{% endif %}>
+            <span class="swatch" data-colour="{{ c }}" title="{{ c|capfirst }}"></span>
+          </label>
+        {% endfor %}
+      </div>
+    </div>
+
+    <label class="field">
+      <span>Description (optional)</span>
+      <input type="text" name="description" value="{% if mode == 'edit' %}{{ coll.description }}{% endif %}" placeholder="Specs, code notes and run records…" maxlength="1000">
+    </label>
+
+    <label class="field">
+      <span>Overview note (optional)</span>
+      <select name="overview_note">
+        <option value="">None</option>
+        {% for n in note_options %}
+          <option value="{{ n.id }}"{% if mode == "edit" and coll.overview_note_id|stringformat:"s" == n.id %} selected{% endif %}>{{ n.title }}</option>
+        {% endfor %}
+      </select>
+    </label>
+
+    <label class="field">
+      <span>Hide title prefix inside this collection (optional)</span>
+      <input type="text" name="hide_prefix" value="{% if mode == 'edit' %}{{ coll.hide_prefix }}{% else %}{{ suggested_prefix }}{% endif %}" placeholder="vFitness - " maxlength="120" autocomplete="off">
+      <span class="muted" style="font-size:.84rem">For example, “vFitness - spec-ops” shows as “spec-ops”. Nothing is renamed.</span>
+    </label>
+
+    <div class="modal-actions">
+      <a class="btn quiet" href="{% if mode == 'edit' %}{% url 'collection' coll.id %}{% else %}{% url 'tags' %}{% endif %}">Cancel</a>
+      <button class="btn" type="submit">{% if mode == "edit" %}Save changes{% else %}Make collection{% endif %}</button>
+    </div>
+  </form>
+{% endblock %}

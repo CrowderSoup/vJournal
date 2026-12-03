@@ -1579,3 +1579,54 @@ async fn a_rewrite_keeping_size_and_time_is_still_seen() {
         vj_model::hash(b"bbbb")
     );
 }
+#[tokio::test]
+async fn collections_and_list_tags_sync_between_devices() {
+    let h = Harness::new().await;
+    let d1 = TempDir::new().unwrap();
+    let d2 = TempDir::new().unwrap();
+    let mut e1 = h.engine(&d1);
+    let mut e2 = h.engine(&d2);
+
+    h.server.seed(
+        "Lists/Launch.list",
+        Kind::List,
+        b"---\ntype: list\ntitle: Launch\n---\n- [ ] Ship ^a1b2c3\n",
+    );
+    e1.sync_once().await.unwrap();
+    let meta = e1
+        .tag_file("Lists/Launch.list", &["vfitness".into()], &[])
+        .await
+        .unwrap();
+    assert_eq!(meta.tags, vec!["vfitness".to_string()]);
+
+    let created = e1
+        .create_collection(&vj_model::collections::CreateCollection {
+            tag: "vfitness".into(),
+            name: "vFitness".into(),
+            colour: "teal".into(),
+            description: "Specs".into(),
+            overview_note_id: None,
+            hide_prefix: "vFitness - ".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(created.name, "vFitness");
+    let shared = e1
+        .share_collection(&created.id.to_string(), "avery", "edit")
+        .await
+        .unwrap();
+    assert_eq!(shared.shares.len(), 1);
+
+    e2.sync_once().await.unwrap();
+    let colls = e2.index.collections().unwrap();
+    assert_eq!(colls.len(), 1);
+    assert_eq!(colls[0].name, "vFitness");
+    assert_eq!(colls[0].shares.len(), 1);
+    let hits = e2.index.search_hits("", 50).unwrap();
+    let list_hit = hits.iter().find(|h| h.title == "Launch").unwrap();
+    assert_eq!(list_hit.tags, vec!["vfitness".to_string()]);
+
+    e1.delete_collection(&created.id.to_string()).await.unwrap();
+    e2.sync_once().await.unwrap();
+    assert!(e2.index.collections().unwrap().is_empty());
+}

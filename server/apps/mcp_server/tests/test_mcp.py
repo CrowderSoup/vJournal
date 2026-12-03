@@ -14,6 +14,8 @@ TOOLS = {
     "create_shared_folder", "search", "read_note", "backlinks", "create_note", "append_to_note",
     "append_to_daily", "update_note", "move_note", "delete_note", "restore_note", "list_templates",
     "note_for_item", "export_notes", "tag_file", "remember", "recall", "forget",
+    "list_collections", "get_collection", "create_collection", "update_collection",
+    "delete_collection", "share_collection", "unshare_collection",
 }
 
 
@@ -502,8 +504,11 @@ def test_tag_file_tags_images_and_search_finds_them(aaron, connect):
     assert file_tags.stored(pic) == ["Summer"]
     found = c.call("search", tags=["summer"])["results"]
     assert [(r["path"], r["kind"]) for r in found] == [("beach.jpg", "attachment")]
-    with pytest.raises(McpError, match="not a file"):
+    with pytest.raises(McpError, match="A note's tags are in its text"):
         c.call("tag_file", file="Trip", add=["x"])
+    lst = c.call("create_list", title="Packing", items=["Socks"])
+    tagged_list = c.call("tag_file", file="Packing", add=["travel"])
+    assert tagged_list == {"path": "Packing.list", "tags": ["travel"], "from_notes": []}
 
 
 # --- agent memory ---------------------------------------------------------------
@@ -562,3 +567,57 @@ def test_remember_recall_and_forget_through_mcp(aaron, avery, connect):
     assert connect(avery).call("recall")["memories"] == []
     with pytest.raises(McpError, match="Nothing there"):
         connect(avery).call("forget", note="Shared/aaron/Coffee preferences")
+
+
+# --- collections ----------------------------------------------------------------
+
+
+def test_collections_through_mcp(aaron, avery, connect):
+    mine = connect(aaron)
+    theirs = connect(avery)
+
+    made = mine.call(
+        "create_collection",
+        tag="vfitness",
+        name="vFitness",
+        colour="teal",
+        description="Specs and run records.",
+        hide_prefix="vFitness - ",
+    )
+    assert made["name"] == "vFitness"
+    assert made["tag_key"] == "vfitness"
+
+    # Create notes and a list directly in the collection.
+    n1 = mine.call("create_note", path="vFitness - spec-ops", text="Nightly import.", collection="vFitness", section="spec")
+    assert "vfitness/spec" in mine.call("read_note", note=n1["path"])["tags"]
+    n2 = mine.call("create_note", path="vFitness overview", text="Pulls from Strava.", collection="vfitness")
+    lst = mine.call("create_list", title="Launch checklist", items=["Ship"], collection="vFitness")
+    assert lst["title"] == "Launch checklist"
+
+    # Pin overview note and fetch collection.
+    mine.call("update_collection", collection="vFitness", overview_note="vFitness overview")
+    got = mine.call("get_collection", collection="vFitness")
+    assert got["overview"]["title"] == "vFitness overview"
+    assert [s["key"] for s in got["sections"]] == ["spec"]
+    assert [n["display_title"] for n in got["sections"][0]["notes"]] == ["spec-ops"]
+    assert [l["title"] for l in got["lists"]] == ["Launch checklist"]
+
+    # Search scoped to collection.
+    hits = mine.call("search", collection="vFitness")["results"]
+    assert {h["title"] for h in hits} == {"vFitness - spec-ops", "vFitness overview"}
+
+    # Share collection with avery -> avery lists and reads it.
+    shared = mine.call("share_collection", collection="vFitness", username="avery", role="read")
+    assert len(shared["shares"]) == 1
+    z_colls = theirs.call("list_collections")["collections"]
+    assert [(c["name"], c["role"]) for c in z_colls] == [("vFitness", "read")]
+    z_got = theirs.call("get_collection", collection="vFitness")
+    assert len(z_got["sections"][0]["notes"]) == 1
+
+    # Unshare & delete collection (leaves notes alive).
+    mine.call("unshare_collection", collection="vFitness", username="avery")
+    assert theirs.call("list_collections")["collections"] == []
+    deleted = mine.call("delete_collection", collection="vFitness")
+    assert deleted["deleted"] is True
+    assert mine.call("list_collections")["collections"] == []
+    assert "Nightly import." in mine.call("read_note", note="vFitness - spec-ops")["text"]

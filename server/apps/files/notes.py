@@ -32,7 +32,7 @@ it's the note owner's own, and the note is then shared with the list.
 
 from __future__ import annotations
 
-from .syncjournal import sync_atomic
+from .syncjournal import _mark, sync_atomic
 
 import mimetypes
 import posixpath
@@ -173,9 +173,12 @@ def index_note(file: File, data: bytes, resolver: LinkResolver | None = None) ->
         if connection.vendor == "postgresql":
             NoteMeta.objects.filter(pk=file.pk).update(search=_search_vector(file, text, parsed))
             semantic.index_chunks(file, text, parsed)
+        old_embeds = set(
+            Link.objects.filter(source=file, embed=True, target__isnull=False).values_list("target_id", flat=True)
+        )
         Link.objects.filter(source=file).delete()
         source_path = file.path if resolver is not None else ""
-        Link.objects.bulk_create(
+        created_links = [
             Link(
                 source=file,
                 target=_target(file, link.target, source_path, resolver),
@@ -186,7 +189,11 @@ def index_note(file: File, data: bytes, resolver: LinkResolver | None = None) ->
                 position=link.position,
             )
             for link in parsed.links
-        )
+        ]
+        Link.objects.bulk_create(created_links)
+        new_embeds = {l.target_id for l in created_links if l.embed and l.target_id is not None}
+        if old_embeds or new_embeds:
+            _mark(files=old_embeds | new_embeds)
         _rebuild_tags(file, parsed.tags)
 
 
@@ -224,15 +231,23 @@ def resolve_links(owner) -> int:
     folders = folder_paths(Folder.objects.filter(owner=owner))
     resolver = LinkResolver.for_owner(owner, folders)
     changed = []
+    touched_embeds = set()
     links = Link.objects.filter(source__owner=owner).select_related("source").order_by("pk")
     for link in links.iterator(chunk_size=2000):
         source_path = file_path(link.source, folders)
         target = _target(link.source, link.target_path, source_path, resolver)
         target_id = target.pk if target is not None else None
         if link.target_id != target_id:
+            if link.embed:
+                if link.target_id is not None:
+                    touched_embeds.add(link.target_id)
+                if target_id is not None:
+                    touched_embeds.add(target_id)
             link.target_id = target_id
             changed.append(link)
     Link.objects.bulk_update(changed, ["target"], batch_size=500)
+    if touched_embeds:
+        _mark(files=touched_embeds)
     _resolve_item_lists(owner, resolver, folders)
     return len(changed)
 

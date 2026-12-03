@@ -47,6 +47,8 @@ pub struct Engine {
     stamps: HashMap<String, (Stamp, String)>,
     /// When the server's home pins were last taken.
     pins_at: Option<Instant>,
+    /// When the server's collections were last taken.
+    collections_at: Option<Instant>,
     /// Revisions fetched ahead by `prefetch`, by (id, revision), waiting for
     /// `apply_remote`. Only ever holds one page of the feed.
     prefetched: HashMap<(Uuid, u64), Document>,
@@ -99,6 +101,7 @@ impl Engine {
             _lock: lock,
             stamps: HashMap::new(),
             pins_at: None,
+            collections_at: None,
             prefetched: HashMap::new(),
             acked: None,
             making_way: BTreeSet::new(),
@@ -295,6 +298,14 @@ impl Engine {
             self.sync_home_pins().await?;
             self.pins_at = Some(Instant::now());
         }
+        if report.pushed == 0
+            || self
+                .collections_at
+                .is_none_or(|at| at.elapsed() >= PINS_FRESH)
+        {
+            self.sync_collections().await?;
+            self.collections_at = Some(Instant::now());
+        }
         self.acknowledge().await?;
         Ok(report)
     }
@@ -376,6 +387,78 @@ impl Engine {
             Err(error) => return Err(error.into()),
         }
         Ok(())
+    }
+    /// Fetch the caller's collections (owned and shared with them). A server
+    /// without `/api/collections` (404) is left alone.
+    pub async fn sync_collections(&self) -> Result<()> {
+        match self.api.collections().await {
+            Ok(list) => {
+                self.index.set_collections(&list.collections)?;
+            }
+            Err(ApiError::Status(status)) if status.as_u16() == 404 => {}
+            Err(error) => return Err(error.into()),
+        }
+        Ok(())
+    }
+    pub async fn create_collection(
+        &self,
+        body: &vj_model::collections::CreateCollection,
+    ) -> Result<vj_model::collections::Collection> {
+        let created = self.api.create_collection(body).await?;
+        let mut all = self.index.collections()?;
+        all.retain(|c| c.id != created.id);
+        all.push(created.clone());
+        self.index.set_collections(&all)?;
+        Ok(created)
+    }
+    pub async fn update_collection(
+        &self,
+        id: &str,
+        body: &vj_model::collections::UpdateCollection,
+    ) -> Result<vj_model::collections::Collection> {
+        let updated = self.api.update_collection(id, body).await?;
+        let mut all = self.index.collections()?;
+        if let Some(slot) = all.iter_mut().find(|c| c.id == updated.id) {
+            *slot = updated.clone();
+        } else {
+            all.push(updated.clone());
+        }
+        self.index.set_collections(&all)?;
+        Ok(updated)
+    }
+    pub async fn delete_collection(&self, id: &str) -> Result<()> {
+        self.api.delete_collection(id).await?;
+        let mut all = self.index.collections()?;
+        all.retain(|c| c.id.to_string() != id);
+        self.index.set_collections(&all)?;
+        Ok(())
+    }
+    pub async fn share_collection(
+        &self,
+        id: &str,
+        username: &str,
+        role: &str,
+    ) -> Result<vj_model::collections::Collection> {
+        let updated = self.api.share_collection(id, username, role).await?;
+        let mut all = self.index.collections()?;
+        if let Some(slot) = all.iter_mut().find(|c| c.id == updated.id) {
+            *slot = updated.clone();
+        }
+        self.index.set_collections(&all)?;
+        Ok(updated)
+    }
+    pub async fn unshare_collection(
+        &self,
+        id: &str,
+        username: &str,
+    ) -> Result<vj_model::collections::Collection> {
+        let updated = self.api.unshare_collection(id, username).await?;
+        let mut all = self.index.collections()?;
+        if let Some(slot) = all.iter_mut().find(|c| c.id == updated.id) {
+            *slot = updated.clone();
+        }
+        self.index.set_collections(&all)?;
+        Ok(updated)
     }
     pub fn set_device(&mut self, id: Uuid) {
         self.acked = None;
@@ -475,8 +558,8 @@ impl Engine {
         remove: &[String],
     ) -> Result<FileMeta> {
         let mut file = self.index.by_path(path)?.context("unknown file")?;
-        if file.meta.kind != Kind::Attachment {
-            bail!("only attachments have stored tags; a note's are in its text");
+        if !matches!(file.meta.kind, Kind::Attachment | Kind::List) {
+            bail!("only attachments and lists have stored tags; a note's are in its text");
         }
         let meta = self
             .api

@@ -19,6 +19,13 @@
             <button class="btn nojs-only" type="submit">Rename</button>
           </form>
         {% endif %}
+        {% if can_edit %}
+          <form class="row" method="post" action="{% url 'list-tags' state.file.id %}" data-tag-add-form data-item-title="{{ state.doc.title }}">
+            {% csrf_token %}
+            <input type="text" name="add" placeholder="Add tag (e.g. vfitness)" aria-label="Add tag" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+            <button class="btn quiet" type="submit">Tag</button>
+          </form>
+        {% endif %}
         <div class="sheet-actions">
           <form method="post" action="{% url 'toggle-pin' state.file.id %}">{% csrf_token %}<button class="btn quiet{% if pinned %} pinned{% endif %}" type="submit"><svg class="i"><use href="#i-pin"/></svg>{% if pinned %}Unpin from home{% else %}Pin to home{% endif %}</button></form>
           {% if is_owner %}<a class="btn quiet" href="{% url 'share' 'list' state.file.id %}"><svg class="i"><use href="#i-share"/></svg>Share…</a>{% endif %}
@@ -36,8 +43,29 @@
 {% endblock %}
 {% block content %}
   <div class="page-head">
+    {% if collection_crumbs %}
+      <nav class="coll-crumbs" aria-label="Collections">
+        {% for cc in collection_crumbs %}
+          <a class="coll-crumb" href="{% url 'collection' cc.id %}">
+            <span class="coll-dot" data-colour="{{ cc.colour }}" aria-hidden="true"></span>
+            <span>{{ cc.name }}</span>
+          </a>
+        {% endfor %}
+      </nav>
+    {% endif %}
     <h1 data-title>{{ state.doc.title }}</h1>
     <p class="muted">{% if not is_owner %}{{ state.file.owner.username }}'s list{% if state.file.folder %} · {{ state.file.folder.path }}{% endif %}{% elif state.file.folder %}{{ state.file.folder.path }}{% else %}Your list{% endif %}{% if shared_with %} · shared with {{ shared_with }}{% endif %}{% if not can_edit %} · read-only{% endif %}</p>
+    {% if stored_tags %}
+      <div class="tags" style="margin-top:6px">
+        {% for name in stored_tags %}
+          {% if can_edit %}
+            <form method="post" action="{% url 'list-tags' state.file.id %}" class="tag-form">{% csrf_token %}<input type="hidden" name="remove" value="{{ name }}"><a class="tag" href="{% url 'search' %}?tag={{ name|urlencode }}">#{{ name }}</a><button class="tag-x" type="submit" aria-label="Remove #{{ name }}"><svg class="i sm"><use href="#i-close"/></svg></button></form>
+          {% else %}
+            <a class="tag" href="{% url 'search' %}?tag={{ name|urlencode }}">#{{ name }}</a>
+          {% endif %}
+        {% endfor %}
+      </div>
+    {% endif %}
   </div>
 
   {# @vjournal/list draws the list (static/web/list.js), as the native app does. #}
@@ -49,6 +77,9 @@
     <noscript><p class="empty">This list needs JavaScript.</p></noscript>
   </div>
   {{ list_data|json_script:"list-data" }}
+  {{ shared_collections|json_script:"shared-collections-data" }}
+  {{ existing_tag_keys|json_script:"existing-tags-data" }}
   {% if can_edit %}<div class="add-bar" data-add-bar></div>{% endif %}
+  {% include "web/_share_warning_modal.html" %}
   <script src="{% static 'web/list.js' %}" defer></script>
 {% endblock %}

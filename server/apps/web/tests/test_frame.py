@@ -216,7 +216,9 @@ def test_tags_page_counts_notes(me, aaron, avery):
     note(aaron, "b.md", "#Project")
     note(avery, "c.md", "#secret")
     page = me.get("/tags/").content.decode()
-    assert 'href="/search/?tag=project">#Project <span' in page or 'href="/search/?tag=project">#project <span' in page
+    assert 'href="/search/?tag=project"' in page
+    assert "#Project" in page or "#project" in page
+    assert "2 notes" in page
     assert "secret" not in page
     assert page.index("project") < page.index("idea")  # most used first
 
