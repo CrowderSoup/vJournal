@@ -27,6 +27,13 @@
     {% if shell.has_notes or shell.collections %}
     <details class="frame-section" open data-section="collections">
       <summary>Collections</summary>
+      {% if shell.inbox %}
+        <a class="frame-link" href="{{ shell.inbox.url }}"{% if shell.inbox.current %} aria-current="page"{% endif %}>
+          <svg class="i sm"><use href="#i-inbox"/></svg>
+          <span class="name">Inbox</span>
+          {% if shell.inbox.count %}<span class="frame-count">{{ shell.inbox.count }}</span>{% endif %}
+        </a>
+      {% endif %}
       {% for item in shell.collections %}
         <a class="frame-link" href="{{ item.url }}"{% if item.current %} aria-current="page"{% endif %}>
           <span class="frame-dot" data-colour="{{ item.colour }}" aria-hidden="true"></span>

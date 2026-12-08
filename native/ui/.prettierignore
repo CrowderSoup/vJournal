@@ -4,3 +4,5 @@ build
 coverage
 # Written by server/scripts/link_fixtures.py
 src/lib/server-link-fixtures.json
+# Written by server/scripts/collection_fixtures.py
+src/lib/server-inbox-fixtures.json

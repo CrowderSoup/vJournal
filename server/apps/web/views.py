@@ -956,6 +956,139 @@ def collection_detail(request, collection_id):
 
 
 @login_required
+def inbox(request):
+    """The Inbox: your notes and lists that aren't in any collection yet,
+    newest change first, to file in bulk (vTodo #609). Daily notes, Dreams,
+    templates, agent memories and notes on list items never show here."""
+    items = collections.unfiled(request.user)
+    return render(
+        request,
+        "web/inbox.html",
+        {
+            "items": items,
+            "own_collections": _own_collections(request.user),
+        },
+    )
+
+
+@login_required
+def collection_select(request, collection_id):
+    """Everything in a collection with a checkbox each, to take out in bulk."""
+    entry = _get_collection_entry(request.user, collection_id)
+    if entry.role != permissions.OWNER:
+        raise PermissionDenied
+    contents = collections.collection_contents(request.user, entry)
+    return render(
+        request,
+        "web/collection_select.html",
+        {"coll": entry.collection, "contents": contents},
+    )
+
+
+@login_required
+@require_POST
+def collection_file(request):
+    """File things into a collection or take them out: `action` add|remove,
+    `collection` (id), `files` (one or more ids), `section` (add only) and
+    `next`, where to go after. Adding into a shared collection asks first
+    (share_confirm.html), as adding its tag by hand does."""
+    action = request.POST.get("action", "add")
+    next_url = _local_next(request, request.POST.get("next"))
+    try:
+        coll = Collection.objects.get(pk=uuid.UUID(request.POST.get("collection", "")))
+    except (ValueError, Collection.DoesNotExist):
+        messages.error(request, "Pick a collection.")
+        return redirect(next_url)
+    if coll.owner_id != permissions._principal(request.user).pk:
+        raise PermissionDenied
+    ids = []
+    for raw in request.POST.getlist("files"):
+        try:
+            ids.append(uuid.UUID(raw))
+        except ValueError:
+            continue
+    files = list(File.objects.filter(pk__in=ids, owner=coll.owner, deleted_at__isnull=True))
+    if not files:
+        messages.error(request, "Pick at least one note or list.")
+        return redirect(next_url)
+    section = request.POST.get("section", "").strip() or None
+    try:
+        if action == "remove":
+            results = collections.remove_from_collection(request.user, coll, files)
+            done = sum(r.changed for r in results)
+            messages.success(request, f"Took {done} out of {coll.name}." if done != 1 else f"Took 1 out of {coll.name}.")
+        else:
+            results = collections.add_to_collection(
+                request.user, coll, files, section=section, confirm_share=request.POST.get("confirm_share") == "1"
+            )
+            done = sum(r.changed for r in results)
+            where = f"{coll.name} › {collections.section_label(section)}" if section else coll.name
+            messages.success(request, f"Added {done} to {where}." if done else f"Already in {where}.")
+    except collections.ShareConfirmationNeeded as exc:
+        title = _file_label(files[0]) if len(files) == 1 else f"{len(files)} items"
+        return render(
+            request,
+            "web/share_confirm.html",
+            {
+                "item_title": title,
+                "item_kind": {File.Kind.NOTE: "note", File.Kind.LIST: "list"}.get(files[0].kind, "file")
+                if len(files) == 1
+                else "selection",
+                "collections": exc.collections,
+                "action_url": reverse("collection-file"),
+                "cancel_url": next_url,
+                "fields": [("action", "add"), ("collection", str(coll.pk)), ("section", section or ""), ("next", next_url)]
+                + [("files", str(f.pk)) for f in files],
+            },
+        )
+    except (ValidationError, PermissionDenied) as exc:
+        messages.error(request, _message(exc) if isinstance(exc, ValidationError) else str(exc) or "Not allowed.")
+    return redirect(next_url)
+
+
+def _own_collections(user) -> list[Collection]:
+    return [
+        e.collection
+        for e in collections.visible_collections(user, include_archived=False)
+        if e.collection.owner_id == permissions._principal(user).pk
+    ]
+
+
+def _filing(request, file, crumbs: list[dict]) -> dict | None:
+    """The "Collections" sheet on a note, list or file page: which of the
+    owner's collections it's in (each with Take out) and Add to collection.
+    None for someone else's file, or without collections."""
+    if file.owner_id != permissions._principal(request.user).pk:
+        return None
+    own = _own_collections(request.user)
+    if not own:
+        return None
+    in_ids = {c["id"] for c in crumbs}
+    return {
+        "file_id": file.id,
+        "in": [c for c in crumbs if c["collection"].owner_id == file.owner_id],
+        "choices": [c for c in own if str(c.pk) not in in_ids],
+        "all": own,
+        "next": request.get_full_path(),
+    }
+
+
+def _file_label(file: File) -> str:
+    if file.kind == File.Kind.NOTE:
+        meta = NoteMeta.objects.filter(file=file).values_list("frontmatter", flat=True).first() or {}
+        return note_title(file, meta)
+    return file.name.removesuffix(".list")
+
+
+def _local_next(request, raw: str | None) -> str:
+    from django.utils.http import url_has_allowed_host_and_scheme
+
+    if raw and url_has_allowed_host_and_scheme(raw, allowed_hosts={request.get_host()}, require_https=request.is_secure()):
+        return raw
+    return reverse("inbox")
+
+
+@login_required
 def collection_edit(request, collection_id):
     entry = _get_collection_entry(request.user, collection_id)
     coll = entry.collection
@@ -1277,6 +1410,7 @@ def note_detail(request, file_id):
             "properties": [(k, _property(v)) for k, v in frontmatter.items() if k not in ("title", "tags", "tag", "aliases")],
             "tags": [n for n, _ in note_tags],
             "collection_crumbs": collection_crumbs,
+            "filing": _filing(request, file, collection_crumbs),
             "backlinks": backlinks,
             "links_out": links_out,
             "back_url": _shared_url(folder) if _in_shared(entry.path) else reverse("notes"),
@@ -1631,6 +1765,9 @@ def file_page(request, file_id):
         ),
         key=lambda n: n["title"].casefold(),
     )
+    crumbs = collections.collections_for_file(
+        request.user, file, list(stored_keys | {notefmt.tag_key(t) for t in from_notes})
+    )
     return render(
         request,
         "web/file.html",
@@ -1643,9 +1780,8 @@ def file_page(request, file_id):
             "in_notes": in_notes,
             "can_edit": can_edit,
             "is_owner": entry.role == permissions.OWNER,
-            "collection_crumbs": collections.collections_for_file(
-                request.user, file, list(stored_keys | {notefmt.tag_key(t) for t in from_notes})
-            ),
+            "collection_crumbs": crumbs,
+            "filing": _filing(request, file, crumbs),
             "shared_collections": collections.shared_collections_for_owner(request.user)
             if entry.role == permissions.OWNER
             else [],
@@ -1780,6 +1916,7 @@ def _list_context(request, state) -> dict:
     stored = file_tags.stored(state.file)
     stored_keys = [notefmt.tag_key(t) for t in stored]
     is_owner = state.file.owner_id == request.user.pk
+    crumbs = collections.collections_for_file(request.user, state.file, stored_keys)
     return {
         "state": state,
         "path": display_path(request.user, state.file),
@@ -1789,7 +1926,8 @@ def _list_context(request, state) -> dict:
         "shared_with": _shared_with(request.user, state.file),
         "pinned": pins.is_pinned(request.user, state.file.id),
         "stored_tags": stored,
-        "collection_crumbs": collections.collections_for_file(request.user, state.file, stored_keys),
+        "collection_crumbs": crumbs,
+        "filing": _filing(request, state.file, crumbs),
         "shared_collections": collections.shared_collections_for_owner(request.user) if is_owner else [],
         "existing_tag_keys": sorted(set(stored_keys)),
     }

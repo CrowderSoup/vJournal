@@ -181,7 +181,10 @@ pub async fn run(
 
 /// A save: its sync waits a moment for the next one.
 fn saves(request: &vj_ipc::Incoming) -> bool {
-    matches!(request.call, Call::WriteNote { .. })
+    matches!(
+        request.call,
+        Call::WriteNote { .. } | Call::RetagNote { .. }
+    )
 }
 
 /// What the watcher saw over a while.
@@ -330,6 +333,21 @@ impl Side {
                 })
                 .and_then(|note| Ok((serde_json::to_value(note)?, true))),
             ),
+            Call::RetagNote { path, add, remove } => {
+                if self
+                    .index
+                    .by_path(path)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|f| f.state == vj_index::State::MetadataOnly)
+                {
+                    return None; // the engine downloads it first
+                }
+                Some(
+                    retag_note(&mut self.vault, &self.index, path, add, remove)
+                        .and_then(|note| Ok((serde_json::to_value(note)?, true))),
+                )
+            }
             _ => None,
         }
     }
@@ -423,9 +441,10 @@ fn finish(
     match result {
         Ok((result, wake)) => {
             match &request.call {
-                Call::WriteNote { path, .. } | Call::Download { path } | Call::Evict { path } => {
-                    ipc.emit(Event::FileChanged { path: path.clone() })
-                }
+                Call::WriteNote { path, .. }
+                | Call::RetagNote { path, .. }
+                | Call::Download { path }
+                | Call::Evict { path } => ipc.emit(Event::FileChanged { path: path.clone() }),
                 Call::ReadNote { path } | Call::AttachmentPath { path } if lazy_read => {
                     ipc.emit(Event::FileChanged { path: path.clone() })
                 }
@@ -507,6 +526,7 @@ fn answer_from_index(index: &Index, call: &Call) -> Option<Result<Value>> {
                         snippet: hit.snippet,
                         tags: hit.tags,
                         items: hit.items.map(|(left, all)| [left, all]),
+                        item_note: hit.item_note,
                     })
                     .collect::<Vec<_>>(),
             )?,
@@ -745,6 +765,20 @@ async fn handle(engine: &mut Engine, call: &Call) -> Result<(Value, bool)> {
             engine.scan()?;
             serde_json::to_value(read_note(&engine.vault, &engine.index, &path)?)?
         }
+        Call::RetagNote { path, add, remove } => {
+            engine.scan()?;
+            let path = text_path(path)?;
+            if engine
+                .index
+                .by_path(&path)?
+                .is_some_and(|f| f.state == vj_index::State::MetadataOnly)
+            {
+                engine.download(&path).await?;
+            }
+            let note = retag_note(&mut engine.vault, &engine.index, &path, add, remove)?;
+            engine.scan()?;
+            serde_json::to_value(note)?
+        }
         Call::Status
         | Call::SyncNow
         | Call::Files
@@ -780,6 +814,7 @@ fn wakes_sync(call: &Call) -> bool {
         call,
         Call::SyncNow
             | Call::WriteNote { .. }
+            | Call::RetagNote { .. }
             | Call::SetFolders { .. }
             | Call::SetHomePins { .. }
             | Call::ShareCollection { .. }
@@ -844,6 +879,33 @@ fn write_text(
     }
     vault.write(&path, content.as_bytes())?;
     Ok(path)
+}
+/// Retag a note's text and save it from the exact bytes read, so an edit
+/// made in between is never overwritten (the save fails with 409 instead).
+fn retag_note(
+    vault: &mut Vault,
+    index: &Index,
+    path: &str,
+    add: &[String],
+    remove: &[String],
+) -> Result<Note> {
+    let path = text_path(path)?;
+    if kind_for_path(&path) != Some(Kind::Note) {
+        return Err(RpcError::new(422, "only a note's text holds its tags").into());
+    }
+    let note = read_note(vault, index, &path)?;
+    if note.readonly {
+        return Err(RpcError::new(403, "it's shared with you read-only").into());
+    }
+    let add: Vec<&str> = add.iter().map(String::as_str).collect();
+    let remove: Vec<&str> = remove.iter().map(String::as_str).collect();
+    let content = vj_model::retag::retag(&note.content, &add, &remove)
+        .map_err(|e| RpcError::new(422, e.to_string()))?;
+    if content == note.content {
+        return Ok(note);
+    }
+    let path = write_text(vault, index, &path, &content, Some(&note.hash))?;
+    read_note(vault, index, &path)
 }
 fn read_note(vault: &Vault, index: &Index, path: &str) -> Result<Note> {
     let path = text_path(path)?;
@@ -1135,6 +1197,64 @@ mod tests {
         assert_eq!(tags.from_notes, vec!["travel".to_string()]);
         let error = handle(&mut e, &call("Trip.md")).await.unwrap_err();
         assert_eq!(error.downcast_ref::<RpcError>().unwrap().code, 422);
+    }
+    #[tokio::test]
+    async fn retag_note_files_a_note_in_and_out_offline() {
+        let (_dir, mut e) = engine();
+        write(&mut e, "Plan.md", "Body #cpu\n", None).await.unwrap();
+        let call = |add: &[&str], remove: &[&str]| Call::RetagNote {
+            path: "Plan.md".into(),
+            add: add.iter().map(|s| s.to_string()).collect(),
+            remove: remove.iter().map(|s| s.to_string()).collect(),
+        };
+        let (value, wake) = handle(&mut e, &call(&["vfitness/spec"], &[]))
+            .await
+            .unwrap();
+        assert!(wake, "the save syncs");
+        let note: Note = serde_json::from_value(value).unwrap();
+        assert_eq!(
+            note.content,
+            "---\ntags:\n  - vfitness/spec\n---\nBody #cpu\n"
+        );
+        let hits = e.index.search_hits("", 10).unwrap();
+        let tags = &hits.iter().find(|h| h.title.contains("Plan")).unwrap().tags;
+        assert!(tags.iter().any(|t| t == "vfitness/spec"), "{tags:?}");
+        let (value, _) = handle(&mut e, &call(&[], &["vfitness/spec", "cpu"]))
+            .await
+            .unwrap();
+        let note: Note = serde_json::from_value(value).unwrap();
+        assert_eq!(note.content, "Body \n");
+        let code =
+            |r: Result<(Value, bool)>| r.unwrap_err().downcast_ref::<RpcError>().unwrap().code;
+        assert_eq!(code(handle(&mut e, &call(&["two words"], &[])).await), 422);
+        let list = Call::RetagNote {
+            path: "Groceries.list".into(),
+            add: vec!["x".into()],
+            remove: vec![],
+        };
+        assert_eq!(code(handle(&mut e, &list).await), 422);
+    }
+    #[tokio::test]
+    async fn search_hits_flag_item_notes() {
+        let (_dir, mut e) = engine();
+        write(
+            &mut e,
+            "Tent.md",
+            "---\nlist: \"[[Camping trip]]\"\n---\nPoles\n",
+            None,
+        )
+        .await
+        .unwrap();
+        write(&mut e, "Plan.md", "Body\n", None).await.unwrap();
+        let hits = e.index.search_hits("", 10).unwrap();
+        let flag = |name: &str| {
+            hits.iter()
+                .find(|h| h.title.contains(name))
+                .unwrap()
+                .item_note
+        };
+        assert!(flag("Tent"));
+        assert!(!flag("Plan"));
     }
     #[tokio::test]
     async fn new_attachments_get_a_free_name_in_notes() {

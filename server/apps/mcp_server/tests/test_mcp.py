@@ -16,6 +16,9 @@ TOOLS = {
     "note_for_item", "export_notes", "tag_file", "remember", "recall", "forget",
     "list_collections", "get_collection", "create_collection", "update_collection",
     "delete_collection", "share_collection", "unshare_collection",
+    "list_unfiled",
+    "add_to_collection",
+    "remove_from_collection",
 }
 
 
@@ -621,3 +624,32 @@ def test_collections_through_mcp(aaron, avery, connect):
     assert deleted["deleted"] is True
     assert mine.call("list_collections")["collections"] == []
     assert "Nightly import." in mine.call("read_note", note="vFitness - spec-ops")["text"]
+
+
+def test_inbox_and_filing_through_mcp(aaron, avery, connect):
+    mine = connect(aaron)
+    mine.call("create_collection", tag="vfitness", name="vFitness")
+    mine.call("create_note", path="Plan A", text="A")
+    mine.call("create_note", path="Plan B", text="B")
+    mine.call("create_note", path="2026-12-01", text="Daily")
+    mine.call("create_list", title="Checklist", items=["Ship"])
+
+    unfiled = mine.call("list_unfiled")["items"]
+    assert sorted(i["title"] for i in unfiled) == ["Checklist", "Plan A", "Plan B"]
+
+    filed = mine.call("add_to_collection", files=["Plan A", "Checklist.list"], collection="vFitness", section="spec")
+    assert [f["changed"] for f in filed["files"]] == [True, True]
+    assert "vfitness/spec" in mine.call("read_note", note="Plan A")["tags"]
+    assert [i["title"] for i in mine.call("list_unfiled")["items"]] == ["Plan B"]
+
+    out = mine.call("remove_from_collection", files=["Plan A"], collection="vfitness")
+    assert out["files"][0]["changed"] is True
+    assert "vfitness/spec" not in mine.call("read_note", note="Plan A")["tags"]
+
+    # Filing into a shared collection asks first.
+    mine.call("share_collection", collection="vFitness", username="avery", role="read")
+    with pytest.raises(McpError, match="confirm_share=True"):
+        mine.call("add_to_collection", files=["Plan B"], collection="vFitness")
+    assert "vfitness" not in mine.call("read_note", note="Plan B")["tags"]
+    mine.call("add_to_collection", files=["Plan B"], collection="vFitness", confirm_share=True)
+    assert "vfitness" in mine.call("read_note", note="Plan B")["tags"]

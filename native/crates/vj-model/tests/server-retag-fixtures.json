@@ -1,0 +1,193 @@
+[
+  {
+    "name": "add to a note without frontmatter",
+    "text": "Body text\n",
+    "add": [
+      "vfitness"
+    ],
+    "remove": [],
+    "result": "---\ntags:\n  - vfitness\n---\nBody text\n",
+    "item_note": false
+  },
+  {
+    "name": "add a section to a note with frontmatter",
+    "text": "---\ntitle: Spec\n---\nBody\n",
+    "add": [
+      "vfitness/spec"
+    ],
+    "remove": [],
+    "result": "---\ntitle: Spec\ntags:\n  - vfitness/spec\n---\nBody\n",
+    "item_note": false
+  },
+  {
+    "name": "add beside a flow list",
+    "text": "---\ntags: [cpu, health]\n---\nBody\n",
+    "add": [
+      "vfitness"
+    ],
+    "remove": [],
+    "result": "---\ntags:\n  - cpu\n  - health\n  - vfitness\n---\nBody\n",
+    "item_note": false
+  },
+  {
+    "name": "add beside a block list",
+    "text": "---\ntags:\n  - cpu\naliases: [x]\n---\nBody\n",
+    "add": [
+      "vfitness"
+    ],
+    "remove": [],
+    "result": "---\ntags:\n  - cpu\n  - vfitness\naliases: [x]\n---\nBody\n",
+    "item_note": false
+  },
+  {
+    "name": "add what the body already has",
+    "text": "Body #vfitness\n",
+    "add": [
+      "vfitness"
+    ],
+    "remove": [],
+    "result": "Body #vfitness\n",
+    "item_note": false
+  },
+  {
+    "name": "add with CRLF line endings",
+    "text": "---\r\ntitle: Plan\r\n---\r\nBody\r\n",
+    "add": [
+      "vfitness"
+    ],
+    "remove": [],
+    "result": "---\r\ntitle: Plan\r\ntags:\n  - vfitness\n---\r\nBody\r\n",
+    "item_note": false
+  },
+  {
+    "name": "add to unreadable frontmatter goes in the body",
+    "text": "---\ntitle: [unclosed\n---\nBody\n",
+    "add": [
+      "vfitness"
+    ],
+    "remove": [],
+    "result": "---\ntitle: [unclosed\n---\nBody\n\n#vfitness\n",
+    "item_note": false
+  },
+  {
+    "name": "add to an empty note",
+    "text": "",
+    "add": [
+      "vfitness"
+    ],
+    "remove": [],
+    "result": "---\ntags:\n  - vfitness\n---\n",
+    "item_note": false
+  },
+  {
+    "name": "add to a note ending without a newline",
+    "text": "---\ntitle: Plan\n---\nBody",
+    "add": [
+      "vfitness"
+    ],
+    "remove": [],
+    "result": "---\ntitle: Plan\ntags:\n  - vfitness\n---\nBody",
+    "item_note": false
+  },
+  {
+    "name": "remove the only frontmatter tag drops the block",
+    "text": "---\ntags:\n  - vfitness\n---\nBody\n",
+    "add": [],
+    "remove": [
+      "vfitness"
+    ],
+    "result": "Body\n",
+    "item_note": false
+  },
+  {
+    "name": "remove a tag and its section",
+    "text": "---\ntitle: Spec\ntags: [vfitness, vfitness/spec, cpu]\n---\nBody\n",
+    "add": [],
+    "remove": [
+      "vfitness",
+      "vfitness/spec"
+    ],
+    "result": "---\ntitle: Spec\ntags:\n  - cpu\n---\nBody\n",
+    "item_note": false
+  },
+  {
+    "name": "remove a body tag on its own line",
+    "text": "Body\n#vfitness\nMore\n",
+    "add": [],
+    "remove": [
+      "vfitness"
+    ],
+    "result": "Body\nMore\n",
+    "item_note": false
+  },
+  {
+    "name": "remove a body tag mid-line",
+    "text": "Run a #vfitness test today\n",
+    "add": [],
+    "remove": [
+      "vfitness"
+    ],
+    "result": "Run a test today\n",
+    "item_note": false
+  },
+  {
+    "name": "remove a body tag at the end of a line",
+    "text": "Body #vfitness/old\n",
+    "add": [],
+    "remove": [
+      "vfitness/old"
+    ],
+    "result": "Body \n",
+    "item_note": false
+  },
+  {
+    "name": "remove ignores code",
+    "text": "Body #vfitness\n```\n#vfitness\n```\n",
+    "add": [],
+    "remove": [
+      "vfitness"
+    ],
+    "result": "Body \n```\n#vfitness\n```\n",
+    "item_note": false
+  },
+  {
+    "name": "remove is case-insensitive",
+    "text": "---\ntags: [vFitness]\n---\nBody #VFITNESS\n",
+    "add": [],
+    "remove": [
+      "vfitness"
+    ],
+    "result": "Body \n",
+    "item_note": false
+  },
+  {
+    "name": "remove from frontmatter and body",
+    "text": "---\ntags: [vfitness]\ntitle: X\n---\nBody #vfitness and more\n",
+    "add": [],
+    "remove": [
+      "vfitness"
+    ],
+    "result": "---\ntitle: X\n---\nBody and more\n",
+    "item_note": false
+  },
+  {
+    "name": "an item note",
+    "text": "---\nlist: \"[[Camping trip]]\"\n---\nPoles\n",
+    "add": [
+      "vfitness"
+    ],
+    "remove": [],
+    "result": "---\nlist: \"[[Camping trip]]\"\ntags:\n  - vfitness\n---\nPoles\n",
+    "item_note": true
+  },
+  {
+    "name": "tag key alone",
+    "text": "---\ntag: cpu\n---\nBody\n",
+    "add": [
+      "vfitness"
+    ],
+    "remove": [],
+    "result": "---\ntags:\n  - cpu\n  - vfitness\n---\nBody\n",
+    "item_note": false
+  }
+]

@@ -59,6 +59,8 @@ export interface SearchHit {
   tags?: string[];
   /** A list's items: [left to do, all]. */
   items?: [number, number];
+  /** A note on a list item (frontmatter `list:`): never in the Inbox. */
+  item_note?: boolean;
 }
 export type DaemonEvent =
   | { type: 'file_changed'; path: string }
@@ -120,6 +122,10 @@ export type Call =
   | { method: 'related'; params: { path: string } }
   | {
       method: 'file_tags';
+      params: { path: string; add?: string[]; remove?: string[] };
+    }
+  | {
+      method: 'retag_note';
       params: { path: string; add?: string[]; remove?: string[] };
     };
 /** An attachment's tags: its own, and those from the notes that link it. */

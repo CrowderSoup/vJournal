@@ -973,3 +973,37 @@ window.addEventListener("vjournal:problem", (event) => {
     }
   }
 })();
+
+// --- Filing: the Inbox and a collection's Select ----------------------------
+// Select all, and how many are picked. The bar's button stays usable without
+// this: the server says so when nothing is picked.
+(() => {
+  for (const form of document.querySelectorAll("[data-pick-form]")) {
+    const boxes = () => [...form.querySelectorAll("input[data-pick]:not(:disabled)")];
+    const all = form.querySelector("[data-pick-all]");
+    const count = form.querySelector("[data-pick-count]");
+    const submit = form.querySelector('.bulk-bar button[type="submit"]');
+    const idle = count?.textContent ?? "";
+    const update = () => {
+      const picked = boxes().filter((b) => b.checked).length;
+      if (count) count.textContent = picked ? `${picked} picked` : idle;
+      if (submit) submit.disabled = picked === 0;
+      if (all) {
+        all.checked = picked > 0 && picked === boxes().length;
+        all.indeterminate = picked > 0 && picked < boxes().length;
+      }
+    };
+    all?.addEventListener("change", () => {
+      for (const b of boxes()) b.checked = all.checked;
+      update();
+    });
+    form.addEventListener("change", (event) => {
+      if (event.target.matches("input[data-pick]")) update();
+    });
+    // The open arrow inside a row is a link: follow it, don't tick the box.
+    form.addEventListener("click", (event) => {
+      if (event.target.closest(".pick-row a")) event.stopPropagation();
+    });
+    update();
+  }
+})();

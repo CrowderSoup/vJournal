@@ -33,7 +33,7 @@ Responses carry matching integer ID and either `result` or `error:{code,message}
 Typed calls: `status`, `sync_now`, `conflicts`, `files`, `search {query}`,
 `backlinks {target}`, `read_note {path}`, `write_note {path,content,if_hash}`,
 `get_folders`, `set_folders {folders}`, `get_home_pins`, `set_home_pins {pins}`,
-`download {path}`, `evict {path}`. Home pins are the server's (`api/pins`), cached in
+`download {path}`, `evict {path}`, `retag_note {path,add,remove}`. Home pins are the server's (`api/pins`), cached in
 the index; `set_home_pins` keeps them locally and wakes sync to send them.
 `read_note` lazily downloads metadata-only entries. `files` includes `local`/`title`;
 Status reports `metadata_only` separately from queued writes.
@@ -59,9 +59,13 @@ stream continues. Timed-out queue entries are discarded before later dispatch.
 - Writes use contained Vault atomic replacement/preimage preservation, update the
   working FTS/link index immediately, emit a file hint and queue sync. A narrow race
   with non-cooperating external filesystem writers remains (see RECOVERY.md).
+- `retag_note` adds tags to, or removes them from, a note's own text and saves it from
+  the exact bytes it read (vj-model `retag`, the server's `tags.retag`), so filing a
+  note into or out of a collection works offline. An edit in between yields 409.
 - A timeout can have an uncertain outcome: re-read before retrying, retaining the
   unsaved editor buffer. Successful save returns the new hash and exact content.
-- Search uses local SQLite FTS5 query syntax (invalid syntax422). Backlinks returns
+- Search uses local SQLite FTS5 query syntax (invalid syntax422). Search hits carry `item_note` for a note on a list item
+  (frontmatter `list:`), which the Inbox leaves out. Backlinks returns
   source UUID strings for exact wikilink target text; resolve those through `files`.
 - Errors use404 absent,409 stale buffer,413 app size limit,422 validation,403 read-only;
   JSON-RPC -32001 authorization, -32002 busy/unavailable, -32603 internal operation.

@@ -168,20 +168,8 @@ pub fn references(raw: &str) -> References {
     }
 
     let masked = mask_code(raw, body_start);
-    let mut hidden: Vec<(usize, usize)> = Vec::new();
-    let bom_len = if raw.starts_with('\u{feff}') {
-        '\u{feff}'.len_utf8()
-    } else {
-        0
-    };
-    let hide_front = body_start.max(bom_len);
-    if hide_front > 0 {
-        hidden.push((0, hide_front));
-    }
 
     for cap in WIKILINK.captures_iter(&masked) {
-        let whole = cap.get(0).unwrap();
-        hidden.push((whole.start(), whole.end()));
         let inner = cap.get(2).unwrap().as_str();
         let target_part = match inner.find('|') {
             Some(bar) => inner[..bar].strip_suffix('\\').unwrap_or(&inner[..bar]),
@@ -202,12 +190,56 @@ pub fn references(raw: &str) -> References {
         }
     }
 
-    let body = blank_spans(&masked, &hidden);
-    for name in body_tags(&body) {
+    for (name, _, _) in body_tags_in(raw, &masked, body_start) {
         push_tag(name);
     }
 
     refs
+}
+
+/// Each `#tag` in the note's body as (name, start, end), byte offsets with
+/// the `#` included, the way the server's `notefmt.body_tags` finds them:
+/// not in frontmatter, code or `[[links]]`.
+pub(crate) fn body_tag_spans(raw: &str) -> Vec<(String, usize, usize)> {
+    let (_, body_start) = split_frontmatter_loose(raw);
+    body_tags_in(raw, &mask_code(raw, body_start), body_start)
+}
+
+fn body_tags_in(raw: &str, masked: &str, body_start: usize) -> Vec<(String, usize, usize)> {
+    static WIKILINK: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(!?)\[\[([^\[\]\n]+?)\]\]").unwrap());
+    let mut hidden: Vec<(usize, usize)> = Vec::new();
+    let bom_len = if raw.starts_with('\u{feff}') {
+        '\u{feff}'.len_utf8()
+    } else {
+        0
+    };
+    let hide_front = body_start.max(bom_len);
+    if hide_front > 0 {
+        hidden.push((0, hide_front));
+    }
+    for m in WIKILINK.find_iter(masked) {
+        hidden.push((m.start(), m.end()));
+    }
+    body_tags(&blank_spans(masked, &hidden))
+}
+
+/// Whether a note is the note on a list item: its frontmatter has `list:`
+/// (`apps.files.notes.LIST_KEY`), as the server's Inbox reads it.
+pub fn is_item_note(raw: &str) -> bool {
+    let (Some(block), _) = split_frontmatter_loose(raw) else {
+        return false;
+    };
+    if !block.contains("list") {
+        return false;
+    }
+    match serde_yaml::from_str::<Value>(block) {
+        Ok(Value::Mapping(map)) => map.contains_key(Value::String("list".into())),
+        _ => block.split('\n').any(|line| {
+            line.strip_prefix("list")
+                .is_some_and(|rest| rest.trim_start_matches([' ', '\t']).starts_with(':'))
+        }),
+    }
 }
 
 fn is_fm_delimiter(line: &str) -> bool {
@@ -231,7 +263,7 @@ fn split_lines(text: &str, mut pos: usize) -> Vec<(&str, usize, usize)> {
     out
 }
 
-fn split_frontmatter_loose(text: &str) -> (Option<&str>, usize) {
+pub(crate) fn split_frontmatter_loose(text: &str) -> (Option<&str>, usize) {
     let start_pos = if text.starts_with('\u{feff}') {
         '\u{feff}'.len_utf8()
     } else {
@@ -569,7 +601,7 @@ fn parse_yaml_block_for_tags(lines: &[&str]) -> FmScalar {
     FmScalar::List(out)
 }
 
-fn frontmatter_tags(block: &str) -> Vec<String> {
+pub(crate) fn frontmatter_tags(block: &str) -> Vec<String> {
     let lines: Vec<&str> = block
         .split('\n')
         .map(|l| l.strip_suffix('\r').unwrap_or(l))
@@ -816,7 +848,7 @@ fn is_tag_punct(c: char) -> bool {
     )
 }
 
-fn body_tags(body: &str) -> Vec<String> {
+fn body_tags(body: &str) -> Vec<(String, usize, usize)> {
     let mut out = Vec::new();
     let mut chars = body.char_indices().peekable();
     let mut prev_is_ws = true;
@@ -833,7 +865,7 @@ fn body_tags(body: &str) -> Vec<String> {
             }
             let name = body[start..end].trim_end_matches('/');
             if !name.is_empty() && !name.chars().all(|c| c.is_ascii_digit()) {
-                out.push(name.to_string());
+                out.push((name.to_string(), pos, end));
             }
             prev_is_ws = false;
         } else {
