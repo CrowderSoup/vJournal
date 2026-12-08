@@ -106,3 +106,23 @@ def test_the_sidebar_counts_the_inbox_without_loading_it(me, aaron, monkeypatch)
     side = me.get("/notes/").content.decode()
     link = side.split('href="/inbox/"')[1].split("</a>")[0]
     assert '<span class="frame-count">2</span>' in link
+
+
+def test_drop_prefix_previews_then_renames(me, aaron):
+    vfit = collections.create_collection(aaron, tag="vfitness", name="vFitness", hide_prefix="vFitness - ")
+    spec = editing.create_note(aaron, "vFitness - spec-ops", "#vfitness/spec\n").file
+    index = editing.create_note(aaron, "Index", "[[vFitness - spec-ops]]\n").file
+    from apps.files import notes
+
+    notes.resolve_links(aaron)
+    assert "Drop “vFitness - ” from names" in me.get(f"/c/{vfit.id}/").content.decode()
+    page = me.get(f"/c/{vfit.id}/drop-prefix").content.decode()
+    assert "spec-ops" in page and "was vFitness - spec-ops" in page and "Rename 1 note" in page
+    spec.refresh_from_db()
+    assert spec.name == "vFitness - spec-ops.md"  # a preview changes nothing
+
+    r = me.post(f"/c/{vfit.id}/drop-prefix")
+    assert r["Location"] == f"/c/{vfit.id}/"
+    spec.refresh_from_db()
+    assert spec.name == "spec-ops.md"
+    assert body(index) == "[[spec-ops]]\n"

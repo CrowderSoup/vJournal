@@ -14,6 +14,7 @@
           <div class="sheet-actions">
             <a class="btn quiet" href="{% url 'collection-edit' coll.id %}"><svg class="i"><use href="#i-edit"/></svg>Edit collection</a>
             <a class="btn quiet" href="{% url 'collection-select' coll.id %}"><svg class="i"><use href="#i-check"/></svg>Select to take out…</a>
+              {% if coll.hide_prefix %}<a class="btn quiet" href="{% url 'collection-drop-prefix' coll.id %}"><svg class="i"><use href="#i-edit"/></svg>Drop “{{ coll.hide_prefix }}” from names…</a>{% endif %}
             <a class="btn quiet" href="{% url 'share' 'collection' coll.id %}"><svg class="i"><use href="#i-share"/></svg>Share…</a>
             <form method="post" action="{% url 'collection-archive' coll.id %}">{% csrf_token %}<button class="btn quiet" type="submit">{% if coll.is_archived %}Unarchive collection{% else %}Archive collection{% endif %}</button></form>
             <details class="confirm">
@@ -61,6 +62,7 @@
             <div class="sheet-actions">
               <a class="btn quiet" href="{% url 'collection-edit' coll.id %}"><svg class="i"><use href="#i-edit"/></svg>Edit collection</a>
               <a class="btn quiet" href="{% url 'collection-select' coll.id %}"><svg class="i"><use href="#i-check"/></svg>Select to take out…</a>
+              {% if coll.hide_prefix %}<a class="btn quiet" href="{% url 'collection-drop-prefix' coll.id %}"><svg class="i"><use href="#i-edit"/></svg>Drop “{{ coll.hide_prefix }}” from names…</a>{% endif %}
               <form method="post" action="{% url 'collection-archive' coll.id %}">{% csrf_token %}<button class="btn quiet" type="submit">{% if coll.is_archived %}Unarchive collection{% else %}Archive collection{% endif %}</button></form>
               <details class="confirm">
                 <summary class="btn danger"><svg class="i"><use href="#i-trash"/></svg>Remove collection…</summary>

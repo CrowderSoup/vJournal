@@ -14,6 +14,7 @@ urlpatterns = [
     path("collections/new", views.collection_create, name="collection-create"),
     path("c/<uuid:collection_id>/", views.collection_detail, name="collection"),
     path("c/<uuid:collection_id>/select", views.collection_select, name="collection-select"),
+    path("c/<uuid:collection_id>/drop-prefix", views.collection_drop_prefix, name="collection-drop-prefix"),
     path("inbox/", views.inbox, name="inbox"),
     path("collections/file", views.collection_file, name="collection-file"),
     path("c/<uuid:collection_id>/edit", views.collection_edit, name="collection-edit"),

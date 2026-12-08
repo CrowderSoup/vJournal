@@ -19,6 +19,7 @@ TOOLS = {
     "list_unfiled",
     "add_to_collection",
     "remove_from_collection",
+    "drop_collection_prefix",
 }
 
 
@@ -664,3 +665,25 @@ def test_share_confirmation_names_the_collection_that_shares(aaron, avery, conne
     with pytest.raises(McpError, match=r"Ops runbooks is shared with") as exc:
         mine.call("add_to_collection", files=["Plan"], collection="vFitness", section="ops")
     assert "vFitness is" not in str(exc.value)
+
+
+def test_drop_collection_prefix_through_mcp(aaron, connect):
+    mine = connect(aaron)
+    mine.call("create_collection", tag="vfitness", name="vFitness", hide_prefix="vFitness - ")
+    mine.call("create_note", path="vFitness - spec-ops", text="Ops", collection="vFitness", section="spec")
+    mine.call("create_note", path="vFitness - code", text="Code", collection="vFitness")
+    mine.call("create_note", path="code", text="taken")
+    mine.call("create_note", path="Index", text="[[vFitness - spec-ops]]")
+
+    preview = mine.call("drop_collection_prefix", collection="vFitness")
+    assert preview["applied"] is False
+    assert {(r["from"], r["to"], r.get("skipped", "")) for r in preview["renames"]} == {
+        ("vFitness - code", "code", "you already have a note called code"),
+        ("vFitness - spec-ops", "spec-ops", ""),
+    }
+    assert "vFitness - spec-ops" in mine.call("read_note", note="Index")["text"]
+
+    done = mine.call("drop_collection_prefix", collection="vFitness", apply=True)
+    assert done["applied"] is True and done["hide_prefix"] == "vFitness - "  # code was skipped
+    assert mine.call("read_note", note="Index")["text"] == "[[spec-ops]]"
+    assert mine.call("read_note", note="spec-ops")["text"].startswith("---")

@@ -66,8 +66,9 @@ by its name (names are unique per person), and #tags group notes. A Collection \
 is a tag promoted into a home page (list_collections, get_collection): nested \
 tags like #vfitness/spec become sections inside it. File notes, lists and \
 files into one with add_to_collection (out with remove_from_collection), and \
-see what isn't filed yet with list_unfiled (the Inbox). Sharing a collection \
-shares everything with its tag. Folders are only for sharing: what's in a \
+see what isn't filed yet with list_unfiled (the Inbox). Names that repeat \
+the collection ("vFitness - spec") lose the prefix with drop_collection_prefix. \
+Sharing a collection shares everything with its tag. Folders are only for sharing: what's in a \
 shared folder, yours included, appears under Shared/<owner>/<folder>/, and a \
 file shared on its own or via a collection under Shared/<owner>/. vJournal \
 also holds notes (Markdown): find them with search, open one with read_note, \
@@ -929,6 +930,31 @@ def remove_from_collection(user, files: list[str], collection: str) -> dict:
     coll = collections.resolve_collection(user, collection).collection
     results = collections.remove_from_collection(user, coll, _filing_targets(user, files))
     return _filing_result(user, coll, results)
+
+
+@tool(EDIT)
+def drop_collection_prefix(user, collection: str, apply: bool = False, prefix: str | None = None) -> dict:
+    """Rename a collection's notes so their names lose a prefix ("vFitness -
+    spec-ops" becomes "spec-ops"): by default the collection's hide_prefix.
+    Without `apply` it only previews: each note's new name, how many notes
+    and lists link to it, and why any are skipped (a name you already use).
+    With `apply=True` it renames them and rewrites every [[link]] to them
+    in your notes and list items; if a link can't be kept, nothing changes.
+    Show the person the preview before applying."""
+    from apps.files import renaming
+
+    coll = collections.resolve_collection(user, collection).collection
+    if apply:
+        renames = renaming.apply(user, coll, prefix)
+    else:
+        renames = renaming.plan(user, coll, prefix)
+    coll.refresh_from_db()
+    return {
+        "collection": coll.name,
+        "applied": apply,
+        "renames": [r.as_dict() for r in renames],
+        "hide_prefix": coll.hide_prefix,
+    }
 
 
 @tool(EDIT)
