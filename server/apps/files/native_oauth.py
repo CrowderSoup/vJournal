@@ -9,6 +9,7 @@ while preserving DOT refresh reuse protection and authorization-code PKCE. Refre
 behaviour itself is in apps/accounts/oauth.py.
 """
 
+from contextvars import ContextVar
 from datetime import timedelta
 
 from django.db import transaction
@@ -19,6 +20,22 @@ from oauth2_provider.oauth2_validators import OAuth2Validator
 from oauth2_provider.views.base import TokenView
 from oauth2_provider.views.device import DeviceAuthorizationView
 from oauthlib.oauth2.rfc8628.grant_types.device_code import DeviceCodeGrant
+
+# The device grant NativeTokenView has locked in this request's transaction,
+# so validate_device_code needn't lock and read it (and its user) again.
+_locked_grant = ContextVar("native_locked_device_grant", default=None)
+
+
+def _lock_grant(device_code, client_id):
+    """The device grant, row-locked until the transaction ends, with its user.
+    Only the grant's row is locked, not the person's."""
+    return (
+        get_device_grant_model()
+        .objects.select_for_update(of=("self",))
+        .select_related("user")
+        .filter(device_code=device_code, client_id=client_id)
+        .first()
+    )
 
 
 class NativeDeviceAuthorizationView(DeviceAuthorizationView):
@@ -35,12 +52,9 @@ class NativeOAuth2Validator(OAuth2Validator):
     """Bridge OAuthlib4's required validator while retaining all DOT auth policies."""
 
     def validate_device_code(self, client_id, code, request, *args, **kwargs):
-        grant = (
-            get_device_grant_model()
-            .objects.select_for_update()
-            .filter(device_code=code, client_id=client_id)
-            .first()
-        )
+        grant = _locked_grant.get()
+        if grant is None or grant.device_code != code or grant.client_id != client_id:
+            grant = _lock_grant(code, client_id)
         if grant is None:
             return None
         if grant.is_expired():
@@ -82,14 +96,7 @@ class NativeTokenView(TokenView):
 
     def device_flow_token_response(self, request, device_code, *args, **kwargs):
         with transaction.atomic():
-            grant = (
-                get_device_grant_model()
-                .objects.select_for_update()
-                .filter(
-                    device_code=device_code, client_id=request.POST.get("client_id")
-                )
-                .first()
-            )
+            grant = _lock_grant(device_code, request.POST.get("client_id"))
             if grant is None:
                 return JsonResponse({"error": "invalid_grant"}, status=400)
             if grant.is_expired():
@@ -99,6 +106,12 @@ class NativeTokenView(TokenView):
                 if now - grant.last_checked < timedelta(seconds=grant.interval):
                     return JsonResponse({"error": "slow_down"}, status=400)
                 grant.save(update_fields=["last_checked"])
-            return super().device_flow_token_response(
-                request, device_code, *args, **kwargs
-            )
+            # Still locked: validate_device_code, later in this same
+            # transaction, checks this row rather than reading it again.
+            locked = _locked_grant.set(grant)
+            try:
+                return super().device_flow_token_response(
+                    request, device_code, *args, **kwargs
+                )
+            finally:
+                _locked_grant.reset(locked)

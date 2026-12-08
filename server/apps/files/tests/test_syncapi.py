@@ -910,3 +910,173 @@ def test_related_notes_for_the_apps_side_panel(owner, reader, monkeypatch):
     assert [f["title"] for f in found] == ["Log"] and found[0]["path"] == "Shared/native-owner/Log.md"
     assert c.post(f"/api/files/{n.file.id}/related").status_code == 405
     assert authenticated(reader).get(f"/api/files/{secret.file.id}/related").status_code == 404
+
+
+# --- query budgets on the hot paths (Pyroscope: ACK and the token check) ----------------
+
+
+def _queries(fn):
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    with CaptureQueriesContext(connection) as captured:
+        result = fn()
+    return result, [q["sql"] for q in captured.captured_queries]
+
+
+def test_ack_checks_every_pin_in_one_query_whatever_its_revision(owner):
+    c = authenticated(owner)
+    device = register(c, "laptop")
+    # Twelve files at twelve different revisions: one COUNT each before.
+    for i in range(12):
+        state = editing.create_note(owner, f"N{i}.md", "0")
+        for n in range(i):
+            state = editing.update_note(owner, state.file.id, str(n + 1), base_revision=state.revision)
+    snapshot = c.get("/api/sync/snapshot").json()
+    bases = [{"id": f["id"], "revision": f["revision"]} for f in snapshot["files"]]
+    assert len({b["revision"] for b in bases}) == 12
+
+    response, sql = _queries(lambda: ack_device(c, device, snapshot["cursor"], bases))
+    assert response.status_code == 200
+    revision_reads = [q for q in sql if "files_revision" in q]
+    assert len(revision_reads) == 1
+
+    # Same answer as before for a pin whose revision is missing, even when
+    # every other pin in the batch is fine.
+    wrong = [dict(b) for b in bases]
+    wrong[5]["revision"] += 1
+    assert ack_device(c, device, snapshot["cursor"], wrong).status_code == 422
+    # And a pin at an older revision that still exists is accepted.
+    older = [dict(b) for b in bases]
+    older[11]["revision"] = 1
+    assert ack_device(c, device, snapshot["cursor"], older).status_code == 200
+
+
+def test_ack_pins_are_checked_in_batches(owner, monkeypatch):
+    from apps.files import syncapi
+
+    monkeypatch.setattr(syncapi, "ACK_PIN_BATCH", 2)
+    c = authenticated(owner)
+    device = register(c, "laptop")
+    for i in range(5):
+        state = editing.create_note(owner, f"N{i}.md", "0")
+        for n in range(i % 2):
+            editing.update_note(owner, state.file.id, "1", base_revision=state.revision)
+    snapshot = c.get("/api/sync/snapshot").json()
+    bases = [{"id": f["id"], "revision": f["revision"]} for f in snapshot["files"]]
+    response, sql = _queries(lambda: ack_device(c, device, snapshot["cursor"], bases))
+    assert response.status_code == 200
+    assert len([q for q in sql if "files_revision" in q]) == 3
+    bases[-1]["revision"] = 7
+    assert ack_device(c, device, snapshot["cursor"], bases).status_code == 422
+
+
+def _token_request(access_token):
+    from django.test import RequestFactory
+
+    return RequestFactory().get("/", headers={"Authorization": "Bearer " + access_token})
+
+
+def test_token_check_is_one_query(owner):
+    from apps.files.syncapi import oauth_token
+
+    tokens, refresh = device_tokens(owner)
+    found, sql = _queries(lambda: oauth_token(_token_request(tokens["access_token"])))
+    assert found is not None and found.user == owner
+    assert len(sql) == 1
+    # A refreshed token (its family via the refresh token) is one query too.
+    again = refresh(tokens["refresh_token"]).json()
+    found, sql = _queries(lambda: oauth_token(_token_request(again["access_token"])))
+    assert found is not None and len(sql) == 1
+    # As is a token with no refresh family at all — even when a revoked legacy
+    # device has token_family=None (SQL NULL = NULL is unknown, not true).
+    SyncDevice.objects.create(
+        user=owner, name="legacy", token_family=None, revoked_at=timezone.now()
+    )
+    plain = authenticated(owner).defaults["HTTP_AUTHORIZATION"].removeprefix("Bearer ")
+    found, sql = _queries(lambda: oauth_token(_token_request(plain)))
+    assert found is not None and len(sql) == 1
+
+
+def test_token_check_follows_family_through_source_refresh_token(owner):
+    """A token whose refresh token now points at a newer access token still
+    finds its family through source_refresh_token."""
+    from oauth2_provider.models import get_refresh_token_model
+
+    from apps.files.syncapi import oauth_token
+
+    tokens, _ = device_tokens(owner)
+    device = register(bearer(tokens["access_token"]), "laptop")
+    token = get_access_token_model().objects.get(token_checksum=_checksum(tokens["access_token"]))
+    refresh_row = get_refresh_token_model().objects.get(access_token=token)
+    other = get_access_token_model().objects.create(
+        user=owner,
+        application=token.application,
+        token="replacement-" + uuid.uuid4().hex,
+        expires=timezone.now() + timedelta(hours=1),
+        scope="vjournal",
+    )
+    refresh_row.access_token = other
+    refresh_row.save()
+    token.source_refresh_token = refresh_row
+    token.save()
+    assert oauth_token(_token_request(tokens["access_token"])) is not None
+    SyncDevice.objects.filter(pk=device).update(revoked_at=timezone.now())
+    assert oauth_token(_token_request(tokens["access_token"])) is None
+
+
+def _checksum(token):
+    import hashlib
+
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def test_token_check_rejects_inactive_user_and_revoked_token_at_once(owner):
+    tokens, _ = device_tokens(owner)
+    c = bearer(tokens["access_token"])
+    assert c.get("/api/sync/changes").status_code == 200
+    owner.is_active = False
+    owner.save()
+    assert c.get("/api/sync/changes").status_code == 401
+    owner.is_active = True
+    owner.save()
+    assert c.get("/api/sync/changes").status_code == 200
+    get_access_token_model().objects.get(token_checksum=_checksum(tokens["access_token"])).revoke()
+    assert c.get("/api/sync/changes").status_code == 401
+
+
+def test_device_code_exchange_locks_and_reads_its_grant_once(owner):
+    """NativeTokenView locks the grant; validate_device_code, in the same
+    transaction, uses that row instead of locking and reading it again."""
+    call_command("register_native_client", verbosity=0)
+    browser = Client()
+
+    def form(data):
+        return browser.post(
+            "/o/token/" if "grant_type" in data else "/o/device-authorization/",
+            urlencode(data),
+            content_type="application/x-www-form-urlencoded",
+        )
+
+    code = form({"client_id": "vj-cli", "scope": "vjournal"}).json()
+    grant = get_device_grant_model().objects.get(device_code=code["device_code"])
+    grant.user, grant.status = owner, grant.AUTHORIZED
+    grant.save()
+    exchange = {
+        "client_id": "vj-cli",
+        "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+        "device_code": code["device_code"],
+    }
+    response, sql = _queries(lambda: form(exchange))
+    assert response.status_code == 200, response.content
+    grant_reads = [q for q in sql if q.startswith("SELECT") and "oauth2_provider_devicegrant" in q.split(" FROM ")[1][:40]]
+    # Ours (locked), and two of DOT's own (base.py, utils.py); was four.
+    assert len(grant_reads) == 3
+    from django.db import connection
+
+    if connection.features.has_select_for_update:
+        assert len([q for q in grant_reads if "FOR UPDATE" in q]) == 1
+        # The grant's row only, not the person's.
+        assert all('FOR UPDATE OF "oauth2_provider_devicegrant"' in q for q in grant_reads if "FOR UPDATE" in q)
+    # Used once: the second exchange finds no grant.
+    assert form(exchange).status_code == 400

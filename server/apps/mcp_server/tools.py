@@ -146,7 +146,9 @@ def _call(fn, args, kwargs, read_only):
     start = time.monotonic()
     try:
         # Profile samples labelled with the tool (observability/profiling.py).
-        with profiling.endpoint(f"tool {fn.__name__}"):
+        # request_thread lets the request's wall-clock profile ("POST /mcp")
+        # see this thread too.
+        with profiling.request_thread(label=False), profiling.endpoint(f"tool {fn.__name__}"):
             return _run(fn, args, kwargs, read_only)
     finally:
         close_old_connections()

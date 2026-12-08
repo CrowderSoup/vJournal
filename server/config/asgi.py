@@ -21,9 +21,11 @@ django_app = get_asgi_application()
 from mcp.server.transport_security import TransportSecuritySettings  # noqa: E402
 
 from apps.mcp_server.tools import server  # noqa: E402
+from observability import profiling  # noqa: E402
 
 MCP_PATHS = ("/mcp", "/mcp/")
 MCP_PREFIXES = ("/.well-known/oauth-protected-resource",)
+MCP_METHODS = frozenset({"GET", "POST", "DELETE", "HEAD", "OPTIONS"})
 
 
 def make_mcp_app():
@@ -53,7 +55,17 @@ def build(mcp_app):
             # Host that ALLOWED_HOSTS would reject.
             await _healthz(send)
             return
-        if scope["type"] == "http" and (path in MCP_PATHS or path.startswith(MCP_PREFIXES)):
+        if scope["type"] == "http" and path in MCP_PATHS:
+            # Outside Django, so ProfileMiddleware never names these: label
+            # them here, as GlitchTip does ("POST /mcp"). Unknown methods share
+            # one label so scanners can't blow up Pyroscope cardinality.
+            method = scope.get("method", "GET")
+            if method not in MCP_METHODS:
+                method = "OTHER"
+            name = f"{method} {MCP_PATHS[0]}"
+            await profiling.serve_asgi(name, mcp_app, scope, receive, send)
+            return
+        if scope["type"] == "http" and path.startswith(MCP_PREFIXES):
             await mcp_app(scope, receive, send)
             return
         await _serve_django(scope, receive, send)

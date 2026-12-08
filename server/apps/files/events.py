@@ -18,6 +18,7 @@ import enum
 import logging
 from collections import defaultdict
 from contextlib import asynccontextmanager
+from functools import cache
 
 from django.db import connection, connections
 
@@ -73,6 +74,32 @@ class Listener(enum.Enum):
     CONNECTING = "connecting"
     LISTENING = "listening"
     RETRYING = "retrying"
+
+
+# How long the idle listener sleeps between looks at its socket when nothing
+# arrives. psycopg's notifies() otherwise wakes every 0.1 s (its
+# _WAIT_INTERVAL, there for Ctrl-C in blocking code), which cost about 4% of
+# the server's CPU doing nothing. A notification, a dropped connection (the
+# socket becomes readable) and cancellation (shutdown) all still wake it at
+# once; the interval only bounds a wait in which nothing happened, and a
+# wake-up with nothing to read just waits again.
+NOTIFY_WAIT_INTERVAL = 60.0
+
+
+@cache
+def _listen_connection_class():
+    import psycopg
+
+    class ListenConnection(psycopg.AsyncConnection):
+        """A connection that does nothing but LISTEN, so every wait on it
+        may sleep NOTIFY_WAIT_INTERVAL."""
+
+        async def wait(self, gen, interval=None, **kwargs):
+            if interval is None:
+                interval = NOTIFY_WAIT_INTERVAL
+            return await super().wait(gen, interval=interval, **kwargs)
+
+    return ListenConnection
 
 
 class _Broker:
@@ -147,12 +174,11 @@ class _Broker:
             self.loop.call_soon_threadsafe(self.dispatch, file_id, revision)
 
     async def _listen(self) -> None:
-        import psycopg
-
+        connection_class = _listen_connection_class()
         delay = 1
         while True:
             try:
-                async with await psycopg.AsyncConnection.connect(_conninfo(), autocommit=True) as conn:
+                async with await connection_class.connect(_conninfo(), autocommit=True) as conn:
                     await conn.execute(f"LISTEN {CHANNEL}")
                     self._enter(Listener.LISTENING)
                     delay = 1
