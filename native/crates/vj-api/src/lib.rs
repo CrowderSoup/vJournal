@@ -3,7 +3,10 @@ use eventsource_stream::Eventsource;
 use futures_util::StreamExt;
 use reqwest::{Client as HttpClient, Method, RequestBuilder, Response, StatusCode};
 use serde::{de::DeserializeOwned, Serialize};
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 use thiserror::Error;
 use url::Url;
 
@@ -54,6 +57,28 @@ impl From<reqwest::Error> for ApiError {
     }
 }
 pub type TokenSink = Arc<dyn Fn(&Token) -> Result<(), String> + Send + Sync>;
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|since| since.as_secs())
+        .unwrap_or(0)
+}
+
+/// Refresh when this much of a token's life is left: a tenth, at least a
+/// minute, but never more than half of a very short-lived token (which would
+/// refresh on every request).
+fn refresh_skew(expires_in: u64) -> u64 {
+    (expires_in / 10).max(60).min(expires_in / 2).max(1)
+}
+
+fn needs_refresh(token: &Token, now: u64) -> bool {
+    token.expires_in > 0
+        && token
+            .expires_at
+            .is_some_and(|at| now.saturating_add(refresh_skew(token.expires_in)) >= at)
+}
+
 struct Session {
     token: Option<Token>,
     generation: u64,
@@ -104,6 +129,7 @@ impl Client {
                     access_token,
                     refresh_token: None,
                     expires_in: 0,
+                    expires_at: None,
                 }),
                 generation: 0,
                 sink: None,
@@ -130,15 +156,72 @@ impl Client {
         }));
         self
     }
+    /// Refresh while holding the session lock, so concurrent requests share
+    /// one refresh and a rotated token is persisted before anyone uses it.
+    async fn refresh(&self, s: &mut Session) -> Result<(), ApiError> {
+        let refresh = s
+            .token
+            .as_ref()
+            .and_then(|t| t.refresh_token.clone())
+            .ok_or(ApiError::Unauthorized)?;
+        let response = self
+            .http
+            .post(self.base.join("o/token/").unwrap())
+            .form(&[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", refresh.as_str()),
+                ("client_id", "vj-cli"),
+            ])
+            .send()
+            .await?;
+        if !response.status().is_success() {
+            return Err(ApiError::Unauthorized);
+        }
+        let mut token: Token = Self::json_limited(response).await?;
+        if token.access_token.is_empty() {
+            return Err(ApiError::Protocol("empty refreshed access token".into()));
+        }
+        if token.refresh_token.is_none() {
+            token.refresh_token = Some(refresh);
+        }
+        if token.expires_in > 0 {
+            token.expires_at = Some(unix_now().saturating_add(token.expires_in));
+        }
+        if let Some(sink) = &s.sink {
+            let sink = sink.clone();
+            let persisted = token.clone();
+            tokio::task::spawn_blocking(move || sink(&persisted))
+                .await
+                .map_err(|_| ApiError::CredentialStorage)?
+                .map_err(|_| ApiError::CredentialStorage)?;
+        }
+        s.token = Some(token);
+        s.generation += 1;
+        Ok(())
+    }
+
     async fn send(&self, request: RequestBuilder) -> Result<Response, ApiError> {
         let retry = request
             .try_clone()
             .ok_or_else(|| ApiError::Protocol("request is not replayable".into()))?;
-        let (access, generation) = {
-            let s = self.session.lock().await;
+        let (access, generation, refreshed) = {
+            let mut s = self.session.lock().await;
+            let mut refreshed = false;
+            if s.token
+                .as_ref()
+                .is_some_and(|t| needs_refresh(t, unix_now()))
+            {
+                // A token without a refresh token is sent as-is; its 401 is
+                // terminal, as before.
+                if s.token.as_ref().is_some_and(|t| t.refresh_token.is_some()) {
+                    self.refresh(&mut s).await?;
+                    refreshed = true;
+                }
+            }
             (
                 s.token.as_ref().map(|t| t.access_token.clone()),
                 s.generation,
+                refreshed,
             )
         };
         let response = if let Some(t) = access {
@@ -152,41 +235,12 @@ impl Client {
         let access = {
             let mut s = self.session.lock().await;
             if s.generation == generation {
-                let refresh = s
-                    .token
-                    .as_ref()
-                    .and_then(|t| t.refresh_token.clone())
-                    .ok_or(ApiError::Unauthorized)?;
-                let response = self
-                    .http
-                    .post(self.base.join("o/token/").unwrap())
-                    .form(&[
-                        ("grant_type", "refresh_token"),
-                        ("refresh_token", refresh.as_str()),
-                        ("client_id", "vj-cli"),
-                    ])
-                    .send()
-                    .await?;
-                if !response.status().is_success() {
+                // We refreshed before this request and the server still said
+                // 401: don't rotate the refresh token again. That is terminal.
+                if refreshed {
                     return Err(ApiError::Unauthorized);
                 }
-                let mut token: Token = Self::json_limited(response).await?;
-                if token.access_token.is_empty() {
-                    return Err(ApiError::Protocol("empty refreshed access token".into()));
-                }
-                if token.refresh_token.is_none() {
-                    token.refresh_token = Some(refresh);
-                }
-                if let Some(sink) = &s.sink {
-                    let sink = sink.clone();
-                    let persisted = token.clone();
-                    tokio::task::spawn_blocking(move || sink(&persisted))
-                        .await
-                        .map_err(|_| ApiError::CredentialStorage)?
-                        .map_err(|_| ApiError::CredentialStorage)?;
-                }
-                s.token = Some(token);
-                s.generation += 1;
+                self.refresh(&mut s).await?;
             }
             s.token
                 .as_ref()
@@ -489,7 +543,11 @@ impl Client {
                 _ => ApiError::Unauthorized,
             });
         }
-        Self::decode(response).await
+        let mut token: Token = Self::decode(response).await?;
+        if token.expires_in > 0 {
+            token.expires_at = Some(unix_now().saturating_add(token.expires_in));
+        }
+        Ok(token)
     }
     /// One valid nudge, then disconnect. The daemon reconnects after a pull; polling is the safety net.
     pub async fn next_nudge(&self, cursor: u64) -> Result<u64, ApiError> {
@@ -531,6 +589,38 @@ mod tests {
     fn no_url_credentials() {
         assert!(Client::new("https://user:secret@example.com", None).is_err());
         assert!(Client::new("https://example.com?token=x", None).is_err());
+    }
+
+    fn token(expires_in: u64, expires_at: Option<u64>) -> Token {
+        Token {
+            access_token: "access".into(),
+            refresh_token: Some("refresh".into()),
+            expires_in,
+            expires_at,
+        }
+    }
+
+    #[test]
+    fn refreshes_a_tenth_of_an_hour_long_token_before_it_expires() {
+        let token = token(3600, Some(1_000_000));
+        assert!(!needs_refresh(&token, 999_639));
+        assert!(needs_refresh(&token, 999_640));
+        assert!(needs_refresh(&token, 1_000_001));
+    }
+
+    #[test]
+    fn a_short_token_keeps_at_least_half_its_life() {
+        assert_eq!(refresh_skew(60), 30);
+        assert_eq!(refresh_skew(600), 60);
+        assert_eq!(refresh_skew(3600), 360);
+        assert!(!needs_refresh(&token(60, Some(1000)), 969));
+        assert!(needs_refresh(&token(60, Some(1000)), 970));
+    }
+
+    #[test]
+    fn tokens_without_a_known_expiry_only_refresh_after_a_401() {
+        assert!(!needs_refresh(&token(3600, None), u64::MAX));
+        assert!(!needs_refresh(&token(0, Some(1)), u64::MAX));
     }
 }
 #[cfg(test)]

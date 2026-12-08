@@ -9,6 +9,8 @@ import {
   init,
 } from "@sentry/browser";
 
+import { routeName } from "./route_names.js";
+
 const script = document.currentScript;
 const dsn = script?.dataset.dsn;
 
@@ -22,7 +24,11 @@ if (dsn) {
     traceLifecycle: "static",
     integrations: (defaults) => [
       ...defaults.filter((integration) => integration.name !== "BrowserSession"),
-      browserTracingIntegration(),
+      browserTracingIntegration({
+        // Name page loads and navigations by route (/n/{id}/), not by the
+        // note or list id in the URL, so one page is one GlitchTip group.
+        beforeStartSpan: (options) => ({ ...options, name: routeName(options.name) }),
+      }),
     ],
     tracesSampleRate: 1.0,
     // Only vJournal's own requests get trace headers.

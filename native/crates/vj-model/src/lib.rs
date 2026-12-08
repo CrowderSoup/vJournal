@@ -135,6 +135,10 @@ pub struct Token {
     #[serde(default)]
     pub refresh_token: Option<String>,
     pub expires_in: u64,
+    /// Unix seconds at which the access token expires, when known. Persisted
+    /// with the token so a restart can refresh before its first request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<u64>,
 }
 mod base64_bytes {
     use base64::{engine::general_purpose::STANDARD, Engine};
@@ -212,5 +216,29 @@ mod title_tests {
                 .count(),
             200
         );
+    }
+}
+#[cfg(test)]
+mod token_tests {
+    use super::Token;
+    #[test]
+    fn token_expiry_survives_credential_storage() {
+        let token = Token {
+            access_token: "access".into(),
+            refresh_token: Some("refresh".into()),
+            expires_in: 3600,
+            expires_at: Some(1_800_000_000),
+        };
+        let stored = serde_json::to_string(&token).unwrap();
+        let restored: Token = serde_json::from_str(&stored).unwrap();
+        assert_eq!(restored.expires_at, Some(1_800_000_000));
+        assert_eq!(restored.expires_in, 3600);
+    }
+    #[test]
+    fn an_older_token_without_expiry_still_loads() {
+        let token: Token =
+            serde_json::from_str(r#"{"access_token":"a","refresh_token":"r","expires_in":3600}"#)
+                .unwrap();
+        assert_eq!(token.expires_at, None);
     }
 }

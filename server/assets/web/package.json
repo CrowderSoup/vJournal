@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "node build.mjs"
+    "build": "node build.mjs",
+    "test": "node --test src/route_names.test.mjs"
   },
   "dependencies": {
     "@codemirror/commands": "6.11.1",

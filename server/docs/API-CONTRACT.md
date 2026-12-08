@@ -94,13 +94,15 @@ makes it take the server's instead). A server without the route (404) is left al
 
 `DeviceCode` = `{"device_code":"...","user_code":"...","verification_uri":"https://...",
 "interval":5,"expires_in":600}`. Token = `{"access_token":"...","refresh_token":null,
-"expires_in":3600}`. 401 triggers one refresh (`grant_type=refresh_token`, `refresh_token`, `client_id=vj-cli`)
-and one replay of the original buffered request, including writes and SSE handshakes. Clones
-share a serialized session so concurrent failures rotate only once. A rotated token is persisted
-to the selected credential backend before publication/retry; omitted refresh tokens retain the
-previous value. Refresh rejection, a second 401, or credential-storage failure is terminal.
+"expires_in":3600}`. The client records when the token expires and refreshes shortly before
+then (a tenth of its life, at least a minute) before a request or SSE reconnect. A 401 still
+triggers one refresh (`grant_type=refresh_token`, `refresh_token`, `client_id=vj-cli`) and one
+replay of the original buffered request, including writes and SSE handshakes. Clones share a
+serialized session so concurrent refreshes rotate only once. A rotated token and its expiry are
+persisted to the selected credential backend before publication/retry; omitted refresh tokens
+retain the previous value. Refresh rejection, a second 401, or credential-storage failure is terminal.
 The current CLI uses client ID `vj-cli`; `--name` is the device display name, not an OAuth client ID.
-No proactive expiry refresh yet. Browser/app PKCE is future work. Native tokens request the `/api/sync` resource audience;
+Browser/app PKCE is future work. Native tokens request the `/api/sync` resource audience;
 refresh inherits it. DOT 3.4.1 with oauthlib 4 needs the compatibility bridge in
 `apps/files/native_oauth.py` for device issuance, expiry, client binding and single-use codes.
 

@@ -17,9 +17,26 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 /// Compiled in by CI; empty means off.
 const DSN: Option<&str> = option_env!("VJ_SENTRY_DSN");
+/// The commit CI built from, compiled in by the release workflows. Absent in
+/// local builds (and in CI sweeps that don't build the Tauri shell).
+const BUILD_SHA: Option<&str> = option_env!("VJ_BUILD_SHA");
 /// One broken render loop shouldn't send thousands of reports.
 const MAX_UI_REPORTS: u32 = 25;
 const MAX_TEXT: usize = 2000;
+
+fn release_from(version: &str, sha: Option<&str>) -> String {
+    match sha.map(str::trim).filter(|sha| !sha.is_empty()) {
+        Some(sha) => {
+            let short: String = sha.chars().take(12).collect();
+            format!("vjournal-native@{version}+{short}")
+        }
+        None => format!("vjournal-native@{version}"),
+    }
+}
+
+fn release() -> String {
+    release_from(env!("CARGO_PKG_VERSION"), BUILD_SHA)
+}
 
 /// A sync is reported once it has failed this many times in a row: one
 /// failure is usually a phone between networks, and the engine retries.
@@ -45,7 +62,7 @@ pub fn init() -> Option<sentry::ClientInitGuard> {
     let dsn = DSN.filter(|d| !d.trim().is_empty())?;
     // Every sync pass starts a transaction; SyncPasses decides which to send.
     let mut options = sentry::ClientOptions::default().traces_sample_rate(1.0);
-    options.release = Some(concat!("vjournal-native@", env!("CARGO_PKG_VERSION")).into());
+    options.release = Some(release().into());
     options.environment = Some(
         if cfg!(debug_assertions) {
             "debug"
@@ -239,8 +256,8 @@ pub fn sync_failed(failures: &mut SyncFailures, error: &str) {
 #[cfg(test)]
 mod tests {
     use super::{
-        clip, PassCounts, SyncFailures, SyncPasses, IDLE_PASS_SAMPLE, MAX_SYNC_REPORTS,
-        MAX_SYNC_TEXT,
+        clip, release_from, PassCounts, SyncFailures, SyncPasses, IDLE_PASS_SAMPLE,
+        MAX_SYNC_REPORTS, MAX_SYNC_TEXT,
     };
 
     fn counts(pulled: usize) -> PassCounts {
@@ -350,5 +367,19 @@ mod tests {
         assert_eq!(clipped.chars().count(), 2001);
         assert!(clipped.ends_with('…'));
         assert_eq!(clip("short"), "short");
+    }
+
+    #[test]
+    fn release_names_include_the_build_commit() {
+        assert_eq!(
+            release_from("0.1.0", Some("0123456789abcdef")),
+            "vjournal-native@0.1.0+0123456789ab"
+        );
+        assert_eq!(
+            release_from("0.1.0", Some("abc")),
+            "vjournal-native@0.1.0+abc"
+        );
+        assert_eq!(release_from("0.1.0", None), "vjournal-native@0.1.0");
+        assert_eq!(release_from("0.1.0", Some("  ")), "vjournal-native@0.1.0");
     }
 }
