@@ -334,9 +334,13 @@ impl Side {
                 .and_then(|note| Ok((serde_json::to_value(note)?, true))),
             ),
             Call::RetagNote { path, add, remove } => {
+                let normalized = match text_path(path) {
+                    Ok(p) => p,
+                    Err(e) => return Some(Err(e)),
+                };
                 if self
                     .index
-                    .by_path(path)
+                    .by_path(&normalized)
                     .ok()
                     .flatten()
                     .is_some_and(|f| f.state == vj_index::State::MetadataOnly)
@@ -840,6 +844,19 @@ fn write_text(
     content: &str,
     if_hash: Option<&str>,
 ) -> Result<String> {
+    write_text_checked(vault, index, path, content, if_hash, true)
+}
+/// `write_text`, with the note's frontmatter held to strict YAML only when
+/// `strict`: a retag leaves frontmatter that was already outside it alone
+/// (the server reads it, and filing must work on it as it does there).
+fn write_text_checked(
+    vault: &mut Vault,
+    index: &Index,
+    path: &str,
+    content: &str,
+    if_hash: Option<&str>,
+    strict: bool,
+) -> Result<String> {
     let path = text_path(path)?;
     if content.len() > vj_ipc::MAX_NOTE_BYTES {
         return Err(RpcError::new(413, "note exceeds 2,000,000 byte app editing limit").into());
@@ -847,7 +864,7 @@ fn write_text(
     if kind_for_path(&path) == Some(Kind::List) {
         vj_model::list::List::parse_with_missing_ids(content, true)
             .map_err(|_| RpcError::new(422, "invalid list"))?;
-    } else {
+    } else if strict {
         vj_model::note::parse(content)
             .map_err(|_| RpcError::new(422, "invalid note frontmatter"))?;
     }
@@ -901,10 +918,30 @@ fn retag_note(
     let remove: Vec<&str> = remove.iter().map(String::as_str).collect();
     let content = vj_model::retag::retag(&note.content, &add, &remove)
         .map_err(|e| RpcError::new(422, e.to_string()))?;
+    // Frontmatter retag can't rewrite safely keeps its tags: say so rather
+    // than report a note taken out that isn't (collections.remove_from_collection).
+    let gone: BTreeSet<String> = remove
+        .iter()
+        .map(|r| vj_model::retag::remove_key(r))
+        .collect();
+    if let Some(left) = vj_model::note::references(&content)
+        .tags
+        .into_iter()
+        .find(|t| gone.contains(&vj_model::retag::key(t)))
+    {
+        return Err(RpcError::new(
+            422,
+            format!("Couldn't take #{left} out of {path} safely. Edit the note to remove it."),
+        )
+        .into());
+    }
     if content == note.content {
         return Ok(note);
     }
-    let path = write_text(vault, index, &path, &content, Some(&note.hash))?;
+    // Strict YAML only if it was before: retag doesn't make it worse, and a
+    // note the server reads (and files) must file here too.
+    let strict = vj_model::note::parse(&note.content).is_ok();
+    let path = write_text_checked(vault, index, &path, &content, Some(&note.hash), strict)?;
     read_note(vault, index, &path)
 }
 fn read_note(vault: &Vault, index: &Index, path: &str) -> Result<Note> {
@@ -1233,6 +1270,48 @@ mod tests {
             remove: vec![],
         };
         assert_eq!(code(handle(&mut e, &list).await), 422);
+
+        // Frontmatter strict YAML refuses but the server reads: filed in
+        // the body, and saved.
+        write(&mut e, "Odd.md", "---\ntitle: A: B\n---\nBody\n", None)
+            .await
+            .unwrap_err();
+        std::fs::write(
+            e.vault.resolve("Odd.md").unwrap(),
+            "---\ntitle: A: B\n---\nBody\n",
+        )
+        .unwrap();
+        e.scan().unwrap();
+        let odd = |add: &[&str], remove: &[&str]| Call::RetagNote {
+            path: "Odd.md".into(),
+            add: add.iter().map(|s| s.to_string()).collect(),
+            remove: remove.iter().map(|s| s.to_string()).collect(),
+        };
+        let (value, _) = handle(&mut e, &odd(&["vfitness"], &[])).await.unwrap();
+        let note: Note = serde_json::from_value(value).unwrap();
+        assert_eq!(
+            note.content,
+            "---\ntitle: A: B\ntags:\n  - vfitness\n---\nBody\n"
+        );
+        // A frontmatter tag that isn't a #tag still comes out.
+        std::fs::write(
+            e.vault.resolve("Odd.md").unwrap(),
+            "---\ntags: [v1.0]\n---\nBody\n",
+        )
+        .unwrap();
+        e.scan().unwrap();
+        let (value, _) = handle(&mut e, &odd(&[], &["v1.0"])).await.unwrap();
+        let note: Note = serde_json::from_value(value).unwrap();
+        assert_eq!(note.content, "Body\n");
+        // A tag retag can't take out safely is an error, not a quiet no-op.
+        let stuck = "---\ntags:\n  - a\n# why\n  - b\n---\nBody\n";
+        std::fs::write(e.vault.resolve("Odd.md").unwrap(), stuck).unwrap();
+        e.scan().unwrap();
+        assert_eq!(code(handle(&mut e, &odd(&[], &["a"])).await), 422);
+        assert_eq!(
+            std::fs::read_to_string(e.vault.resolve("Odd.md").unwrap()).unwrap(),
+            stuck
+        );
     }
     #[tokio::test]
     async fn search_hits_flag_item_notes() {

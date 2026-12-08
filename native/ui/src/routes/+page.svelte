@@ -4,6 +4,7 @@
   import { swipeSheetsClosed } from '@vjournal/theme/sheet.ts';
   import Editor from '#lib/Editor.svelte';
   import Icon from '#lib/Icon.svelte';
+  import { serialRunner } from '#lib/serial.ts';
   import ListView from '#lib/ListView.svelte';
   import Tree from '#lib/Tree.svelte';
   import CollectionView from '#lib/CollectionView.svelte';
@@ -493,18 +494,26 @@
         try {
           if (entry.kind === 'note') {
             if (note?.path === entry.path) {
-              flushSave();
+              // Save what's typed first, waiting for a save already running.
+              if (saveTimer) clearTimeout(saveTimer);
               await save();
             }
             if (drafts[entry.path]) {
               problems.push(`${name} has unsaved changes`);
               continue;
             }
+            const before = note?.path === entry.path ? note.hash : null;
             const saved = await rpc<Note>({
               method: 'retag_note',
               params: { path: entry.path, add, remove },
             });
-            if (note?.path === entry.path) {
+            // Typed meanwhile: keep the typing. Its save is from the old
+            // hash, so the daemon refuses it as a conflict, never overwrites.
+            if (
+              note?.path === entry.path &&
+              note.hash === before &&
+              !drafts[entry.path]
+            ) {
               note = saved;
               buffer = saved.content;
             }
@@ -1130,7 +1139,6 @@
   // time from the hash it was opened at, so nothing is overwritten unseen:
   // a stale hash is the daemon's conflict, and the text stays here.
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
-  let again = false;
   // Paths whose last save failed, and why; edited again, they try again.
   let failed = $state<Record<string, string>>({});
   const saveProblem = $derived(note ? (failed[note.path] ?? '') : '');
@@ -1202,25 +1210,21 @@
       failed[path] = describe(cause);
     }
   }
-  async function save() {
-    if (saving) {
-      again = true;
-      return;
-    }
+  // One round of saves at a time; `await save()` waits for a round already
+  // running and the one after it, for what was typed meanwhile.
+  const saver = serialRunner(async () => {
+    // The open note first, then whatever was left behind.
+    const paths = [
+      ...new Set([note?.path ?? '', ...Object.keys(drafts)]),
+    ].filter((path) => drafts[path] && !(path in failed));
+    for (const path of paths) await writeDraft(path);
+  });
+  /** The daemon says the file changed, and that refreshes the rest. */
+  function save(): Promise<void> {
     saving = true;
-    try {
-      do {
-        again = false;
-        // The open note first, then whatever was left behind.
-        const paths = [
-          ...new Set([note?.path ?? '', ...Object.keys(drafts)]),
-        ].filter((path) => drafts[path] && !(path in failed));
-        for (const path of paths) await writeDraft(path);
-      } while (again);
-    } finally {
-      saving = false;
-    }
-    // The daemon says the file changed, and that refreshes the rest.
+    return saver.run().finally(() => {
+      if (!saver.busy) saving = false;
+    });
   }
   async function sync() {
     error = '';
@@ -1309,6 +1313,7 @@
     conflicts = [];
     status = { cursor: 0, files: 0, queued: 0, conflicts: 0, metadata_only: 0 };
     saving = false;
+    saver.reset();
     syncState = 'idle';
     connectedVault = vault.trim();
     try {

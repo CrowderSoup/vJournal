@@ -74,6 +74,10 @@ describe('the Inbox', () => {
       entry('n7', 'Shared/aaron/Trips/Plan.md'),
       entry('n8', 'Shared/avery/Theirs.md', 'note', { role: 'edit' }),
       entry('n9', 'Notes/CPU thing.md'),
+      entry('n10', 'Notes/Evicted.md', 'note', {
+        local: false,
+        state: 'metadata_only',
+      }),
     ];
     const hits = new Map<string, SearchHit>([
       ['n1', { id: 'n1', title: 'Garden plan', tags: ['garden'] }],

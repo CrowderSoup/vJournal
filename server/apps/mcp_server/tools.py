@@ -911,10 +911,11 @@ def add_to_collection(
     try:
         results = collections.add_to_collection(user, coll, targets, section=section, confirm_share=confirm_share)
     except collections.ShareConfirmationNeeded as exc:
+        names = ", ".join(c["name"] for c in exc.collections)
         who = sorted({s["display_name"] for c in exc.collections for s in c["shares"]})
         raise ToolError(
-            f"{coll.name} is shared with {', '.join(who)}, so filing these shares them too. Nothing was "
-            "changed. Ask first, then call again with confirm_share=True."
+            f"{names} {'is' if len(exc.collections) == 1 else 'are'} shared with {', '.join(who)}, so filing "
+            "these shares them too. Nothing was changed. Ask first, then call again with confirm_share=True."
         ) from None
     return _filing_result(user, coll, results)
 

@@ -13,7 +13,7 @@ a note itself (a folder's files leaving it, a note made from a template).
 
 from __future__ import annotations
 
-import re
+import json
 from collections.abc import Iterable
 
 from django.core.exceptions import ValidationError
@@ -140,17 +140,36 @@ def file_tags(file_ids, notes) -> dict:
 
 # --- a note's frontmatter tags ----------------------------------------------------
 
-_TAGS_KEY = re.compile(r"(?i)(tags|tag)\s*:")
+def _tags_key(key: str) -> bool:
+    return key.casefold() in ("tags", "tag")
+
+
+def _yaml_item(name: str) -> str:
+    """`name` as a block-list item that reads back as exactly that string:
+    plain when it can be, else double-quoted ("true", "-", "-1")."""
+    reader = notefmt._Reader()
+    plain = notefmt._sequence([f"- {name}"], reader)
+    if reader.valid and plain == [name] and not name.startswith("#"):
+        return name
+    return json.dumps(name, ensure_ascii=False)
+
+
+def _remove_key(name: str) -> str:
+    """The key of a tag being removed. Not clean_tag: a frontmatter tag can
+    hold what a #tag can't ("v1.0"), and it must still come out."""
+    name = name.strip().removeprefix("#").rstrip("/")
+    return notefmt.tag_key(name)
 
 
 def retag(text: str, *, add: Iterable[str] = (), remove: Iterable[str] = ()) -> str:
     """The note's text with tags added to, or removed from, its frontmatter
-    `tags:`. Added tags it already has, anywhere, are left alone. The
-    `tags:` key is rewritten as a block list; the rest of the text is
-    untouched. A tag removed from the frontmatter is also taken out of the
-    body where it's written as a #tag. Frontmatter this can't read safely
-    gets added tags at the end of the body instead."""
-    gone = {notefmt.tag_key(n) for n in remove}
+    `tags:`. Added tags it already has, anywhere, are left alone. Every
+    top-level `tags:` and `tag:` key (as parse_frontmatter reads them) is
+    replaced by one `tags:` block list where the first one was; the rest
+    of the text is untouched. A tag removed from the frontmatter is also
+    taken out of the body where it's written as a #tag. Frontmatter this
+    can't read safely gets added tags at the end of the body instead."""
+    gone = {_remove_key(n) for n in remove}
     block, _ = notefmt.split_frontmatter(text)
     parsed = notefmt.parse(text)
     have = {notefmt.tag_key(t.name) for t in parsed.tags}
@@ -158,39 +177,46 @@ def retag(text: str, *, add: Iterable[str] = (), remove: Iterable[str] = ()) -> 
     if gone:
         text = _remove_body_tags(text, gone)
         block, _ = notefmt.split_frontmatter(text)
+    # New lines end the way the note's first line does; a BOM stays first.
+    eol = "\r\n" if text.split("\n", 1)[0].endswith("\r") and "\n" in text else "\n"
+    bom = notefmt._BOM if text.startswith(notefmt._BOM) else ""
     if block is None:
         if not added:
             return text
-        return "---\ntags:\n" + "".join(f"  - {n}\n" for n in added) + "---\n" + text
+        lines = ["---", "tags:", *(f"  - {_yaml_item(n)}" for n in added), "---"]
+        return bom + "".join(line + eol for line in lines) + text[len(bom) :]
     frontmatter, valid = notefmt.parse_frontmatter(block)
     if not valid:
         if not added:
             return text
-        return text.rstrip("\n") + "\n\n" + " ".join(f"#{n}" for n in added) + "\n"
+        return text.rstrip("\r\n") + eol + eol + " ".join(f"#{n}" for n in added) + eol
     listed = notefmt.frontmatter_tags(frontmatter)
     current = [n for n in listed if notefmt.tag_key(n) not in gone]
     if not added and len(current) == len(listed):
         return text
     wanted = current + added
-    lines = block.splitlines(keepends=True)
-    at = next((i for i, line in enumerate(lines) if _TAGS_KEY.match(line)), None)
-    if at is None:
+    # Lines split on \n only, like notefmt; the block ends with one, so the
+    # last piece is empty.
+    rows = block.split("\n")
+    if rows[-1] == "":
+        rows.pop()
+    spans = [(s, e) for key, s, e in notefmt.frontmatter_keys(block) if _tags_key(key)]
+    if not spans:
         if not added:
             return text
-        at = end = len(lines)
+        at = len(rows)
     else:
-        end = at + 1
-        while end < len(lines) and lines[end].strip() and lines[end][0] in " \t-":
-            end += 1
-    if lines and not lines[-1].endswith("\n"):
-        lines[-1] += "\n"
-    new = ["tags:\n", *(f"  - {n}\n" for n in wanted)] if wanted else []
-    kept = "".join(lines[:at] + new + lines[end:])
+        at = spans[0][0]
+    dropped = {i for s, e in spans for i in range(s, e)}
+    cr = eol[:-1]  # rows split on \n keep their \r
+    new = [f"tags:{cr}", *(f"  - {_yaml_item(n)}{cr}" for n in wanted)] if wanted else []
+    rows = rows[:at] + new + [row for i, row in enumerate(rows) if i >= at and i not in dropped]
+    kept = "".join(row + "\n" for row in rows)
     start = text.index("\n") + 1  # after the opening ---
     if not kept.strip():
         # Nothing left in the frontmatter: drop the block.
         _, body_start = notefmt.split_frontmatter(text)
-        return text[body_start:]
+        return bom + text[body_start:]
     return text[:start] + kept + text[start + len(block) :]
 
 

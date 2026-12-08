@@ -149,5 +149,26 @@
     ],
     "item_note": false,
     "excluded": false
+  },
+  {
+    "kind": "note",
+    "name": "2026-11-07.MD",
+    "tags": [],
+    "item_note": false,
+    "excluded": true
+  },
+  {
+    "kind": "note",
+    "name": "Dreams 2026-11-07.Md",
+    "tags": [],
+    "item_note": false,
+    "excluded": true
+  },
+  {
+    "kind": "note",
+    "name": "٢٠٢٦-١١-٠٧.md",
+    "tags": [],
+    "item_note": false,
+    "excluded": false
   }
 ]

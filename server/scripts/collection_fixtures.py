@@ -29,7 +29,7 @@ def retag_case(case: dict) -> dict:
     from apps.files import notefmt, notes, tags
 
     result = tags.retag(case["text"], add=case.get("add", []), remove=case.get("remove", []))
-    frontmatter, _ = notefmt.parse_frontmatter(notefmt.split_frontmatter(case["text"])[0] or "")
+    frontmatter, valid = notefmt.parse_frontmatter(notefmt.split_frontmatter(case["text"])[0] or "")
     return {
         "name": case["name"],
         "text": case["text"],
@@ -37,6 +37,8 @@ def retag_case(case: dict) -> dict:
         "remove": case.get("remove", []),
         "result": result,
         "item_note": notes.LIST_KEY in frontmatter,
+        "frontmatter_valid": valid,
+        "frontmatter_tags": notefmt.frontmatter_tags(frontmatter),
     }
 
 

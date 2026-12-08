@@ -92,3 +92,17 @@ def test_others_cant_file_into_my_collection_and_next_stays_local(client, aaron,
     mine = editing.create_note(aaron, "Mine", "x\n").file
     r = client.post("/collections/file", {"collection": str(vfit.id), "files": [str(mine.id)], "next": "https://evil.example/"})
     assert r["Location"] == "/inbox/"
+
+
+def test_the_sidebar_counts_the_inbox_without_loading_it(me, aaron, monkeypatch):
+    collections.create_collection(aaron, tag="vfitness", name="vFitness")
+    editing.create_note(aaron, "Garden plan", "Tomatoes\n")
+    editing.create_note(aaron, "Pond", "Fish\n")
+
+    def boom(user):
+        raise AssertionError("the sidebar loaded the whole Inbox")
+
+    monkeypatch.setattr(collections, "unfiled", boom)
+    side = me.get("/notes/").content.decode()
+    link = side.split('href="/inbox/"')[1].split("</a>")[0]
+    assert '<span class="frame-count">2</span>' in link

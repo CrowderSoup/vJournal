@@ -61,7 +61,10 @@ stream continues. Timed-out queue entries are discarded before later dispatch.
   with non-cooperating external filesystem writers remains (see RECOVERY.md).
 - `retag_note` adds tags to, or removes them from, a note's own text and saves it from
   the exact bytes it read (vj-model `retag`, the server's `tags.retag`), so filing a
-  note into or out of a collection works offline. An edit in between yields 409.
+  note into or out of a collection works offline. An edit in between yields 409. A tag
+  it can't take out safely (frontmatter the server can't rewrite) yields 422, changing
+  nothing. Frontmatter outside strict YAML that the server reads is filed as it is
+  there, not refused as `write_note` refuses it.
 - A timeout can have an uncertain outcome: re-read before retrying, retaining the
   unsaved editor buffer. Successful save returns the new hash and exact content.
 - Search uses local SQLite FTS5 query syntax (invalid syntax422). Search hits carry `item_note` for a note on a list item

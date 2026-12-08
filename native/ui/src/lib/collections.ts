@@ -771,7 +771,7 @@ export function inboxExcluded(
   if (kind !== 'note' && kind !== 'list') return true;
   if (name.startsWith('_')) return true;
   if (kind === 'note') {
-    const stem = name.replace(/\.md$/, '');
+    const stem = name.replace(/\.md$/i, '');
     if (DAILY_NAME.test(stem) || DREAMS_NAME.test(stem)) return true;
     if (itemNote) return true;
   }
@@ -796,6 +796,9 @@ export function unfiledEntries(
   return entries
     .filter((e) => {
       if (e.role !== 'owner' || e.path.startsWith('Shared/')) return false;
+      // An evicted note's tags are in its text, which isn't here: it can't
+      // be told apart from an unfiled one, so it waits until it's back.
+      if (e.kind === 'note' && !e.local) return false;
       const hit = hitsById.get(e.id);
       const tags = hit?.tags ?? [];
       const name = e.path.split('/').at(-1)!;

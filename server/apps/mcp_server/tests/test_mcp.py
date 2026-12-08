@@ -653,3 +653,14 @@ def test_inbox_and_filing_through_mcp(aaron, avery, connect):
     assert "vfitness" not in mine.call("read_note", note="Plan B")["tags"]
     mine.call("add_to_collection", files=["Plan B"], collection="vFitness", confirm_share=True)
     assert "vfitness" in mine.call("read_note", note="Plan B")["tags"]
+
+
+def test_share_confirmation_names_the_collection_that_shares(aaron, avery, connect):
+    mine = connect(aaron)
+    mine.call("create_collection", tag="vfitness", name="vFitness")
+    mine.call("create_collection", tag="vfitness/ops", name="Ops runbooks")
+    mine.call("share_collection", collection="Ops runbooks", username="avery", role="read")
+    mine.call("create_note", path="Plan", text="P")
+    with pytest.raises(McpError, match=r"Ops runbooks is shared with") as exc:
+        mine.call("add_to_collection", files=["Plan"], collection="vFitness", section="ops")
+    assert "vFitness is" not in str(exc.value)

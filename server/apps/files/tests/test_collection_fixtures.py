@@ -7,7 +7,7 @@ import json
 
 import pytest
 
-from scripts import collection_fixtures
+from scripts import collection_fixtures, pyunicode_tables
 
 
 @pytest.mark.skipif(
@@ -19,3 +19,9 @@ def test_native_filing_fixtures_match_the_server(path, render):
     current = path.read_text()
     assert json.loads(current), "no fixtures"
     assert render(json.loads(current)) == current, "run `uv run python scripts/collection_fixtures.py`"
+
+
+@pytest.mark.skipif(not pyunicode_tables.TABLES.exists(), reason="the native app is not in this checkout")
+def test_native_unicode_tables_match_this_python():
+    """The native app keys tags with this Python's casefold() and isdigit()."""
+    assert pyunicode_tables.TABLES.read_text() == pyunicode_tables.render(), "run `uv run python scripts/pyunicode_tables.py`"

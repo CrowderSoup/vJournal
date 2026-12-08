@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError
-from django.db.models import F, Q
+from django.db.models import Exists, F, OuterRef, Q
 
 from . import listfmt, notefmt, notes, permissions, search as note_search, sharing
 from . import tags as file_tags
@@ -794,10 +794,17 @@ def serialize_collection(entry: CollectionEntry) -> dict:
 INBOX_KINDS = (File.Kind.NOTE, File.Kind.LIST)
 # A daily note is named by its date (DAILY_NOTES_FORMAT, 2026-11-07); Dreams
 # notes are "Dreams 2026-11-07" (apps.files.importing).
-_DAILY_NAME = re.compile(r"\d{4}-\d{2}-\d{2}")
-_DREAMS_NAME = re.compile(r"dreams \d{4}-\d{2}-\d{2}", re.IGNORECASE)
+_DAILY_NAME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_DREAMS_NAME = re.compile(r"dreams [0-9]{4}-[0-9]{2}-[0-9]{2}", re.IGNORECASE)
+# The same two, for the database, with the note's .md in any case.
+_DAILY_NAME_SQL = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}(\.md)?$"
+_DREAMS_NAME_SQL = r"^dreams [0-9]{4}-[0-9]{2}-[0-9]{2}(\.md)?$"
 # Tags that mark a note as a tool's own, not something to file.
 _INBOX_SKIP_TAGS = ("template", "agent-memory")
+
+
+def _note_stem(name: str) -> str:
+    return name[:-3] if name.lower().endswith(".md") else name
 
 
 def inbox_excluded(kind: str, name: str, tag_keys: Iterable[str], item_note: bool) -> bool:
@@ -810,7 +817,7 @@ def inbox_excluded(kind: str, name: str, tag_keys: Iterable[str], item_note: boo
     if name.startswith("_"):
         return True
     if kind == File.Kind.NOTE:
-        stem = name.removesuffix(".md")
+        stem = _note_stem(name)
         if _DAILY_NAME.fullmatch(stem) or _DREAMS_NAME.fullmatch(stem):
             return True
         if item_note:
@@ -830,38 +837,56 @@ class InboxItem:
     updated_at: object
 
 
+def _tag_q(keys: Iterable[str]) -> Q:
+    """Tag rows whose key is one of `keys` or under one (matches_tag)."""
+    q = Q(pk__in=[])
+    for key in keys:
+        q |= Q(key=key) | Q(key__startswith=key + "/")
+    return q
+
+
+def _unfiled_queryset(principal):
+    """inbox_excluded and "in none of their collections", as one query."""
+    coll_keys = Collection.objects.filter(owner=principal).values_list("tag_key", flat=True)
+    out_tags = _tag_q([*coll_keys, *_INBOX_SKIP_TAGS])
+    note = Q(kind=File.Kind.NOTE)
+    return (
+        File.objects.filter(owner=principal, kind__in=INBOX_KINDS, deleted_at__isnull=True, folder__isnull=True)
+        .exclude(name__startswith="_")
+        .exclude(note & (Q(name__iregex=_DAILY_NAME_SQL) | Q(name__iregex=_DREAMS_NAME_SQL)))
+        .exclude(note & Q(note_meta__frontmatter__has_key=notes.LIST_KEY))
+        .exclude(Exists(Tag.objects.filter(out_tags, file=OuterRef("pk"))))
+    )
+
+
+def unfiled_count(user) -> int:
+    """How many things are in the Inbox, without loading them."""
+    return _unfiled_queryset(permissions._principal(user)).count()
+
+
 def unfiled(user) -> list[InboxItem]:
     """The Inbox: `user`'s own live notes and lists that are in none of
     their collections (archived ones included: an archived collection still
     holds its notes), newest change first. Files in a shared folder are
     left out, as they already live somewhere."""
-    principal = permissions._principal(user)
-    files = list(
-        File.objects.filter(
-            owner=principal, kind__in=INBOX_KINDS, deleted_at__isnull=True, folder__isnull=True
-        ).order_by("-updated_at", "name")
-    )
+    files = list(_unfiled_queryset(permissions._principal(user)).order_by("-updated_at", "name"))
     if not files:
         return []
     ids = [f.pk for f in files]
-    tag_rows: dict = {}
-    for fid, name, key in Tag.objects.filter(file_id__in=ids).order_by("key").values_list("file_id", "name", "key"):
-        tag_rows.setdefault(fid, []).append((name, key))
-    fms = dict(NoteMeta.objects.filter(file_id__in=ids).values_list("file_id", "frontmatter"))
-    coll_keys = list(Collection.objects.filter(owner=principal).values_list("tag_key", flat=True))
-    out = []
-    for f in files:
-        ftags = tag_rows.get(f.pk, [])
-        keys = [k for _, k in ftags]
-        fm = fms.get(f.pk) or {}
-        item_note = f.kind == File.Kind.NOTE and notes.LIST_KEY in fm
-        if inbox_excluded(f.kind, f.name, keys, item_note):
-            continue
-        if any(matches_tag(k, ck) for k in keys for ck in coll_keys):
-            continue
-        title = note_title(f, fm) if f.kind == File.Kind.NOTE else f.name.removesuffix(".list")
-        out.append(InboxItem(file=f, title=title, tags=[n for n, _ in ftags], updated_at=f.updated_at))
-    return out
+    tag_names: dict = {}
+    for fid, name in Tag.objects.filter(file_id__in=ids).order_by("key").values_list("file_id", "name"):
+        tag_names.setdefault(fid, []).append(name)
+    note_ids = [f.pk for f in files if f.kind == File.Kind.NOTE]
+    fms = dict(NoteMeta.objects.filter(file_id__in=note_ids).values_list("file_id", "frontmatter"))
+    return [
+        InboxItem(
+            file=f,
+            title=note_title(f, fms.get(f.pk) or {}) if f.kind == File.Kind.NOTE else f.name.removesuffix(".list"),
+            tags=tag_names.get(f.pk, []),
+            updated_at=f.updated_at,
+        )
+        for f in files
+    ]
 
 
 class ShareConfirmationNeeded(Exception):
@@ -887,15 +912,30 @@ def _owned_collection(user, collection: Collection) -> Collection:
 
 
 def _filing_files(user, collection: Collection, files: Iterable[File]) -> list[File]:
-    out = []
+    out: dict = {}
     for f in files:
+        if f.pk in out:
+            continue
         if f.is_deleted:
             raise ValidationError(f"{f.name} is deleted.")
         if f.owner_id != collection.owner_id:
             raise ValidationError(f"{f.name} isn't yours, so it can't be in your collection.")
         if not permissions.can_edit(user, f):
             raise PermissionDenied(f"You can't edit {f.name}.")
-        out.append(f)
+        out[f.pk] = f
+    return list(out.values())
+
+
+def _lock(files: list[File]) -> list[File]:
+    """The files again, locked for this transaction (in id order, so two
+    filings can't deadlock), and still live."""
+    locked = {f.pk: f for f in File.objects.select_for_update(of=("self",)).filter(pk__in=[f.pk for f in files]).order_by("pk")}
+    out = []
+    for f in files:
+        current = locked.get(f.pk)
+        if current is None or current.is_deleted:
+            raise ValidationError(f"{f.name} is deleted.")
+        out.append(current)
     return out
 
 
@@ -940,29 +980,31 @@ def add_to_collection(
             return key in keys
         return any(matches_tag(k, collection.tag_key) for k in keys)
 
-    if not confirm_share:
-        triggered: dict = {}
-        for f in files:
-            keys = _current_keys(f)
-            if not already(keys):
-                for c in newly_shared_collections(collection.owner, keys, keys | {key}):
-                    triggered.setdefault(c["id"], c)
-        if triggered:
-            raise ShareConfirmationNeeded(list(triggered.values()))
     results = []
     with sync_atomic():
+        # Everything is decided after locking, so a share or a tag added
+        # meanwhile is seen. Raising rolls the whole filing back.
+        files = _lock(files)
+        current = {f.pk: _current_keys(f) for f in files}
+        if not confirm_share:
+            triggered: dict = {}
+            for f in files:
+                keys = current[f.pk]
+                if not already(keys):
+                    for c in newly_shared_collections(collection.owner, keys, keys | {key}):
+                        triggered.setdefault(c["id"], c)
+            if triggered:
+                raise ShareConfirmationNeeded(list(triggered.values()))
         for f in files:
-            if already(_current_keys(f)):
+            if already(current[f.pk]):
                 results.append(FilingResult(file=f, changed=False, note="already in it"))
                 continue
             if f.kind == File.Kind.NOTE:
-                locked = File.objects.select_for_update(of=("self",)).get(pk=f.pk)
-                text = _read_text(locked)
-                new = file_tags.retag(text, add=[tag])
-                notes.write_file(f.pk, new.encode(), author=user, ops=[{"op": "file_in", "tags": [tag]}])
+                new = file_tags.retag(_read_text(f), add=[tag])
+                changed = notes.write_file(f.pk, new.encode(), author=user, ops=[{"op": "file_in", "tags": [tag]}]).changed
             else:
-                file_tags.add(f, [tag])
-            results.append(FilingResult(file=f, changed=True))
+                changed = bool(file_tags.add(f, [tag]))
+            results.append(FilingResult(file=f, changed=changed, note="" if changed else "already in it"))
         if any(r.changed and r.file.kind == File.Kind.NOTE for r in results):
             notes.resolve_links(collection.owner)
     return results
@@ -977,48 +1019,44 @@ def remove_from_collection(user, collection: Collection, files: Iterable[File]) 
     nothing."""
     _owned_collection(user, collection)
     files = _filing_files(user, collection, files)
-    plan = []
-    for f in files:
-        names = [
-            n for n, k in Tag.objects.filter(file=f).values_list("name", "key") if matches_tag(k, collection.tag_key)
-        ]
-        if f.kind == File.Kind.NOTE:
-            if names:
-                text = _read_text(f)
-                new = file_tags.retag(text, remove=names)
-                left = [t.name for t in notefmt.parse(new).tags if matches_tag(notefmt.tag_key(t.name), collection.tag_key)]
+    results = []
+    with sync_atomic():
+        # Read and checked after locking; raising rolls everything back.
+        for f in _lock(files):
+            if f.kind == File.Kind.NOTE:
+                names = [
+                    n
+                    for n, k in Tag.objects.filter(file=f).values_list("name", "key")
+                    if matches_tag(k, collection.tag_key)
+                ]
+                if not names:
+                    results.append(FilingResult(file=f, changed=False, note="not in it"))
+                    continue
+                new = file_tags.retag(_read_text(f), remove=names)
+                left = [t.name for t in notefmt.parse(new).tags if matches_tag(t.key, collection.tag_key)]
                 if left:
                     raise ValidationError(
                         f"Couldn't take #{left[0]} out of {f.name} safely. Edit the note to remove it."
                     )
-            plan.append((f, names))
-        else:
-            stored = [
-                n
-                for n, k in Tag.objects.filter(file=f, stored=True).values_list("name", "key")
-                if matches_tag(k, collection.tag_key)
-            ]
-            if f.kind == File.Kind.ATTACHMENT and not stored:
-                _, _, att_ids = _file_ids_for_collection(collection)
-                if f.pk in att_ids:
-                    raise ValidationError(
-                        f"{f.name} is in {collection.name} because a note in it embeds it. Take it out of that note instead."
-                    )
-            plan.append((f, stored))
-    results = []
-    with sync_atomic():
-        for f, names in plan:
-            if not names:
-                results.append(FilingResult(file=f, changed=False, note="not in it"))
-                continue
-            if f.kind == File.Kind.NOTE:
-                locked = File.objects.select_for_update(of=("self",)).get(pk=f.pk)
-                text = _read_text(locked)
-                new = file_tags.retag(text, remove=names)
-                notes.write_file(f.pk, new.encode(), author=user, ops=[{"op": "file_out", "tags": names}])
+                changed = notes.write_file(f.pk, new.encode(), author=user, ops=[{"op": "file_out", "tags": names}]).changed
             else:
-                file_tags.remove(f, names)
-            results.append(FilingResult(file=f, changed=True))
+                stored = [
+                    n
+                    for n, k in Tag.objects.filter(file=f, stored=True).values_list("name", "key")
+                    if matches_tag(k, collection.tag_key)
+                ]
+                if not stored:
+                    if f.kind == File.Kind.ATTACHMENT:
+                        _, _, att_ids = _file_ids_for_collection(collection)
+                        if f.pk in att_ids:
+                            raise ValidationError(
+                                f"{f.name} is in {collection.name} because a note in it embeds it. "
+                                "Take it out of that note instead."
+                            )
+                    results.append(FilingResult(file=f, changed=False, note="not in it"))
+                    continue
+                changed = bool(file_tags.remove(f, stored))
+            results.append(FilingResult(file=f, changed=changed, note="" if changed else "not in it"))
         if any(r.changed and r.file.kind == File.Kind.NOTE for r in results):
             notes.resolve_links(collection.owner)
     return results

@@ -141,7 +141,7 @@ class Shell:
         principal = permissions._principal(self.user)
         if not any(e.collection.owner_id == principal.pk for e in self._collection_entries):
             return None
-        count = len(collections.unfiled(self.user))
+        count = collections.unfiled_count(self.user)
         return NavItem(
             name="Inbox",
             url="/inbox/",

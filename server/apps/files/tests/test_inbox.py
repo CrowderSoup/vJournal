@@ -55,9 +55,15 @@ def test_inbox_is_unfiled_notes_and_lists_minus_what_never_belongs(aaron, avery)
     notes.create_file(aaron, None, "route.png", b"\x89PNG", author=aaron, ops=[{"op": "import"}])
     editing.create_note(avery, "Avery's note", "Hello\n")
 
-    assert titles(aaron) == ["Camping trip", "Garden plan"]
+    editing.create_note(aaron, "2026-12-02.MD", "Daily, shouted\n")
+    editing.create_note(aaron, "٢٠٢٦-١٢-٠١", "Not a date the app writes\n")
+
+    assert titles(aaron) == ["Camping trip", "Garden plan", "٢٠٢٦-١٢-٠١"]
     assert [i.file.pk for i in collections.unfiled(aaron) if i.file.kind == "list"] == [trip.pk]
     assert titles(avery) == ["Avery's note"]
+    # The sidebar's count is the same query, counted.
+    assert collections.unfiled_count(aaron) == 3
+    assert collections.unfiled_count(avery) == 1
 
 
 @pytest.mark.parametrize(
@@ -65,6 +71,8 @@ def test_inbox_is_unfiled_notes_and_lists_minus_what_never_belongs(aaron, avery)
     [
         ("note", "Garden plan.md", [], False, False),
         ("note", "2026-11-07.md", [], False, True),
+        ("note", "2026-11-07.MD", [], False, True),
+        ("note", "٢٠٢٦-١١-٠٧.md", [], False, False),
         ("note", "2026-11-07 retro.md", [], False, False),
         ("note", "Dreams 2026-11-07.md", [], False, True),
         ("note", "Plan.md", ["template"], False, True),
@@ -146,3 +154,64 @@ def test_filing_into_a_shared_collection_asks_first(aaron, avery):
     collections.add_to_collection(aaron, vfit, [plan], confirm_share=True)
     assert "vfitness" in text(plan)
     assert permissions.can_read(avery, plan)
+
+
+def test_filing_twice_in_one_call_files_once(aaron):
+    vfit = collections.create_collection(aaron, tag="vfitness", name="vFitness")
+    plan = editing.create_note(aaron, "Plan", "Body\n").file
+    results = collections.add_to_collection(aaron, vfit, [plan, plan])
+    assert [r.changed for r in results] == [True]
+    assert text(plan) == "---\ntags:\n  - vfitness\n---\nBody\n"
+    assert len(collections.remove_from_collection(aaron, vfit, [plan, plan])) == 1
+    assert text(plan) == "Body\n"
+
+
+def test_a_file_deleted_before_the_lock_is_refused(aaron):
+    from django.utils import timezone
+
+    vfit = collections.create_collection(aaron, tag="vfitness", name="vFitness")
+    plan = editing.create_note(aaron, "Plan", "Body\n").file
+    File.objects.filter(pk=plan.pk).update(deleted_at=timezone.now())  # `plan` still looks live
+    with pytest.raises(ValidationError, match="deleted"):
+        collections.add_to_collection(aaron, vfit, [plan])
+
+
+def test_a_note_that_cant_be_taken_out_changes_nothing(aaron):
+    vfit = collections.create_collection(aaron, tag="vfitness", name="vFitness")
+    lst = services.create_list(aaron, "Checklist").file
+    tags.add(lst, ["vfitness"])
+    # A column-0 comment inside the list: frontmatter the server can't
+    # rewrite safely, so the tag would stay.
+    odd = editing.create_note(aaron, "Odd", "---\ntags:\n  - vfitness\n# why\n  - b\n---\nBody\n").file
+    with pytest.raises(ValidationError, match="safely"):
+        collections.remove_from_collection(aaron, vfit, [lst, odd])
+    assert tags.stored(lst) == ["vfitness"]  # rolled back with the rest
+    assert "vfitness" in text(odd)
+
+
+@pytest.mark.parametrize(
+    ("before", "add", "remove", "after"),
+    [
+        # Blank lines in the list: nothing left behind.
+        ("---\ntags:\n  - a\n\n  - b\ntitle: x\n---\nB\n", [], ["a", "b"], "---\ntitle: x\n---\nB\n"),
+        # A flow list over several lines is one value.
+        ("---\ntags: [\n  a,\n  b\n  ]\n---\nB\n", [], ["a"], "---\ntags:\n  - b\n---\nB\n"),
+        # A quoted key is the same key.
+        ('---\n"tags": [a]\n---\nB\n', ["c"], [], "---\ntags:\n  - a\n  - c\n---\nB\n"),
+        # tag: and tags: both, merged where the first was.
+        ("---\ntag: a\nt: 1\ntags: b\n---\nB\n", [], ["a"], "---\ntags:\n  - b\nt: 1\n---\nB\n"),
+        # Names YAML would read as something else are quoted.
+        ("B\n", ["-", "true"], [], '---\ntags:\n  - "-"\n  - "true"\n---\nB\n'),
+        # A frontmatter tag no #tag could be still comes out.
+        ("---\ntags: [v1.0, x]\n---\nB\n", [], ["v1.0"], "---\ntags:\n  - x\n---\nB\n"),
+        # Only \n splits lines.
+        ("---\nt: a\u2028b\n---\nB\n", ["c"], [], "---\nt: a\u2028b\ntags:\n  - c\n---\nB\n"),
+    ],
+)
+def test_retag_keeps_frontmatter_valid(before, add, remove, after):
+    from apps.files import notefmt
+
+    result = tags.retag(before, add=add, remove=remove)
+    assert result == after
+    block, _ = notefmt.split_frontmatter(result)
+    assert block is None or notefmt.parse_frontmatter(block)[1]
