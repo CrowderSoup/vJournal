@@ -940,7 +940,8 @@ def drop_collection_prefix(user, collection: str, apply: bool = False, prefix: s
     and lists link to it, and why any are skipped (a name you already use).
     With `apply=True` it renames them and rewrites every [[link]] to them
     in your notes and list items; if a link can't be kept, nothing changes.
-    Show the person the preview before applying."""
+    Only the collection's owner can apply it, not an agent working for them:
+    show the person the preview and let them apply it."""
     from apps.files import renaming
 
     coll = collections.resolve_collection(user, collection).collection

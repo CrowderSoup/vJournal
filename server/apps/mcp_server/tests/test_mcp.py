@@ -687,3 +687,19 @@ def test_drop_collection_prefix_through_mcp(aaron, connect):
     assert done["applied"] is True and done["hide_prefix"] == "vFitness - "  # code was skipped
     assert mine.call("read_note", note="Index")["text"] == "[[spec-ops]]"
     assert mine.call("read_note", note="spec-ops")["text"].startswith("---")
+
+
+def test_an_agent_cant_drop_a_collection_prefix(aaron, connect):
+    from apps.users.agents import create_agent
+
+    mine = connect(aaron)
+    mine.call("create_collection", tag="vfitness", name="vFitness", hide_prefix="vFitness - ")
+    mine.call("create_note", path="vFitness - spec", text="Spec", collection="vFitness")
+    agent, _ = create_agent(parent=aaron, name="vHub")
+    theirs = connect(agent)
+    preview = theirs.call("drop_collection_prefix", collection="vFitness")
+    assert [r["to"] for r in preview["renames"]] == ["spec"]
+    with pytest.raises(McpError, match="owner"):
+        theirs.call("drop_collection_prefix", collection="vFitness", apply=True)
+    assert mine.call("read_note", note="vFitness - spec")["text"].endswith("Spec")
+    assert mine.call("list_collections")["collections"][0]["hide_prefix"] == "vFitness - "

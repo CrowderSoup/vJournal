@@ -16,11 +16,13 @@ unique per person, so a new name someone else of the owner's files already
 has is skipped, never numbered.
 
 Only notes are renamed, and only their file names: a frontmatter `title:` or
-a heading in the text stays as written.
+a heading in the text stays as written. Only the collection's owner can do
+it, not an agent working for them: renaming is owner-only (permissions).
 """
 
 from __future__ import annotations
 
+import unicodedata
 from collections import Counter
 from dataclasses import dataclass
 
@@ -52,11 +54,33 @@ class Rename:
     def as_dict(self) -> dict:
         return {
             "id": str(self.file.pk),
-            "from": self.old_name.removesuffix(SUFFIX),
-            "to": self.new_name.removesuffix(SUFFIX),
+            "from": _stem(self.old_name),
+            "to": _stem(self.new_name),
             "linked_from": self.linked_from,
             **({"skipped": self.problem} if self.problem else {}),
         }
+
+
+def _stem(name: str) -> str:
+    """A note's name without its .md, in any case."""
+    return name[: -len(SUFFIX)] if name.lower().endswith(SUFFIX) else name
+
+
+def _fold(text: str) -> str:
+    return unicodedata.normalize("NFC", text).casefold()
+
+
+def _after_prefix(name: str, prefix: str) -> str | None:
+    """`name` past `prefix`, matched ignoring case and Unicode form, or None.
+    Walks the name itself, so a prefix whose case-folded form is a different
+    length ("STRASSE" for "Straße") cuts at the right place."""
+    wanted = _fold(prefix)
+    for i in range(1, len(name) + 1):
+        if i < len(name) and unicodedata.combining(name[i]):
+            continue  # don't cut a letter from its accent
+        if _fold(name[:i]) == wanted:
+            return name[i:]
+    return None
 
 
 def _prefix(collection: Collection, prefix: str | None) -> str:
@@ -72,23 +96,38 @@ def plan(user, collection: Collection, prefix: str | None = None) -> list[Rename
     collection whose name starts with the prefix, ignoring case."""
     if collection.owner_id != permissions._principal(user).pk:
         raise PermissionDenied("Only the collection's owner can rename its notes.")
+    out = _plan(collection, prefix)
+    counts = _linked_from([r.file.pk for r in out], collection.owner)
+    for r in out:
+        r.linked_from = counts.get(r.file.pk, 0)
+    return out
+
+
+def _plan(collection: Collection, prefix: str | None) -> list[Rename]:
     prefix = _prefix(collection, prefix)
     note_ids, _, _ = collections._file_ids_for_collection(collection)
     files = list(
         File.objects.filter(pk__in=note_ids, kind=File.Kind.NOTE, deleted_at__isnull=True).order_by("name")
     )
-    folded = prefix.casefold()
     out: list[Rename] = []
     for f in files:
-        if not f.name.casefold().startswith(folded):
-            continue
-        new = f.name[len(prefix) :].lstrip()
-        out.append(Rename(file=f, old_name=f.name, new_name=new))
-    wanted = Counter(names.key(r.new_name) for r in out)
-    renaming = {r.file.pk for r in out}
+        rest = _after_prefix(f.name, prefix)
+        if rest is not None:
+            out.append(Rename(file=f, old_name=f.name, new_name=rest.lstrip()))
+    if not out:
+        return out
     owner = collection.owner
+    everyone = list(File.objects.filter(owner=owner, deleted_at__isnull=True).only("id", "name", "folder", "kind"))
+    holders: dict = {}
+    for f in everyone:
+        holders.setdefault(names.key(f.name), set()).add(f.pk)
+
+    def taken(name: str, moving=()) -> bool:
+        return bool(holders.get(names.key(name), set()) - set(moving))
+
+    wanted = Counter(names.key(r.new_name) for r in out)
     for r in out:
-        stem = r.new_name.removesuffix(SUFFIX)
+        stem = _stem(r.new_name)
         if not stem.strip():
             r.problem = "nothing is left once the prefix is gone"
             continue
@@ -99,40 +138,75 @@ def plan(user, collection: Collection, prefix: str | None = None) -> list[Rename
             continue
         if wanted[names.key(r.new_name)] > 1:
             r.problem = f"more than one note would be called {stem}"
-        elif _taken_by_other(owner, r.new_name, renaming):
-            r.problem = f"you already have a note called {stem}"
-        elif names.is_taken(owner, stem + notes.LIST_SUFFIX):
+        elif taken(stem + notes.LIST_SUFFIX):
             r.problem = f"a list is called {stem}, and [[{stem}]] links to it would change"
-    counts = _linked_from([r.file.pk for r in out], owner)
-    for r in out:
-        r.linked_from = counts.get(r.file.pk, 0)
+        elif taken(stem):
+            r.problem = f"a file is called {stem}, and [[{stem}]] links to it would change"
+
+    # A name is free only if what holds it now moves too, and a note that's
+    # skipped keeps its name: so skip until nothing more is, then check
+    # that no link which doesn't name a renamed note would start finding one.
+    folders = notes.folder_paths(Folder.objects.filter(owner=owner))
+    links = [
+        (notes.file_path(source, folders), target_path, target_id)
+        for source, target_path, target_id in (
+            (File(name=n, folder_id=folder), t, target)
+            for n, folder, t, target in Link.objects.filter(
+                source__owner=owner, source__deleted_at__isnull=True
+            ).values_list("source__name", "source__folder_id", "target_path", "target_id")
+        )
+        if target_path
+    ]
+    while True:
+        moving = {r.file.pk: r for r in out if r.ok}
+        if not moving:
+            break
+        skipped = False
+        for r in moving.values():
+            if taken(r.new_name, moving):
+                r.problem = f"you already have a note called {_stem(r.new_name)}"
+                skipped = True
+        if skipped:
+            continue
+        after = notes.LinkResolver(
+            [
+                (f, notes.file_path(File(name=moving[f.pk].new_name if f.pk in moving else f.name, folder_id=f.folder_id), folders))
+                for f in everyone
+            ]
+        )
+        for source_path, target_path, target_id in links:
+            if target_id in moving:
+                continue  # rewritten to the new name
+            found = after.resolve(target_path, source_path)
+            if found is None or found.pk not in moving or not moving[found.pk].ok:
+                continue
+            moving[found.pk].problem = (
+                f"[[{target_path}]] in {source_path} finds nothing now, and would find this note"
+                if target_id is None
+                else f"[[{target_path}]] in {source_path} would find this note instead"
+            )
+            skipped = True
+        if not skipped:
+            break
     return out
 
 
-def _taken_by_other(owner, name: str, renaming: set) -> bool:
-    """Taken by a live file that isn't itself being renamed away from it."""
-    wanted = names.key(name)
-    return any(
-        names.key(found) == wanted
-        for pk, found in File.objects.filter(owner=owner, deleted_at__isnull=True).values_list("pk", "name")
-        if pk not in renaming
-    )
-
-
 def _linked_from(ids, owner) -> dict:
-    """{note id: how many other notes and lists link to it}."""
+    """{note id: how many other live notes and lists link to it}."""
     out: Counter = Counter()
     for target, source in (
-        Link.objects.filter(target_id__in=ids, source__owner=owner)
-        .exclude(source_id__in=ids)
+        Link.objects.filter(target_id__in=ids, source__owner=owner, source__deleted_at__isnull=True)
         .order_by()
         .values_list("target_id", "source_id")
         .distinct()
     ):
-        out[target] += 1
-    lists = _list_links(owner, notes.LinkResolver.for_owner(owner))
+        if source != target:
+            out[target] += 1
+    wanted = set(ids)
+    folders = notes.folder_paths(Folder.objects.filter(owner=owner))
+    lists = _list_links(_read_lists(owner), folders, notes.LinkResolver.for_owner(owner, folders))
     for links in lists.values():
-        for target in {t for _, t in links if t in set(ids)}:
+        for target in {t for _, _, t in links if t in wanted}:
             out[target] += 1
     return dict(out)
 
@@ -141,29 +215,37 @@ def apply(user, collection: Collection, prefix: str | None = None) -> list[Renam
     """Rename what plan() says can be, rewrite the links to them, and check
     that every link still finds what it found. Raises ValidationError,
     changing nothing, when a link can't be kept. Clears the collection's
-    hide_prefix once none of its notes start with it."""
+    hide_prefix once none of its notes start with it. Owner only: an agent
+    can preview (plan) but not rename."""
+    if collection.owner_id != user.pk:
+        raise PermissionDenied("Only the collection's owner can rename its notes.")
     with sync_atomic():
-        renames = plan(user, collection, prefix)
+        renames = _plan(collection, prefix)
         todo = [r for r in renames if r.ok]
         if not todo:
             return renames
         owner = collection.owner
         folders = notes.folder_paths(Folder.objects.filter(owner=owner))
         resolver = notes.LinkResolver.for_owner(owner, folders)
-        new_stem = {r.file.pk: r.new_name.removesuffix(SUFFIX) for r in todo}
+        new_stem = {r.file.pk: _stem(r.new_name) for r in todo}
 
-        # What every link finds now, to check against afterwards.
+        # What every link finds now, to check against afterwards. Each list
+        # is read once.
         before_notes = _note_targets(owner)
-        before_lists = _list_links(owner, resolver)
+        lists = _read_lists(owner)
+        before_lists = _list_links(lists, folders, resolver)
 
         # Rewrite the links in notes, from the text, as resolve_links reads them.
-        sources = set(
-            Link.objects.filter(target_id__in=new_stem, source__owner=owner).values_list("source_id", flat=True)
+        sources = list(
+            File.objects.filter(
+                pk__in=Link.objects.filter(target_id__in=new_stem, source__owner=owner).values("source_id"),
+                deleted_at__isnull=True,
+            ).select_for_update(of=("self",))
         )
         rewrites: dict = {}
-        for source in File.objects.filter(pk__in=sources, deleted_at__isnull=True).select_for_update(of=("self",)):
+        for source, data in zip(sources, get_store().get_many([s.storage_key for s in sources])):
             try:
-                text = get_store().get(source.storage_key).decode("utf-8")
+                text = data.decode("utf-8")
             except UnicodeDecodeError:
                 raise ValidationError(
                     f"{source.name} links to a note being renamed but isn't text vJournal can rewrite. Nothing was renamed."
@@ -177,12 +259,16 @@ def apply(user, collection: Collection, prefix: str | None = None) -> list[Renam
         for list_id, links in before_lists.items():
             ops = [
                 {"op": "set_note", "id": item_id, "note": _with_stem(note_path, new_stem[target])}
-                for (item_id, note_path), target in zip(_list_items(list_id), [t for _, t in links])
+                for item_id, note_path, target in links
                 if target in new_stem
             ]
             if ops:
                 list_ops[list_id] = ops
 
+        # Every old name goes first, so a rename onto a name another note
+        # is leaving can't collide on the way (as apps.files.normalize).
+        for r in todo:
+            File.objects.filter(pk=r.file.pk).update(name=f".renaming-{r.file.pk}")
         for r in todo:
             f = File.objects.select_for_update(of=("self",)).get(pk=r.file.pk)
             f.name = r.new_name
@@ -190,23 +276,41 @@ def apply(user, collection: Collection, prefix: str | None = None) -> list[Renam
         for source, text in rewrites.values():
             notes.write_file(source.pk, text.encode(), author=user, ops=[{"op": RELINK_OP}])
         for list_id, ops in list_ops.items():
-            services.edit_list(user, list_id, ops)
+            _edit_list(user, lists[list_id][0], ops)
         notes.resolve_links(owner)
 
-        after_resolver = notes.LinkResolver.for_owner(owner)
+        after_resolver = notes.LinkResolver.for_owner(owner, folders)
+        after_lists = {**lists, **_read_lists(owner, list(list_ops))}
         problem = _changed(before_notes, _note_targets(owner)) or _changed_lists(
-            before_lists, _list_links(owner, after_resolver)
+            before_lists, _list_links(after_lists, folders, after_resolver)
         )
         if problem:
             raise ValidationError(f"Renaming would break a link in {problem}. Nothing was renamed.")
 
-        left = [r for r in plan(user, collection, prefix) if r.file.pk not in new_stem]
-        if not left and (prefix is None or prefix == collection.hide_prefix):
-            collection.hide_prefix = ""
-            collection.save(update_fields=["hide_prefix", "updated_at"])
+        if prefix is None or prefix == collection.hide_prefix:
+            value = _prefix(collection, prefix)
+            note_ids, _, _ = collections._file_ids_for_collection(collection)
+            left = File.objects.filter(pk__in=note_ids, kind=File.Kind.NOTE, deleted_at__isnull=True)
+            if not any(_after_prefix(name, value) is not None for name in left.values_list("name", flat=True)):
+                collection.hide_prefix = ""
+                collection.save(update_fields=["hide_prefix", "updated_at"])
     for r in renames:
         r.file.refresh_from_db()
     return renames
+
+
+def _edit_list(user, f: File, ops: list) -> None:
+    """set_note ops on a list, in batches edit_list takes, each from the
+    revision the last one made."""
+    revision = f.revision
+    for at in range(0, len(ops), services.MAX_OPS_PER_EDIT):
+        try:
+            done = services.edit_list(user, f.pk, ops[at : at + services.MAX_OPS_PER_EDIT], base_revision=revision)
+        except listfmt.ListFormatError as exc:
+            raise ValidationError(f"Couldn't update the links in {f.name}: {exc}. Nothing was renamed.") from None
+        except services.Conflict:
+            raise ValidationError(f"{f.name} changed while renaming. Nothing was renamed; try again.") from None
+        revision = done.file.revision
 
 
 def _renamed(source: File, target: str, folders, resolver, new_stem: dict) -> str | None:
@@ -218,15 +322,16 @@ def _renamed(source: File, target: str, folders, resolver, new_stem: dict) -> st
 
 def _with_stem(target: str, stem: str) -> str:
     """`target` naming `stem` instead: its folder part and a .md it had stay."""
-    head, sep, tail = target.rpartition("/")
+    head, sep, tail = target.rstrip("/").rpartition("/")
     suffix = tail[-len(SUFFIX) :] if tail.lower().endswith(SUFFIX) else ""
     return f"{head}{sep}{stem}{suffix}"
 
 
 def relink(text: str, rename) -> str:
     """`text` with each [[link]] and ![[embed]] whose target `rename(target)`
-    gives a new one rewritten to it, keeping its #heading and |alias. Links
-    in code are left alone, as notefmt doesn't read them."""
+    gives a new one rewritten to it, keeping its #heading and |alias (and
+    the \\ before an alias's | in a table). Links in code are left alone, as
+    notefmt doesn't read them."""
     _, body_start = notefmt.split_frontmatter(text)
     masked = notefmt._mask_code(text, body_start)
     out = []
@@ -242,6 +347,8 @@ def relink(text: str, rename) -> str:
         inner = text[inner_start : m.end(2)]
         cut = inner.find("|")
         head = inner if cut == -1 else inner[:cut]
+        if cut != -1 and head.endswith("\\"):  # [[Note\|alias]] in a table
+            head = head[:-1]
         path_part = head.partition("#")[0]
         lead = len(path_part) - len(path_part.lstrip())
         start = inner_start + lead
@@ -263,26 +370,32 @@ def _note_targets(owner) -> dict:
     return out
 
 
-def _list_items(list_id) -> list[tuple[str, str]]:
-    f = File.objects.get(pk=list_id)
-    doc = listfmt.parse(get_store().get(f.storage_key).decode("utf-8", errors="replace"))
-    return [(item.id, item.note) for item in doc.items if item.note]
-
-
-def _list_links(owner, resolver) -> dict:
-    """{list id: [(note path, file id it finds)]} for items with a note link."""
-    folders = notes.folder_paths(Folder.objects.filter(owner=owner))
+def _read_lists(owner, ids: list | None = None) -> dict:
+    """{list id: (File, [(item id, note link)])} for the owner's live lists
+    (or those of `ids`) with an item note link, each read once. A list that
+    doesn't parse is left out, before and after alike."""
+    files = File.objects.filter(owner=owner, kind=File.Kind.LIST, deleted_at__isnull=True)
+    if ids is not None:
+        files = files.filter(pk__in=ids)
+    files = list(files)
     out: dict = {}
-    for f in File.objects.filter(owner=owner, kind=File.Kind.LIST, deleted_at__isnull=True):
+    for f, data in zip(files, get_store().get_many([f.storage_key for f in files])):
         try:
-            items = _list_items(f.pk)
+            doc = listfmt.parse(data.decode("utf-8", errors="replace"))
         except listfmt.ListFormatError:
             continue
+        items = [(item.id, item.note) for item in doc.items if item.note]
         if items:
-            path = notes.file_path(f, folders)
-            out[f.pk] = [
-                (note, getattr(resolver.resolve(note, path), "pk", None)) for _, note in items
-            ]
+            out[f.pk] = (f, items)
+    return out
+
+
+def _list_links(lists: dict, folders: dict, resolver) -> dict:
+    """{list id: [(item id, note path, file id it finds)]}."""
+    out: dict = {}
+    for list_id, (f, items) in lists.items():
+        path = notes.file_path(f, folders)
+        out[list_id] = [(item_id, note, getattr(resolver.resolve(note, path), "pk", None)) for item_id, note in items]
     return out
 
 
@@ -295,6 +408,6 @@ def _changed(before: dict, after: dict) -> str:
 
 def _changed_lists(before: dict, after: dict) -> str:
     for list_id in set(before) | set(after):
-        if [t for _, t in before.get(list_id, [])] != [t for _, t in after.get(list_id, [])]:
+        if [t for _, _, t in before.get(list_id, [])] != [t for _, _, t in after.get(list_id, [])]:
             return File.objects.filter(pk=list_id).values_list("name", flat=True).first() or "a list"
     return ""
