@@ -25,6 +25,13 @@ from django.conf import settings
 from django.contrib.auth.decorators import login_not_required
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, close_old_connections, transaction
+from django.db.models import Exists, OuterRef, Subquery
+from django.db.models.functions import Coalesce
+
+# (a, b) IN ((x, y), ...). Not exported from django.db.models, but it's what
+# Django's own composite primary keys filter with; the ACK tests run it on
+# SQLite and Postgres.
+from django.db.models.fields.tuple_lookups import Tuple, TupleIn
 from django.http import HttpResponseNotAllowed, JsonResponse, StreamingHttpResponse
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
@@ -48,6 +55,9 @@ from .syncjournal import metadata, reconcile, sync_atomic
 MAX_BYTES = 25 * 1024 * 1024
 MAX_JSON = 36 * 1024 * 1024
 MAX_COUNTER = (1 << 63) - 1
+# Pins an ACK checks per query: two parameters each, well inside SQLite's and
+# psycopg's limits.
+ACK_PIN_BATCH = 500
 
 
 class ApiProblem(Exception):
@@ -56,13 +66,43 @@ class ApiProblem(Exception):
 
 
 def oauth_token(request):
+    """The request's bearer token if it may use the sync API, else None.
+
+    One query: the token, its user, and whether a revoked device holds its
+    refresh family. It runs on every sync request and every stream
+    reconnect, and as three round trips it was most of /api/sync/changes'
+    CPU and nearly all of /api/sync/stream's. Nothing is cached: a revoked or
+    expired token, a deactivated user, or a revoked device stops working on
+    the very next request."""
     scheme, _, token = request.headers.get("Authorization", "").partition(" ")
     if scheme.lower() != "bearer" or not token:
         return None
     checksum = hashlib.sha256(token.encode()).hexdigest()
+    family = Coalesce(
+        # The refresh token issued alongside this access token, else the one
+        # it was refreshed from (token_family below, as SQL).
+        Subquery(
+            get_refresh_token_model()
+            .objects.filter(access_token=OuterRef("pk"))
+            .order_by("pk")
+            .values("token_family")[:1]
+        ),
+        "source_refresh_token__token_family",
+    )
     found = (
         get_access_token_model()
-        .objects.select_related("user", "source_refresh_token")
+        .objects.select_related("user")
+        .annotate(
+            sync_family=family,
+            # SyncDevice.is_revoked. Covers a registry revoke made outside
+            # DELETE (admin, shell) and any token minted in the family while
+            # DELETE was revoking it.
+            sync_family_revoked=Exists(
+                SyncDevice.objects.filter(
+                    token_family=OuterRef("sync_family"), revoked_at__isnull=False
+                )
+            ),
+        )
         .filter(token_checksum=checksum)
         .first()
     )
@@ -76,15 +116,7 @@ def oauth_token(request):
     audience = settings.NATIVE_SYNC_RESOURCE_URL
     if not found.allows_audience(audience):
         return None
-    family = token_family(found)
-    if (
-        family is not None
-        and SyncDevice.objects.filter(
-            token_family=family, revoked_at__isnull=False  # SyncDevice.is_revoked
-        ).exists()
-    ):
-        # Covers a registry revoke made outside DELETE (admin, shell) and any
-        # token minted in the family while DELETE was revoking it.
+    if found.sync_family_revoked:
         return None
     return found
 
@@ -96,6 +128,8 @@ def oauth_user(request):
 
 def token_family(access_token):
     """The refresh-token family an access token was issued in, if any."""
+    if hasattr(access_token, "sync_family"):
+        return access_token.sync_family  # oauth_token() looked it up.
     paired = (
         get_refresh_token_model()
         .objects.filter(access_token=access_token)
@@ -723,15 +757,16 @@ def acknowledge(request, user, device_id):
             )
         if known != set(pins):
             raise ApiProblem(422, "pin is not a previously visible file")
-        groups = {}
-        for id, number in pins.items():
-            groups.setdefault(number, []).append(id)
-        for number, ids in groups.items():
-            for batch in batched(ids, 500):
-                if Revision.objects.filter(
-                    file_id__in=batch, number=number
-                ).count() != len(batch):
-                    raise ApiProblem(422, "pin revision is unavailable")
+        # Every pin's revision must exist. (file, number) is unique, so a batch
+        # is fine when it matches exactly as many rows as it has pins. One
+        # query per batch, whatever revisions the pins are at: grouping by
+        # revision number made this one COUNT per distinct number, the
+        # biggest CPU cost of the busiest endpoint.
+        for batch in batched(pins.items(), ACK_PIN_BATCH):
+            if Revision.objects.filter(
+                TupleIn(Tuple("file_id", "number"), batch)
+            ).count() != len(batch):
+                raise ApiProblem(422, "pin revision is unavailable")
         device.ack_seq = cursor
         device.pinned_bases = [
             {"id": str(id), "revision": pins[id]} for id in sorted(pins)
@@ -747,10 +782,9 @@ STREAM_SECONDS = 30
 # Between wake-ups, how often a stream checks anyway that nothing was missed
 # while the listener reconnected. One indexed read.
 CHECK_SECONDS = 5
-# How often a stream looks up its token again. The token check is four
-# queries (token, refresh family, device registry), and opening the stream
-# already ran it, so redoing it every CHECK_SECONDS cost a fifth of the
-# server's CPU for nothing: a stream only says "something changed", never
+# How often a stream looks up its token again. Opening the stream already ran
+# the token check (oauth_token), and when that was several queries, redoing
+# it every CHECK_SECONDS cost a fifth of the server's CPU for nothing: a stream only says "something changed", never
 # what, and everything it points to (/api/sync/changes) checks the token
 # itself. At STREAM_SECONDS it's never redone; the reconnect does it.
 TOKEN_CHECK_SECONDS = STREAM_SECONDS
