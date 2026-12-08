@@ -43,6 +43,8 @@ jobs:
       # GlitchTip DSN, compiled into the app (src-tauri/src/telemetry.rs).
       # Empty builds an app that reports nothing.
       VJ_SENTRY_DSN: ${{ secrets.VJ_SENTRY_DSN }}
+      # The commit in the GlitchTip release, as the server and web do.
+      VJ_BUILD_SHA: ${{ github.sha }}
     steps:
       - uses: actions/checkout@v4
       - name: Check the Mac

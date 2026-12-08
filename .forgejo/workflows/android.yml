@@ -35,6 +35,8 @@ jobs:
       # GlitchTip DSN, compiled into the app (src-tauri/src/telemetry.rs).
       # Empty builds an app that reports nothing.
       VJ_SENTRY_DSN: ${{ secrets.VJ_SENTRY_DSN }}
+      # The commit in the GlitchTip release, as the server and web do.
+      VJ_BUILD_SHA: ${{ github.sha }}
       RUST_TOOLCHAIN: 1.99.1
       # Matches ui's @tauri-apps/cli. The cargo-installed CLI, because the
       # Android project records the command it was generated with and Gradle

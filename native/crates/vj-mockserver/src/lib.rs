@@ -948,6 +948,7 @@ async fn poll_token(
         access_token,
         refresh_token: Some(refresh_token),
         expires_in: 3600,
+        expires_at: None,
     })
     .into_response()
 }

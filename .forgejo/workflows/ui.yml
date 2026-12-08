@@ -67,6 +67,8 @@ jobs:
       # committed: the editor and list bundles, theme.css, the fonts, the logo and the
       # icon sprite. Build them again and fail if the committed files aren't
       # what the source makes.
+      - name: Web telemetry route names
+        run: npm -w vjournal-web-assets test
       - name: Web assets are up to date
         run: |
           npm -w vjournal-web-assets run build

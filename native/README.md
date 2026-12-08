@@ -48,9 +48,11 @@ OS keyring is unavailable. Tokens are never printed. macOS uses Keychain, Window
 Manager, Linux kernel keyutils (session-lifetime; persistent Secret Service is future work).
 Unix fallback permissions: `.vj` 0700, credential file 0600. Windows fallback inherits the
 vault ACL: keep it in a private user profile and review ACLs. Never sync `.vj` through another
-service or commit it. A 401 refreshes/rotates credentials and replays once; refreshed
-credentials are persisted before use. A rejected refresh, second 401 or persistence
-failure stops authentication safely. Linux persistent Secret Service is still future work.
+service or commit it. Tokens refresh shortly before they expire (a tenth of their
+life, at least a minute), and a 401 still refreshes/rotates credentials and
+replays once; concurrent requests share one refresh, and refreshed credentials
+are persisted before use. A rejected refresh, second 401 or persistence failure
+stops authentication safely. Linux persistent Secret Service is still future work.
 
 To install the CLI:
 

@@ -716,6 +716,55 @@ async fn refresh_client(h: &Harness, sink: vj_api::TokenSink) -> Client {
     let token = c.poll_token(&code.device_code).await.unwrap();
     Client::new(&h.url, None).unwrap().with_session(token, sink)
 }
+async fn expiring_client(h: &Harness, sink: vj_api::TokenSink) -> Client {
+    let c = h.client();
+    let code = c.device_code().await.unwrap();
+    let mut token = c.poll_token(&code.device_code).await.unwrap();
+    assert!(
+        token.expires_at.is_some(),
+        "a token response records when it expires"
+    );
+    token.expires_at = Some(0);
+    Client::new(&h.url, None).unwrap().with_session(token, sink)
+}
+#[tokio::test]
+async fn expiring_access_refreshes_before_the_request_and_persists() {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    let h = Harness::new().await;
+    h.server.seed("N.md", Kind::Note, b"base");
+    h.server.require_auth(true);
+    let saved = Arc::new(AtomicUsize::new(0));
+    let count = saved.clone();
+    let c = expiring_client(
+        &h,
+        Arc::new(move |_| {
+            count.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }),
+    )
+    .await;
+    assert_eq!(c.snapshot().await.unwrap().files.len(), 1);
+    assert_eq!(h.server.refresh_count(), 1);
+    assert_eq!(saved.load(Ordering::SeqCst), 1);
+    // The refreshed token is used as-is until it, too, nears expiry.
+    c.snapshot().await.unwrap();
+    assert_eq!(h.server.refresh_count(), 1);
+}
+#[tokio::test]
+async fn concurrent_expiring_requests_share_one_refresh() {
+    let h = Harness::new().await;
+    h.server.seed("N.md", Kind::Note, b"base");
+    h.server.require_auth(true);
+    let c = expiring_client(&h, std::sync::Arc::new(|_| Ok(()))).await;
+    let other = c.clone();
+    let (a, b) = tokio::join!(c.snapshot(), other.next_nudge(0));
+    a.unwrap();
+    assert_eq!(b.unwrap(), 1);
+    assert_eq!(h.server.refresh_count(), 1);
+}
 #[tokio::test]
 async fn expired_access_refreshes_once_and_persists_before_write_retry() {
     use std::sync::{
