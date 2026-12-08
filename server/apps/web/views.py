@@ -986,6 +986,48 @@ def collection_select(request, collection_id):
 
 
 @login_required
+def collection_drop_prefix(request, collection_id):
+    """Drop the collection's hidden prefix from its notes' names for real
+    (apps.files.renaming): GET previews, POST renames and rewrites links."""
+    from apps.files import renaming
+
+    entry = _get_collection_entry(request.user, collection_id)
+    if entry.role != permissions.OWNER:
+        raise PermissionDenied
+    coll = entry.collection
+    if request.method == "POST":
+        try:
+            done = renaming.apply(request.user, coll)
+        except ValidationError as exc:
+            messages.error(request, _message(exc))
+            return redirect("collection-drop-prefix", collection_id=coll.id)
+        renamed = sum(r.ok for r in done)
+        skipped = len(done) - renamed
+        messages.success(
+            request,
+            f"Renamed {renamed} note{'s' if renamed != 1 else ''}"
+            + (f"; skipped {skipped}." if skipped else ".")
+            + " Links to them were updated.",
+        )
+        return redirect("collection", collection_id=coll.id)
+    try:
+        renames = renaming.plan(request.user, coll)
+    except ValidationError as exc:
+        messages.error(request, _message(exc))
+        return redirect("collection", collection_id=coll.id)
+    return render(
+        request,
+        "web/collection_drop_prefix.html",
+        {
+            "coll": coll,
+            "renames": renames,
+            "ready": [r for r in renames if r.ok],
+            "skipped": sum(not r.ok for r in renames),
+        },
+    )
+
+
+@login_required
 @require_POST
 def collection_file(request):
     """File things into a collection or take them out: `action` add|remove,

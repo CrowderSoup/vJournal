@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}Drop prefix · {{ coll.name }} · vJournal{% endblock %}
+{% block topbar %}
+  <div class="topbar">
+    <a class="round" href="{% url 'collection' coll.id %}" data-back aria-label="Back"><svg class="i"><use href="#i-back"/></svg></a>
+    <span class="title">Drop “{{ coll.hide_prefix }}”</span>
+    <span class="round ghost" aria-hidden="true"></span>
+  </div>
+{% endblock %}
+{% block content %}
+  <p class="muted" style="margin:4px 0 12px">Renames {{ coll.name }}'s notes so their names lose “{{ coll.hide_prefix }}”. Every link to them, in your notes and on your lists' items, is rewritten to the new name. If a link can't be kept, nothing is renamed. Titles set in a note's frontmatter, and headings, stay as written.</p>
+  {% if renames %}
+    <div class="section">
+      <span class="label">{{ ready|length }} to rename{% if skipped %} · {{ skipped }} skipped{% endif %}</span>
+      <div class="card">{% for r in renames %}
+        <div class="row-link">
+          <span class="badge"><svg class="i sm"><use href="#i-note"/></svg></span>
+          <span class="text">
+            <span class="title">{% if r.ok %}{{ r.new_name|slice:":-3" }}{% else %}{{ r.old_name|slice:":-3" }}{% endif %}</span>
+            <span class="meta">{% if r.ok %}was {{ r.old_name|slice:":-3" }}{% if r.linked_from %} · links to it in {{ r.linked_from }} other place{{ r.linked_from|pluralize }} get the new name{% endif %}{% else %}Skipped: {{ r.problem }}{% endif %}</span>
+          </span>
+        </div>
+      {% endfor %}</div>
+    </div>
+    {% if ready %}
+      <form method="post" class="row" style="margin-top:12px;justify-content:flex-end">
+        {% csrf_token %}
+        <a class="btn quiet" href="{% url 'collection' coll.id %}">Cancel</a>
+        <button class="btn" type="submit">Rename {{ ready|length }} note{{ ready|length|pluralize }}</button>
+      </form>
+    {% endif %}
+  {% else %}
+    <p class="empty">No note in {{ coll.name }} starts with “{{ coll.hide_prefix }}”.</p>
+  {% endif %}
+{% endblock %}

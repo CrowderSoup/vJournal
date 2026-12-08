@@ -65,3 +65,20 @@ def test_select_all_and_file_from_the_inbox(open_as, aaron):
     if SHOTS:
         page.screenshot(path=f"{SHOTS}/web-inbox-phone.png", full_page=True)
     expect(page.locator("[data-pick]")).to_have_count(1)
+
+
+def test_drop_prefix_preview_page(open_as, aaron):
+    vfit = collections.create_collection(aaron, tag="vfitness", name="vFitness", hide_prefix="vFitness - ")
+    editing.create_note(aaron, "vFitness - spec-ops", "#vfitness/spec\n")
+    editing.create_note(aaron, "vFitness - code", "#vfitness/code\n")
+    editing.create_note(aaron, "code", "taken\n")
+    editing.create_note(aaron, "Index", "[[vFitness - spec-ops]]\n")
+    page = open_as(aaron)
+    page.set_viewport_size({"width": 1200, "height": 800})
+    page.goto(f"/c/{vfit.id}/drop-prefix")
+    expect(page.locator(".section .label")).to_have_text("1 to rename · 1 skipped")
+    if SHOTS:
+        page.screenshot(path=f"{SHOTS}/web-drop-prefix.png", full_page=True)
+    page.locator("button", has_text="Rename 1 note").click()
+    expect(page.locator(".messages")).to_contain_text("Renamed 1 note; skipped 1.")
+    expect(page.locator("main")).to_contain_text("spec-ops")
