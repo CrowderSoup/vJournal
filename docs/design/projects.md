@@ -152,7 +152,8 @@ second level later, show `#tag/a/b` as sub-groups inside section "A". That chang
 The real need is "don't make me read `vFitness - ` everywhere". `hide_prefix` already handles
 that inside the collection. **Drop prefix** (§4.3) handles it everywhere else by actually renaming
 the notes, with a preview of any collisions. Collisions get the usual ` 2` treatment, and
-renaming relinks `[[links]]` (`editing.move_note`).
+renaming has to rewrite `[[links]]` itself, because `editing.move_note` only re-resolves the
+link index and doesn't change link text (corrected 2026-12-07; see §4.3).
 
 **Q4. One project per note, or several?** Several. Aaron already decided this in #827 ("like
 overlapping circles in a Venn diagram"), and the overlap UI depends on it. vTodo's one-per-task
@@ -251,8 +252,13 @@ would list every note they have.
 - Add a "Drop '<hide_prefix>' from names…" action in the collection's settings (owner only).
 - It shows a preview table (`old name → new name`) and flags names that are already taken, which
   would become `X 2`.
-- Applying it renames each note with `editing.move_note`, which relinks `[[old name]]` links.
-  Then it clears `hide_prefix`.
+- Applying it renames each note **and rewrites every `[[old name]]` link and embed to it**, in
+  the owner's notes and list items, in the same transaction. A plain rename
+  (`editing.move_note`) doesn't rewrite link text, so this is new code
+  (`apps/files/renaming.py`, PR #118). It then checks that every link still finds what it
+  found before, and refuses, changing nothing, if one doesn't. Taken names, and names that
+  would shadow a list, are skipped rather than numbered. It clears `hide_prefix` once no
+  note in the collection has the prefix.
 - MCP: `update_collection(..., drop_prefix=True, dry_run=True|False)` returns the same preview.
 - Server only. Native picks up the renames as moves through normal sync, which is already handled
   since #362's flatten.
@@ -296,7 +302,7 @@ code, record, ops, state}`.
    `create_collection(tag="vfitness", name="vFitness", hide_prefix="vFitness - ")`. I can't see
    Avery's vault, so I don't know whether they've already done this. **Ask Avery.**
 2. **After §4.3:** run Drop prefix with a preview, check for collisions with Avery's other notes
-   (`Spec`, `Ops`, `State` are likely to clash), then apply. Links are rewritten.
+   (`Spec`, `Ops`, `State` are likely to clash), then apply. Links to the renamed notes are rewritten (#118).
 3. **After §4.4:** paste the vTodo vFitness project URL (Personal workspace).
 4. Optional: pick the overview note, for example an existing "vFitness - Overview" or "Spec"
    note.
