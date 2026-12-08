@@ -11,7 +11,7 @@
 {% block content %}
   <article class="paper file-page">
     <header class="note-head">
-      {% if collection_crumbs %}
+      {% if collection_crumbs or filing %}
         <nav class="coll-crumbs" aria-label="Collections">
           {% for cc in collection_crumbs %}
             <a class="coll-crumb" href="{% url 'collection' cc.id %}">
@@ -19,7 +19,8 @@
               <span>{{ cc.name }}</span>
             </a>
           {% endfor %}
-        </nav>
+          {% include "web/_filing.html" %}
+          </nav>
       {% endif %}
       <h1>{{ entry.file.name }}</h1>
       <div class="tags">

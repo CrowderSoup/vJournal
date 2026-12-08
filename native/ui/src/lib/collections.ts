@@ -749,3 +749,100 @@ export function allTagsSummary(
     }))
     .sort((a, b) => b.total - a.total || a.key.localeCompare(b.key));
 }
+
+// --- the Inbox, and filing (vTodo #609) -------------------------------------
+// The same rules as the server's `apps.files.collections.inbox_excluded` and
+// `unfiled`, held together by server-inbox-fixtures.json
+// (server/scripts/collection_fixtures.py).
+
+const DAILY_NAME = /^\d{4}-\d{2}-\d{2}$/;
+const DREAMS_NAME = /^dreams \d{4}-\d{2}-\d{2}$/i;
+const INBOX_SKIP_TAGS = ['template', 'agent-memory'];
+
+/** Whether a file of its owner's never shows in the Inbox, whatever its
+ * tags: daily notes, Dreams, templates, agent memories, notes on list items,
+ * attachments, and hidden files ("_"). `name` keeps its suffix. */
+export function inboxExcluded(
+  kind: string,
+  name: string,
+  tags: Iterable<string>,
+  itemNote: boolean,
+): boolean {
+  if (kind !== 'note' && kind !== 'list') return true;
+  if (name.startsWith('_')) return true;
+  if (kind === 'note') {
+    const stem = name.replace(/\.md$/i, '');
+    if (DAILY_NAME.test(stem) || DREAMS_NAME.test(stem)) return true;
+    if (itemNote) return true;
+  }
+  for (const raw of tags) {
+    const k = tagKey(raw);
+    if (INBOX_SKIP_TAGS.some((skip) => k === skip || k.startsWith(skip + '/')))
+      return true;
+  }
+  return false;
+}
+
+/** The Inbox: your own notes and lists, outside shared folders, in none of
+ * your collections (archived ones still hold theirs), newest edit first. */
+export function unfiledEntries(
+  collections: Collection[],
+  entries: Entry[],
+  hitsById: Map<string, SearchHit>,
+): Entry[] {
+  const keys = collections
+    .filter((c) => c.role === 'owner')
+    .map((c) => c.tag_key);
+  return entries
+    .filter((e) => {
+      if (e.role !== 'owner' || e.path.startsWith('Shared/')) return false;
+      // An evicted note's tags are in its text, which isn't here: it can't
+      // be told apart from an unfiled one, so it waits until it's back.
+      if (e.kind === 'note' && !e.local) return false;
+      const hit = hitsById.get(e.id);
+      const tags = hit?.tags ?? [];
+      const name = e.path.split('/').at(-1)!;
+      if (inboxExcluded(e.kind, name, tags, !!hit?.item_note)) return false;
+      return !tags.some((t) => keys.some((k) => matchesTag(t, k)));
+    })
+    .sort(
+      (a, b) =>
+        (b.modified_at ?? 0) - (a.modified_at ?? 0) ||
+        entryTitle(a).localeCompare(entryTitle(b)),
+    );
+}
+
+/** What filing `entry` into `collection` (and `section`) adds: the tag, or
+ * null when it's already there (in the collection at all, without a
+ * section; with one, that section's tag). */
+export function filingTag(
+  collection: Collection,
+  tags: Iterable<string>,
+  section = '',
+): string | null {
+  const sec = section.trim().replace(/^[#/]+/, '');
+  const tag = sec ? `${collection.tag}/${sec}` : collection.tag;
+  const have = [...tags].map(tagKey);
+  const already = sec
+    ? have.includes(tagKey(tag))
+    : have.some((k) => matchesTag(k, collection.tag_key));
+  return already ? null : tag;
+}
+
+/** The tags taking `entry` out of `collection` removes: its tag and every
+ * `#tag/...` one. */
+export function collectionTagsOn(
+  collection: Collection,
+  tags: Iterable<string>,
+): string[] {
+  return [...tags].filter((t) => matchesTag(t, collection.tag_key));
+}
+
+/** A section name as a tag segment: no spaces, no slashes, no #. */
+export function cleanSection(raw: string): string | null {
+  const s = raw.trim().replace(/^[#/]+/, '');
+  if (!s) return '';
+  return /^[^\s!"#$%&'()*+,./:;<=>?@[\\\]^`{|}~]+$/.test(s) && !/^\d+$/.test(s)
+    ? s
+    : null;
+}

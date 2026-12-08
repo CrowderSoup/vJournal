@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% load names %}
+{% block title %}Select in {{ coll.name }} · vJournal{% endblock %}
+{% block topbar %}
+  <div class="topbar">
+    <a class="round" href="{% url 'collection' coll.id %}" data-back aria-label="Back"><svg class="i"><use href="#i-back"/></svg></a>
+    <span class="title">Select in {{ coll.name }}</span>
+    <span class="round ghost" aria-hidden="true"></span>
+  </div>
+{% endblock %}
+{% block content %}
+  {% if contents.notes or contents.lists or contents.files %}
+    <form method="post" action="{% url 'collection-file' %}" data-pick-form>
+      {% csrf_token %}
+      <input type="hidden" name="action" value="remove">
+      <input type="hidden" name="collection" value="{{ coll.id }}">
+      <input type="hidden" name="next" value="{% url 'collection' coll.id %}">
+      <div class="section">
+        <div class="row" style="justify-content:space-between;margin:0 0 8px">
+          <span class="label">In {{ coll.name }}</span>
+          <label class="pick-all js-only"><input type="checkbox" data-pick-all> Select all</label>
+        </div>
+        <div class="card">
+          {% for n in contents.notes %}
+            <label class="row-link pick-row">
+              <input type="checkbox" name="files" value="{{ n.file.id }}" data-pick aria-label="Select {{ n.display_title }}">
+              <span class="badge"><svg class="i sm"><use href="#i-note"/></svg></span>
+              <span class="text"><span class="title">{{ n.display_title }}</span><span class="meta">Edited {{ n.updated_at|changed:"mid" }}{% for t in n.tags %} · #{{ t }}{% endfor %}</span></span>
+            </label>
+          {% endfor %}
+          {% for lst in contents.lists %}
+            <label class="row-link pick-row">
+              <input type="checkbox" name="files" value="{{ lst.file.id }}" data-pick aria-label="Select {{ lst.title }}">
+              <span class="badge list"><svg class="i sm"><use href="#i-list"/></svg></span>
+              <span class="text"><span class="title">{{ lst.title }}</span><span class="meta">{{ lst.done }} of {{ lst.total }} done</span></span>
+            </label>
+          {% endfor %}
+          {% for f in contents.files %}
+            <label class="row-link pick-row">
+              <input type="checkbox" name="files" value="{{ f.file.id }}" data-pick aria-label="Select {{ f.name }}"{% if f.source_note_title and not f.matched_tag %} disabled{% endif %}>
+              <span class="badge"><svg class="i sm"><use href="#i-{% if f.is_image %}image{% else %}file{% endif %}"/></svg></span>
+              <span class="text"><span class="title">{{ f.name }}</span><span class="meta">{% if f.matched_tag %}Tagged #{{ f.matched_tag }}{% elif f.source_note_title %}Embedded in {{ f.source_note_title }}: take it out of that note{% endif %}</span></span>
+            </label>
+          {% endfor %}
+        </div>
+      </div>
+      <div class="bulk-bar">
+        <span class="bulk-count" data-pick-count>Pick what to take out</span>
+        <button class="btn danger" type="submit">Take out of {{ coll.name }}</button>
+      </div>
+      <p class="muted" style="margin:8px 4px">Taking something out removes #{{ coll.tag }} and its section tags from it. Nothing is deleted.</p>
+    </form>
+  {% else %}
+    <p class="empty">Nothing in {{ coll.name }} yet.</p>
+  {% endif %}
+{% endblock %}

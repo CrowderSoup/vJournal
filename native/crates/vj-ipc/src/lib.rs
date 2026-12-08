@@ -132,6 +132,17 @@ pub enum Call {
     AttachmentPath {
         path: String,
     },
+    /// Add tags to, or take them out of, a note's own text and save it, as
+    /// the server's `apps.files.tags.retag` does: filing a note into a
+    /// collection or out of one (vTodo #609). Works offline; the save syncs
+    /// like any other. Answers the saved Note.
+    RetagNote {
+        path: String,
+        #[serde(default)]
+        add: Vec<String>,
+        #[serde(default)]
+        remove: Vec<String>,
+    },
     /// None means create-only. Existing notes require their exact last-read hash.
     WriteNote {
         path: String,
@@ -194,6 +205,9 @@ pub struct SearchHit {
     /// A list's items: [left to do, all]. None for notes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub items: Option<[u32; 2]>,
+    /// A note on a list item (frontmatter `list:`), which the Inbox leaves out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub item_note: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Note {

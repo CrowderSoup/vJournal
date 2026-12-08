@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% load names %}
+{% block title %}Inbox · vJournal{% endblock %}
+{% block topbar %}
+  <div class="topbar">
+    <span class="title tab">Inbox</span>
+    <a class="round" href="{% url 'new' %}" aria-label="New note"><svg class="i"><use href="#i-plus"/></svg></a>
+  </div>
+{% endblock %}
+{% block content %}
+  <p class="muted" style="margin:4px 0 12px">Notes and lists that aren't in a collection yet. Daily notes, Dreams, templates, agent memories and notes on list items stay out of here.</p>
+  {% if items %}
+    <form method="post" action="{% url 'collection-file' %}" data-pick-form>
+      {% csrf_token %}
+      <input type="hidden" name="action" value="add">
+      <input type="hidden" name="next" value="{% url 'inbox' %}">
+      <div class="section">
+        <div class="row" style="justify-content:space-between;margin:0 0 8px">
+          <span class="label">To file · {{ items|length }}</span>
+          <label class="pick-all js-only"><input type="checkbox" data-pick-all> Select all</label>
+        </div>
+        <div class="card">{% for item in items %}
+          <label class="row-link pick-row">
+            <input type="checkbox" name="files" value="{{ item.file.id }}" data-pick aria-label="Select {{ item.title }}">
+            <span class="badge{% if item.file.kind == 'list' %} list{% endif %}"><svg class="i sm"><use href="#i-{% if item.file.kind == 'list' %}list{% else %}note{% endif %}"/></svg></span>
+            <span class="text"><span class="title">{{ item.title }}</span><span class="meta">Edited {{ item.updated_at|changed:"mid" }}{% for t in item.tags %} · #{{ t }}{% endfor %}</span></span>
+            <a class="round small ghost" href="{% if item.file.kind == 'list' %}{% url 'list' item.file.id %}{% else %}{% url 'note' item.file.id %}{% endif %}" aria-label="Open {{ item.title }}"><svg class="i sm"><use href="#i-chevron"/></svg></a>
+          </label>
+        {% endfor %}</div>
+      </div>
+      {% if own_collections %}
+        <div class="bulk-bar">
+          <span class="bulk-count" data-pick-count>Pick notes and lists</span>
+          <select name="collection" aria-label="Collection" required>
+            {% for c in own_collections %}<option value="{{ c.id }}">{{ c.name }}</option>{% endfor %}
+          </select>
+          <input type="text" name="section" placeholder="Section (optional)" aria-label="Section (optional)" autocomplete="off">
+          <button class="btn" type="submit">Add to collection</button>
+        </div>
+      {% else %}
+        <p class="empty">You don't have a collection yet. <a href="{% url 'collection-create' %}">Make one</a> to file these.</p>
+      {% endif %}
+    </form>
+  {% else %}
+    <p class="empty">Nothing to file. Everything is in a collection.</p>
+  {% endif %}
+{% endblock %}

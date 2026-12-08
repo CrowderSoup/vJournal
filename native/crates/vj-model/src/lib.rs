@@ -1,10 +1,15 @@
 //! Shared wire models and lossless text parsing. No I/O lives here.
 pub mod collections;
 pub mod exif;
+pub mod frontmatter;
 pub mod list;
 pub mod note;
 pub mod path;
 pub mod pins;
+pub mod pyunicode;
+#[rustfmt::skip]
+mod pyunicode_tables;
+pub mod retag;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;

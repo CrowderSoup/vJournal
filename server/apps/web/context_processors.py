@@ -112,7 +112,7 @@ class Shell:
     @cached_property
     def collections(self) -> list[NavItem]:
         """Active collections (owned and shared with you), with item counts."""
-        entries = collections.visible_collections(self.user, include_archived=False)
+        entries = self._collection_entries
         if not entries:
             return []
         counts = collections.collection_counts(self.user, entries)
@@ -133,6 +133,26 @@ class Shell:
                 )
             )
         return items
+
+    @cached_property
+    def inbox(self) -> NavItem | None:
+        """The Inbox, first in Collections, once you have a collection of
+        your own: what isn't filed in one yet (vTodo #609)."""
+        principal = permissions._principal(self.user)
+        if not any(e.collection.owner_id == principal.pk for e in self._collection_entries):
+            return None
+        count = collections.unfiled_count(self.user)
+        return NavItem(
+            name="Inbox",
+            url="/inbox/",
+            count=count if count else "",
+            current=self.request.path == "/inbox/",
+            icon="inbox",
+        )
+
+    @cached_property
+    def _collection_entries(self):
+        return collections.visible_collections(self.user, include_archived=False)
 
     @cached_property
     def pinned(self) -> list[NavItem]:

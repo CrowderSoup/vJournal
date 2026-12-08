@@ -125,6 +125,8 @@ function mockHit(file: Demo, terms: string[]): SearchHit {
     snippet,
     tags,
   };
+  if (file.kind === 'note' && /^---\n(?:[^\n]*\n)*?list\s*:/.test(file.content))
+    hit.item_note = true;
   if (file.kind === 'list') {
     const items = [...body.matchAll(/^- \[( |x|X)\] /gm)];
     hit.items = [items.filter((m) => m[1] === ' ').length, items.length];
@@ -428,6 +430,63 @@ export function createMock() {
             )
             .map((file) => file.id);
           break;
+        case 'retag_note': {
+          // The demo's stand-in for the daemon's retag (vj-model, held to
+          // the server by fixtures): tags go in a frontmatter list, or out
+          // of it and the body.
+          const file = get(call.params.path);
+          if (file.kind !== 'note')
+            throw new Error("422: only a note's text holds its tags");
+          if (file.role === 'read' || file.role === 'revoked')
+            throw new Error('403: read-only');
+          const key = (t: string) => t.replace(/^#/, '').toLowerCase();
+          const gone = new Set((call.params.remove ?? []).map(key));
+          let text = file.content;
+          const fm = /^---\n([\s\S]*?)\n---\n/.exec(text);
+          let listed: string[] = [];
+          let body = text;
+          let rest = '';
+          if (fm) {
+            body = text.slice(fm[0].length);
+            const lines = fm[1].split('\n');
+            const at = lines.findIndex((l) => /^tags?\s*:/i.test(l));
+            if (at >= 0) {
+              let end = at + 1;
+              while (end < lines.length && /^\s*-/.test(lines[end])) end++;
+              const inline = lines[at].replace(/^tags?\s*:/i, '').trim();
+              listed = [
+                ...inline.replace(/[[\]]/g, '').split(/[,\s]+/),
+                ...lines
+                  .slice(at + 1, end)
+                  .map((l) => l.replace(/^\s*-\s*/, '')),
+              ].filter(Boolean);
+              lines.splice(at, end - at);
+            }
+            rest = lines.join('\n');
+          }
+          const have = new Set(extractNoteTagNames(file.content).map(key));
+          listed = listed.filter((t) => !gone.has(key(t)));
+          for (const t of call.params.add ?? [])
+            if (!have.has(key(t)) && !gone.has(key(t))) listed.push(t);
+          body = body.replace(/(^|\s)#([^\s#]+)/g, (m, pre, name) =>
+            gone.has(key(name)) ? pre : m,
+          );
+          const block = [
+            rest.trim() ? rest : '',
+            listed.length
+              ? 'tags:\n' + listed.map((t) => `  - ${t}`).join('\n')
+              : '',
+          ]
+            .filter(Boolean)
+            .join('\n');
+          text = block ? `---\n${block}\n---\n${body}` : body;
+          file.content = text;
+          file.revision++;
+          cursor++;
+          emit({ type: 'file_changed', path: file.path });
+          result = await open(file.path);
+          break;
+        }
         case 'write_note': {
           const { path, content, if_hash } = call.params;
           let file = files.get(path);

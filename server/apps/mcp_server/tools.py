@@ -64,8 +64,9 @@ checklists belong here; anything with a due date, owner, or status is a vTodo \
 task instead. There are no folders for your own things: a note or list goes \
 by its name (names are unique per person), and #tags group notes. A Collection \
 is a tag promoted into a home page (list_collections, get_collection): nested \
-tags like #vfitness/spec become sections inside it, lists and attachments can \
-join via tag_file or create_list(collection=...), and sharing a collection \
+tags like #vfitness/spec become sections inside it. File notes, lists and \
+files into one with add_to_collection (out with remove_from_collection), and \
+see what isn't filed yet with list_unfiled (the Inbox). Sharing a collection \
 shares everything with its tag. Folders are only for sharing: what's in a \
 shared folder, yours included, appears under Shared/<owner>/<folder>/, and a \
 file shared on its own or via a collection under Shared/<owner>/. vJournal \
@@ -838,6 +839,96 @@ def get_collection(user, collection: str) -> dict:
         for ov in contents.overlaps
     ]
     return data
+
+
+@tool(READ_ONLY)
+def list_unfiled(user) -> dict:
+    """The Inbox: your notes and lists that aren't in any of your
+    collections yet, newest change first. Daily notes, Dreams notes,
+    templates, agent memories (#agent-memory) and notes on list items never
+    show here, and neither do files (images, PDFs). File them with
+    add_to_collection."""
+    items = collections.unfiled(user)
+    return {
+        "items": [
+            {
+                "id": str(item.file.id),
+                "path": display_path(user, item.file),
+                "kind": item.file.kind,
+                "title": item.title,
+                "tags": item.tags,
+                "updated_at": item.updated_at.isoformat(),
+            }
+            for item in items
+        ]
+    }
+
+
+def _filing_targets(user, files: list[str]) -> list[File]:
+    if not files:
+        raise ValidationError("Name at least one note, list or file in `files`.")
+    out = []
+    for ref in files:
+        try:
+            out.append(resolve_file(user, ref))
+        except PathNotFound:
+            out.append(_note(user, ref))
+    return out
+
+
+def _filing_result(user, coll: Collection, results) -> dict:
+    return {
+        "collection": coll.name,
+        "files": [
+            {
+                "id": str(r.file.id),
+                "path": display_path(user, r.file),
+                "changed": r.changed,
+                **({"note": r.note} if r.note else {}),
+            }
+            for r in results
+        ],
+    }
+
+
+@tool(EDIT)
+def add_to_collection(
+    user, files: list[str], collection: str, section: str | None = None, confirm_share: bool = False
+) -> dict:
+    """File notes, lists and files in a collection you own (by name, tag, or
+    id), or in one of its sections (`section`, e.g. "spec" for
+    #vfitness/spec). `files` are one or more paths or ids, or note names as
+    a [[wikilink]] names them. A note gets the collection's tag in its
+    frontmatter `tags:` (one new revision); a list or file gets a stored tag.
+    Something already in the collection is left as it is, unless you ask
+    for a section.
+
+    If the collection is shared, filing shares the files with its people:
+    nothing changes until you call again with `confirm_share=True`, and only
+    do that when the person you're working for has agreed."""
+    coll = collections.resolve_collection(user, collection).collection
+    targets = _filing_targets(user, files)
+    try:
+        results = collections.add_to_collection(user, coll, targets, section=section, confirm_share=confirm_share)
+    except collections.ShareConfirmationNeeded as exc:
+        names = ", ".join(c["name"] for c in exc.collections)
+        who = sorted({s["display_name"] for c in exc.collections for s in c["shares"]})
+        raise ToolError(
+            f"{names} {'is' if len(exc.collections) == 1 else 'are'} shared with {', '.join(who)}, so filing "
+            "these shares them too. Nothing was changed. Ask first, then call again with confirm_share=True."
+        ) from None
+    return _filing_result(user, coll, results)
+
+
+@tool(EDIT)
+def remove_from_collection(user, files: list[str], collection: str) -> dict:
+    """Take notes, lists and files out of a collection you own: removes its
+    tag and every section tag (#<tag>/...) from them. Nothing is deleted.
+    A file that's in only because a note in the collection embeds it can't
+    be taken out on its own; take it out of that note instead."""
+    coll = collections.resolve_collection(user, collection).collection
+    results = collections.remove_from_collection(user, coll, _filing_targets(user, files))
+    return _filing_result(user, coll, results)
 
 
 @tool(EDIT)

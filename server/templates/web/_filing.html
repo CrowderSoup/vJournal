@@ -1,0 +1,35 @@
+{# The Collections sheet on a note, list or file page (views._filing). #}
+{% if filing %}
+<details class="sheet">
+  <summary class="coll-crumb" style="cursor:pointer"><svg class="i sm"><use href="#i-plus"/></svg><span>{% if filing.in %}Collections{% else %}Add to collection{% endif %}</span></summary>
+  <div class="sheet-panel" role="dialog" aria-label="Collections">
+    <p class="sheet-title">Collections</p>
+    <div class="filing">
+      {% for cc in filing.in %}
+        <div class="filing-in">
+          <a class="coll-crumb" href="{% url 'collection' cc.id %}"><span class="coll-dot" data-colour="{{ cc.colour }}" aria-hidden="true"></span><span>{{ cc.name }}</span>{% if cc.section %}<span class="coll-crumb-sep">&rsaquo;</span><span>{{ cc.section }}</span>{% endif %}</a>
+          <form method="post" action="{% url 'collection-file' %}">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="remove">
+            <input type="hidden" name="collection" value="{{ cc.id }}">
+            <input type="hidden" name="files" value="{{ filing.file_id }}">
+            <input type="hidden" name="next" value="{{ filing.next }}">
+            <button class="btn quiet" type="submit">Take out</button>
+          </form>
+        </div>
+      {% endfor %}
+      <form class="filing-add" method="post" action="{% url 'collection-file' %}">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="add">
+        <input type="hidden" name="files" value="{{ filing.file_id }}">
+        <input type="hidden" name="next" value="{{ filing.next }}">
+        <select name="collection" aria-label="Collection" required>
+          {% for c in filing.all %}<option value="{{ c.id }}">{{ c.name }}</option>{% endfor %}
+        </select>
+        <input type="text" name="section" placeholder="Section (optional)" aria-label="Section (optional)" autocomplete="off">
+        <button class="btn" type="submit">Add</button>
+      </form>
+    </div>
+  </div>
+</details>
+{% endif %}

@@ -1596,3 +1596,112 @@ dialog.sheet::before {
   color: var(--ink);
   font-weight: 600;
 }
+
+/* --- filing: the Inbox and a collection's Select (vTodo #609) -------------
+   Rows to pick, each a label around a checkbox, and the bar that files what's
+   picked. Both apps draw the same markup. */
+.pick-row {
+  cursor: pointer;
+}
+.pick-row input[type="checkbox"] {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  margin: 0;
+  accent-color: var(--teal);
+  cursor: pointer;
+}
+.pick-row:has(input:checked) {
+  background: var(--teal-soft);
+}
+.pick-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+.pick-all input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--teal);
+}
+.bulk-bar {
+  position: sticky;
+  /* Above the phone's floating bar; the sidebar replaces it on wide screens. */
+  bottom: calc(var(--bar-gap) + var(--bar-h) + 8px);
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-sm);
+}
+.bulk-bar .bulk-count {
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: var(--ink-soft);
+  margin-right: auto;
+}
+.bulk-bar select,
+.bulk-bar input[type="text"] {
+  flex: 1 1 150px;
+  width: auto;
+  min-width: 0;
+  min-height: 42px;
+  padding: 0 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--ink);
+  font: inherit;
+}
+.bulk-bar .btn {
+  flex: none;
+}
+@media (min-width: 900px) {
+  .bulk-bar {
+    bottom: 12px;
+  }
+}
+/* The Collections block on a note, list or file: where it's filed, with
+   Take out, and Add to collection. */
+.filing {
+  display: grid;
+  gap: 10px;
+}
+.filing-in {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.filing-in .coll-crumb {
+  min-width: 0;
+}
+.filing form.filing-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.filing form.filing-add select,
+.filing form.filing-add input[type="text"] {
+  flex: 1 1 140px;
+  width: auto;
+  min-width: 0;
+  min-height: 42px;
+  padding: 0 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--ink);
+  font: inherit;
+}

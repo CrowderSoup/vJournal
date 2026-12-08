@@ -323,11 +323,20 @@ def _is_comment(line: str) -> bool:
     return line.lstrip().startswith("#")
 
 
-def _mapping(lines: list[str], reader: _Reader) -> dict:
-    out: dict = {}
+def frontmatter_keys(block: str) -> list[tuple[str, int, int]]:
+    """(key, first line, line after its value) for each top-level key, as
+    parse_frontmatter reads them, in lines of block.split("\\n"). What
+    rewrites one key's value (tags.retag) replaces exactly these lines."""
+    lines = [line.removesuffix("\r") for line in block.split("\n")]
+    return [(key, start, end) for key, _, _, start, end in _entries(lines, _Reader())]
+
+
+def _entries(lines: list[str], reader: _Reader):
+    """(key, value text, child lines, first line, line after) per top-level key."""
     i = 0
     while i < len(lines):
         line = lines[i]
+        start = i
         i += 1
         if not line.strip() or _is_comment(line):
             continue
@@ -347,8 +356,13 @@ def _mapping(lines: list[str], reader: _Reader) -> dict:
             j += 1
         while j > i and not lines[j - 1].strip():
             j -= 1
-        child, i = lines[i:j], j
+        yield key, value, lines[i:j], start, j
+        i = j
 
+
+def _mapping(lines: list[str], reader: _Reader) -> dict:
+    out: dict = {}
+    for key, value, child, _, _ in _entries(lines, reader):
         if header := _BLOCK_SCALAR.fullmatch(value):
             out[key] = _block_scalar(header, child)
         elif value:

@@ -1,0 +1,732 @@
+[
+  {
+    "name": "add to a note without frontmatter",
+    "text": "Body text\n",
+    "add": [
+      "vfitness"
+    ],
+    "remove": [],
+    "result": "---\ntags:\n  - vfitness\n---\nBody text\n",
+    "item_note": false,
+    "frontmatter_valid": true,
+    "frontmatter_tags": []
+  },
+  {
+    "name": "add a section to a note with frontmatter",
+    "text": "---\ntitle: Spec\n---\nBody\n",
+    "add": [
+      "vfitness/spec"
+    ],
+    "remove": [],
+    "result": "---\ntitle: Spec\ntags:\n  - vfitness/spec\n---\nBody\n",
+    "item_note": false,
+    "frontmatter_valid": true,
+    "frontmatter_tags": []
+  },
+  {
+    "name": "add beside a flow list",
+    "text": "---\ntags: [cpu, health]\n---\nBody\n",
+    "add": [
+      "vfitness"
+    ],
+    "remove": [],
+    "result": "---\ntags:\n  - cpu\n  - health\n  - vfitness\n---\nBody\n",
+    "item_note": false,
+    "frontmatter_valid": true,
+    "frontmatter_tags": [
+      "cpu",
+      "health"
+    ]
+  },
+  {
+    "name": "add beside a block list",
+    "text": "---\ntags:\n  - cpu\naliases: [x]\n---\nBody\n",
+    "add": [
+      "vfitness"
+    ],
+    "remove": [],
+    "result": "---\ntags:\n  - cpu\n  - vfitness\naliases: [x]\n---\nBody\n",
+    "item_note": false,
+    "frontmatter_valid": true,
+    "frontmatter_tags": [
+      "cpu"
+    ]
+  },
+  {
+    "name": "add what the body already has",
+    "text": "Body #vfitness\n",
+    "add": [
+      "vfitness"
+    ],
+    "remove": [],
+    "result": "Body #vfitness\n",
+    "item_note": false,
+    "frontmatter_valid": true,
+    "frontmatter_tags": []
+  },
+  {
+    "name": "add with CRLF line endings",
+    "text": "---\r\ntitle: Plan\r\n---\r\nBody\r\n",
+    "add": [
+      "vfitness"
+    ],
+    "remove": [],
+    "result": "---\r\ntitle: Plan\r\ntags:\r\n  - vfitness\r\n---\r\nBody\r\n",
+    "item_note": false,
+    "frontmatter_valid": true,
+    "frontmatter_tags": []
+  },
+  {
+    "name": "add to unreadable frontmatter goes in the body",
+    "text": "---\ntitle: [unclosed\n---\nBody\n",
+    "add": [
+      "vfitness"
+    ],
+    "remove": [],
+    "result": "---\ntitle: [unclosed\n---\nBody\n\n#vfitness\n",
+    "item_note": false,
+    "frontmatter_valid": false,
+    "frontmatter_tags": []
+  },
+  {
+    "name": "add to an empty note",
+    "text": "",
+    "add": [
+      "vfitness"
+    ],
+    "remove": [],
+    "result": "---\ntags:\n  - vfitness\n---\n",
+    "item_note": false,
+    "frontmatter_valid": true,
+    "frontmatter_tags": []
+  },
+  {
+    "name": "add to a note ending without a newline",
+    "text": "---\ntitle: Plan\n---\nBody",
+    "add": [
+      "vfitness"
+    ],
+    "remove": [],
+    "result": "---\ntitle: Plan\ntags:\n  - vfitness\n---\nBody",
+    "item_note": false,
+    "frontmatter_valid": true,
+    "frontmatter_tags": []
+  },
+  {
+    "name": "remove the only frontmatter tag drops the block",
+    "text": "---\ntags:\n  - vfitness\n---\nBody\n",
+    "add": [],
+    "remove": [
+      "vfitness"
+    ],
+    "result": "Body\n",
+    "item_note": false,
+    "frontmatter_valid": true,
+    "frontmatter_tags": [
+      "vfitness"
+    ]
+  },
+  {
+    "name": "remove a tag and its section",
+    "text": "---\ntitle: Spec\ntags: [vfitness, vfitness/spec, cpu]\n---\nBody\n",
+    "add": [],
+    "remove": [
+      "vfitness",
+      "vfitness/spec"
+    ],
+    "result": "---\ntitle: Spec\ntags:\n  - cpu\n---\nBody\n",
+    "item_note": false,
+    "frontmatter_valid": true,
+    "frontmatter_tags": [
+      "vfitness",
+      "vfitness/spec",
+      "cpu"
+    ]
+  },
+  {
+    "name": "remove a body tag on its own line",
+    "text": "Body\n#vfitness\nMore\n",
+    "add": [],
+    "remove": [
+      "vfitness"
+    ],
+    "result": "Body\nMore\n",
+    "item_note": false,
+    "frontmatter_valid": true,
+    "frontmatter_tags": []
+  },
+  {
+    "name": "remove a body tag mid-line",
+    "text": "Run a #vfitness test today\n",
+    "add": [],
+    "remove": [
+      "vfitness"
+    ],
+    "result": "Run a test today\n",
+    "item_note": false,
+    "frontmatter_valid": true,
+    "frontmatter_tags": []
+  },
+  {
+    "name": "remove a body tag at the end of a line",
+    "text": "Body #vfitness/old\n",
+    "add": [],
+    "remove": [
+      "vfitness/old"
+    ],
+    "result": "Body \n",
+    "item_note": false,
+    "frontmatter_valid": true,
+    "frontmatter_tags": []
+  },
+  {
+    "name": "remove ignores code",
+    "text": "Body #vfitness\n```\n#vfitness\n```\n",
+    "add": [],
+    "remove": [
+      "vfitness"
+    ],
+    "result": "Body \n```\n#vfitness\n```\n",
+    "item_note": false,
+    "frontmatter_valid": true,
+    "frontmatter_tags": []
+  },
+  {
+    "name": "remove is case-insensitive",
+    "text": "---\ntags: [vFitness]\n---\nBody #VFITNESS\n",
+    "add": [],
+    "remove": [
+      "vfitness"
+    ],
+    "result": "Body \n",
+    "item_note": false,
+    "frontmatter_valid": true,
+    "frontmatter_tags": [
+      "vFitness"
+    ]
+  },
+  {
+    "name": "remove from frontmatter and body",
+    "text": "---\ntags: [vfitness]\ntitle: X\n---\nBody #vfitness and more\n",
+    "add": [],
+    "remove": [
+      "vfitness"
+    ],
+    "result": "---\ntitle: X\n---\nBody and more\n",
+    "item_note": false,
+    "frontmatter_valid": true,
+    "frontmatter_tags": [
+      "vfitness"
+    ]
+  },
+  {
+    "name": "an item note",
+    "text": "---\nlist: \"[[Camping trip]]\"\n---\nPoles\n",
+    "add": [
+      "vfitness"
+    ],
+    "remove": [],
+    "result": "---\nlist: \"[[Camping trip]]\"\ntags:\n  - vfitness\n---\nPoles\n",
+    "item_note": true,
+    "frontmatter_valid": true,
+    "frontmatter_tags": []
+  },
+  {
+    "name": "tag key alone",
+    "text": "---\ntag: cpu\n---\nBody\n",
+    "add": [
+      "vfitness"
+    ],
+    "remove": [],
+    "result": "---\ntags:\n  - cpu\n  - vfitness\n---\nBody\n",
+    "item_note": false,
+    "frontmatter_valid": true,
+    "frontmatter_tags": [
+      "cpu"
+    ]
+  },
+  {
+    "name": "add beside an unquoted colon in a value",
+    "text": "---\ntitle: A: B\n---\nBody\n",
+    "add": [
+      "vfitness"
+    ],
+    "remove": [],
+    "result": "---\ntitle: A: B\ntags:\n  - vfitness\n---\nBody\n",
+    "item_note": false,
+    "frontmatter_valid": true,
+    "frontmatter_tags": []
+  },
+  {
+    "name": "add to comment-only frontmatter",
+    "text": "---\n# just a comment\n---\nBody\n",
+    "add": [
+      "vfitness"
+    ],
+    "remove": [],
+    "result": "---\n# just a comment\ntags:\n  - vfitness\n---\nBody\n",
+    "item_note": false,
+    "frontmatter_valid": true,
+    "frontmatter_tags": []
+  },
+  {
+    "name": "add to tab-indented frontmatter goes in the body",
+    "text": "---\n\ttitle: x\n---\nBody\n",
+    "add": [
+      "vfitness"
+    ],
+    "remove": [],
+    "result": "---\n\ttitle: x\n---\nBody\n\n#vfitness\n",
+    "item_note": false,
+    "frontmatter_valid": false,
+    "frontmatter_tags": []
+  },
+  {
+    "name": "remove every tag with blank lines in the list",
+    "text": "---\ntags:\n  - a\n\n  - b\n\ntitle: x\n---\nBody\n",
+    "add": [],
+    "remove": [
+      "a",
+      "b"
+    ],
+    "result": "---\n\ntitle: x\n---\nBody\n",
+    "item_note": false,
+    "frontmatter_valid": true,
+    "frontmatter_tags": [
+      "a",
+      "b"
+    ]
+  },
+  {
+    "name": "remove with an indented comment in the list",
+    "text": "---\ntags:\n  - a\n  # why\n  - b\ntitle: x\n---\nBody\n",
+    "add": [],
+    "remove": [
+      "a"
+    ],
+    "result": "---\ntags:\n  - b\ntitle: x\n---\nBody\n",
+    "item_note": false,
+    "frontmatter_valid": true,
+    "frontmatter_tags": [
+      "a",
+      "b"
+    ]
+  },
+  {
+    "name": "remove with a column-0 comment in the list leaves it",
+    "text": "---\ntags:\n  - a\n# why\n  - b\n---\nBody\n",
+    "add": [],
+    "remove": [
+      "a",
+      "b"
+    ],
+    "result": "---\ntags:\n  - a\n# why\n  - b\n---\nBody\n",
+    "item_note": false,
+    "frontmatter_valid": false,
+    "frontmatter_tags": [
+      "a"
+    ]
+  },
+  {
+    "name": "remove from a multiline flow list",
+    "text": "---\ntags: [\n  a,\n  b\n  ]\ntitle: x\n---\nBody\n",
+    "add": [],
+    "remove": [
+      "a"
+    ],
+    "result": "---\ntags:\n  - b\ntitle: x\n---\nBody\n",
+    "item_note": false,
+    "frontmatter_valid": true,
+    "frontmatter_tags": [
+      "a",
+      "b"
+    ]
+  },
+  {
+    "name": "remove from a flow list closed at column 0 leaves it",
+    "text": "---\ntags: [\n  a,\n  b\n]\n---\nBody\n",
+    "add": [],
+    "remove": [
+      "a"
+    ],
+    "result": "---\ntags: [\n  a,\n  b\n]\n---\nBody\n",
+    "item_note": false,
+    "frontmatter_valid": false,
+    "frontmatter_tags": [
+      "[",
+      "a",
+      "b"
+    ]
+  },
+  {
+    "name": "add beside a quoted tags key",
+    "text": "---\n\"tags\": [a]\n---\nBody\n",
+    "add": [
+      "vfitness"
+    ],
+    "remove": [],
+    "result": "---\ntags:\n  - a\n  - vfitness\n---\nBody\n",
+    "item_note": false,
+    "frontmatter_valid": true,
+    "frontmatter_tags": [
+      "a"
+    ]
+  },
+  {
+    "name": "remove from a single-quoted tag key",
+    "text": "---\n'tag': a\ntitle: x\n---\nBody\n",
+    "add": [],
+    "remove": [
+      "a"
+    ],
+    "result": "---\ntitle: x\n---\nBody\n",
+    "item_note": false,
+    "frontmatter_valid": true,
+    "frontmatter_tags": [
+      "a"
+    ]
+  },
+  {
+    "name": "add with both tag and tags",
+    "text": "---\ntag: a\ntitle: x\ntags: [b]\n---\nBody\n",
+    "add": [
+      "vfitness"
+    ],
+    "remove": [],
+    "result": "---\ntags:\n  - a\n  - b\n  - vfitness\ntitle: x\n---\nBody\n",
+    "item_note": false,
+    "frontmatter_valid": true,
+    "frontmatter_tags": [
+      "a",
+      "b"
+    ]
+  },
+  {
+    "name": "remove with both tag and tags",
+    "text": "---\ntag: a\ntitle: x\nTags:\n  - b\n---\nBody\n",
+    "add": [],
+    "remove": [
+      "a",
+      "b"
+    ],
+    "result": "---\ntitle: x\n---\nBody\n",
+    "item_note": false,
+    "frontmatter_valid": true,
+    "frontmatter_tags": [
+      "a",
+      "b"
+    ]
+  },
+  {
+    "name": "remove leaves inline code",
+    "text": "Text `#vfitness` and #vfitness\n",
+    "add": [],
+    "remove": [
+      "vfitness"
+    ],
+    "result": "Text `#vfitness` and \n",
+    "item_note": false,
+    "frontmatter_valid": true,
+    "frontmatter_tags": []
+  },
+  {
+    "name": "remove leaves a link heading",
+    "text": "See [[Note#vfitness]] #vfitness\n",
+    "add": [],
+    "remove": [
+      "vfitness"
+    ],
+    "result": "See [[Note#vfitness]] \n",
+    "item_note": false,
+    "frontmatter_valid": true,
+    "frontmatter_tags": []
+  },
+  {
+    "name": "add after a BOM",
+    "text": "﻿Body\n",
+    "add": [
+      "vfitness"
+    ],
+    "remove": [],
+    "result": "﻿---\ntags:\n  - vfitness\n---\nBody\n",
+    "item_note": false,
+    "frontmatter_valid": true,
+    "frontmatter_tags": []
+  },
+  {
+    "name": "add after a BOM with frontmatter",
+    "text": "﻿---\ntitle: x\n---\nBody\n",
+    "add": [
+      "vfitness"
+    ],
+    "remove": [],
+    "result": "﻿---\ntitle: x\ntags:\n  - vfitness\n---\nBody\n",
+    "item_note": false,
+    "frontmatter_valid": true,
+    "frontmatter_tags": []
+  },
+  {
+    "name": "add and remove together",
+    "text": "---\ntags: [a, b]\n---\nBody #a\n",
+    "add": [
+      "c"
+    ],
+    "remove": [
+      "a"
+    ],
+    "result": "---\ntags:\n  - b\n  - c\n---\nBody \n",
+    "item_note": false,
+    "frontmatter_valid": true,
+    "frontmatter_tags": [
+      "a",
+      "b"
+    ]
+  },
+  {
+    "name": "remove a frontmatter tag with a dot",
+    "text": "---\ntags: [vfitness/v1.0, x]\n---\nBody\n",
+    "add": [],
+    "remove": [
+      "#vfitness/v1.0/"
+    ],
+    "result": "---\ntags:\n  - x\n---\nBody\n",
+    "item_note": false,
+    "frontmatter_valid": true,
+    "frontmatter_tags": [
+      "vfitness/v1.0",
+      "x"
+    ]
+  },
+  {
+    "name": "add a dash and a YAML keyword",
+    "text": "---\ntitle: x\n---\nBody\n",
+    "add": [
+      "-",
+      "true",
+      "Null"
+    ],
+    "remove": [],
+    "result": "---\ntitle: x\ntags:\n  - \"-\"\n  - \"true\"\n  - \"Null\"\n---\nBody\n",
+    "item_note": false,
+    "frontmatter_valid": true,
+    "frontmatter_tags": []
+  },
+  {
+    "name": "add beside a boolean tag",
+    "text": "---\ntags: [true, 1.50, +3]\n---\nBody\n",
+    "add": [
+      "vfitness"
+    ],
+    "remove": [],
+    "result": "---\ntags:\n  - \"True\"\n  - \"1.5\"\n  - \"3\"\n  - vfitness\n---\nBody\n",
+    "item_note": false,
+    "frontmatter_valid": true,
+    "frontmatter_tags": [
+      "True",
+      "1.5",
+      "3"
+    ]
+  },
+  {
+    "name": "add is casefolded",
+    "text": "Body #strasse\n",
+    "add": [
+      "STRAẞE"
+    ],
+    "remove": [],
+    "result": "Body #strasse\n",
+    "item_note": false,
+    "frontmatter_valid": true,
+    "frontmatter_tags": []
+  },
+  {
+    "name": "remove is casefolded",
+    "text": "Body #ΣΟΦΙΑ\n",
+    "add": [],
+    "remove": [
+      "σοφια"
+    ],
+    "result": "Body \n",
+    "item_note": false,
+    "frontmatter_valid": true,
+    "frontmatter_tags": []
+  },
+  {
+    "name": "non-ASCII digits are not a tag",
+    "text": "Body #١٢٣ #²\n",
+    "add": [
+      "x"
+    ],
+    "remove": [
+      "١٢٣",
+      "²"
+    ],
+    "result": "---\ntags:\n  - x\n---\nBody #١٢٣ #²\n",
+    "item_note": false,
+    "frontmatter_valid": true,
+    "frontmatter_tags": []
+  },
+  {
+    "name": "only newlines split frontmatter lines",
+    "text": "---\ntitle: a bc\ntags: [x]\n---\nBody\n",
+    "add": [
+      "y"
+    ],
+    "remove": [],
+    "result": "---\ntitle: a bc\ntags:\n  - x\n  - y\n---\nBody\n",
+    "item_note": false,
+    "frontmatter_valid": true,
+    "frontmatter_tags": [
+      "x"
+    ]
+  },
+  {
+    "name": "repeated tags keys keep the last",
+    "text": "---\ntags: a\ntags: b\n---\nBody\n",
+    "add": [
+      "c"
+    ],
+    "remove": [],
+    "result": "---\ntags:\n  - b\n  - c\n---\nBody\n",
+    "item_note": false,
+    "frontmatter_valid": true,
+    "frontmatter_tags": [
+      "b"
+    ]
+  },
+  {
+    "name": "remove from a CRLF list",
+    "text": "---\r\ntags:\r\n  - a\r\n  - b\r\n---\r\nBody\r\n",
+    "add": [],
+    "remove": [
+      "a"
+    ],
+    "result": "---\r\ntags:\r\n  - b\r\n---\r\nBody\r\n",
+    "item_note": false,
+    "frontmatter_valid": true,
+    "frontmatter_tags": [
+      "a",
+      "b"
+    ]
+  },
+  {
+    "name": "frontmatter: escapes, blocks and flow maps",
+    "text": "---\ntags: \"a\\u00e9 b\\ud83d\\ude00\"\ntitle: |\n  x\n  y\nmeta: {a: 1, 'b': [x]}\n---\nBody\n",
+    "add": [
+      "z"
+    ],
+    "remove": [],
+    "result": "---\ntags:\n  - aé\n  - b😀\n  - z\ntitle: |\n  x\n  y\nmeta: {a: 1, 'b': [x]}\n---\nBody\n",
+    "item_note": false,
+    "frontmatter_valid": true,
+    "frontmatter_tags": [
+      "aé",
+      "b😀"
+    ]
+  },
+  {
+    "name": "frontmatter: nested items are not tags",
+    "text": "---\ntags:\n  - - nested\n  - k: v\n  - plain\n  -\n    - deep\n---\nBody\n",
+    "add": [
+      "z"
+    ],
+    "remove": [],
+    "result": "---\ntags:\n  - plain\n  - z\n---\nBody\n",
+    "item_note": false,
+    "frontmatter_valid": true,
+    "frontmatter_tags": [
+      "plain"
+    ]
+  },
+  {
+    "name": "frontmatter: a folded tag block",
+    "text": "---\ntag: >-\n  folded\n  text\n---\nBody\n",
+    "add": [
+      "z"
+    ],
+    "remove": [
+      "text"
+    ],
+    "result": "---\ntags:\n  - folded\n  - z\n---\nBody\n",
+    "item_note": false,
+    "frontmatter_valid": true,
+    "frontmatter_tags": [
+      "folded",
+      "text"
+    ]
+  },
+  {
+    "name": "frontmatter: a quoted tag and a comment",
+    "text": "---\ntags: 'it''s' # c\n---\nBody\n",
+    "add": [
+      "z"
+    ],
+    "remove": [],
+    "result": "---\ntags:\n  - it's\n  - z\n---\nBody\n",
+    "item_note": false,
+    "frontmatter_valid": true,
+    "frontmatter_tags": [
+      "it's"
+    ]
+  },
+  {
+    "name": "frontmatter: a bad escape is kept as written",
+    "text": "---\ntags: \"bad\\x\"\n---\nBody\n",
+    "add": [
+      "z"
+    ],
+    "remove": [],
+    "result": "---\ntags:\n  - bad\\x\n  - z\n---\nBody\n",
+    "item_note": false,
+    "frontmatter_valid": true,
+    "frontmatter_tags": [
+      "bad\\x"
+    ]
+  },
+  {
+    "name": "frontmatter: a tab in a quoted string",
+    "text": "---\ntags: \"tab\there\"\n---\nBody\n",
+    "add": [
+      "z"
+    ],
+    "remove": [],
+    "result": "---\ntags:\n  - tab\n  - here\n  - z\n---\nBody\n",
+    "item_note": false,
+    "frontmatter_valid": true,
+    "frontmatter_tags": [
+      "tab",
+      "here"
+    ]
+  },
+  {
+    "name": "frontmatter: an unclosed quote",
+    "text": "---\ntags: \"open\n---\nBody\n",
+    "add": [
+      "z"
+    ],
+    "remove": [],
+    "result": "---\ntags: \"open\n---\nBody\n\n#z\n",
+    "item_note": false,
+    "frontmatter_valid": false,
+    "frontmatter_tags": [
+      "\"open"
+    ]
+  },
+  {
+    "name": "frontmatter: a list item at the key's indent",
+    "text": "---\ntags:\n- a\n- b\n---\nBody\n",
+    "add": [
+      "z"
+    ],
+    "remove": [
+      "a"
+    ],
+    "result": "---\ntags:\n  - b\n  - z\n---\nBody\n",
+    "item_note": false,
+    "frontmatter_valid": true,
+    "frontmatter_tags": [
+      "a",
+      "b"
+    ]
+  }
+]

@@ -4,17 +4,23 @@
   import { swipeSheetsClosed } from '@vjournal/theme/sheet.ts';
   import Editor from '#lib/Editor.svelte';
   import Icon from '#lib/Icon.svelte';
+  import { serialRunner } from '#lib/serial.ts';
   import ListView from '#lib/ListView.svelte';
   import Tree from '#lib/Tree.svelte';
   import CollectionView from '#lib/CollectionView.svelte';
   import CollectionModal from '#lib/CollectionModal.svelte';
   import ShareWarningModal from '#lib/ShareWarningModal.svelte';
   import TagsView from '#lib/TagsView.svelte';
+  import InboxView from '#lib/InboxView.svelte';
   import {
+    cleanSection,
     collectionItemCount,
+    collectionTagsOn,
     collectionsForFile,
     extractNoteTags,
+    filingTag,
     newlySharedCollections,
+    unfiledEntries,
   } from '#lib/collections.ts';
   import {
     recentMore,
@@ -136,6 +142,19 @@
       : null,
   );
   let showTags = $state(false);
+  // The Inbox (vTodo #609): what isn't in one of your collections yet.
+  let showInbox = $state(false);
+  let filingBusy = $state(false);
+  let filingSheet = $state(false);
+  let filingCollectionId = $state('');
+  let filingSection = $state('');
+  const ownCollections = $derived(
+    activeCollections.filter((c) => c.role === 'owner'),
+  );
+  const hasOwnCollection = $derived(
+    collections.some((c) => c.role === 'owner'),
+  );
+  const inboxItems = $derived(unfiledEntries(collections, entries, hitsById));
   let collectionModal = $state<{
     mode: 'create' | 'edit' | 'share';
     tag?: string;
@@ -338,6 +357,7 @@
     browse = null;
     activeCollectionId = null;
     showTags = false;
+    showInbox = false;
     filters = { ...NO_FILTERS };
     query = '';
     opening++;
@@ -354,6 +374,7 @@
     file = null;
     browse = null;
     showTags = false;
+    showInbox = false;
     opening++;
     note = null;
     buffer = '';
@@ -362,8 +383,161 @@
     drawer = false;
     activeCollectionId = id;
   }
+  function openInbox() {
+    flushSave();
+    settings = false;
+    account = false;
+    file = null;
+    browse = null;
+    activeCollectionId = null;
+    showTags = false;
+    opening++;
+    note = null;
+    buffer = '';
+    backlinks = [];
+    loading = false;
+    drawer = false;
+    showInbox = true;
+  }
+  /** Put notes, lists and files in a collection (or a section of it), as
+   * the server's add_to_collection: a note's tag goes in its text (the
+   * daemon's retag_note, offline), a list's or file's is stored (file_tags,
+   * online). Asks first when that shares them through a shared collection. */
+  async function fileInto(
+    items: Entry[],
+    coll: Collection,
+    section: string,
+    confirmed = false,
+  ) {
+    const plan = items
+      .map((entry) => {
+        const tags = hitsById.get(entry.id)?.tags ?? [];
+        return { entry, tags, tag: filingTag(coll, tags, section) };
+      })
+      .filter((p): p is typeof p & { tag: string } => p.tag !== null);
+    if (!plan.length) return;
+    if (!confirmed) {
+      const triggered = new Map<string, Collection>();
+      for (const p of plan)
+        for (const c of newlySharedCollections(collections, p.tags, [
+          ...p.tags,
+          p.tag,
+        ]))
+          triggered.set(c.id, c);
+      if (triggered.size) {
+        shareWarning = {
+          itemTitle:
+            plan.length === 1
+              ? plan[0].entry.title ||
+                plan[0].entry.path
+                  .split('/')
+                  .at(-1)!
+                  .replace(/\.(md|list)$/, '')
+              : `${plan.length} items`,
+          itemKind: plan.length === 1 ? plan[0].entry.kind : 'selection',
+          collections: [...triggered.values()],
+          oncancel: () => {
+            shareWarning = null;
+          },
+          onconfirm: () => {
+            shareWarning = null;
+            void fileInto(items, coll, section, true);
+          },
+        };
+        return;
+      }
+    }
+    await applyFiling(
+      plan.map((p) => ({ entry: p.entry, add: [p.tag], remove: [] })),
+    );
+  }
+  /** Take notes, lists and files out of a collection: its tag and every
+   * section tag. A file that's in only because a note embeds it stays. */
+  async function takeOut(items: Entry[], coll: Collection) {
+    const plan: { entry: Entry; add: string[]; remove: string[] }[] = [];
+    const stuck: string[] = [];
+    for (const entry of items) {
+      let tags = hitsById.get(entry.id)?.tags ?? [];
+      if (entry.kind === 'attachment') {
+        // Its search tags include those from the notes that embed it; only
+        // its own can come off.
+        try {
+          tags = (
+            await rpc<FileTags>({
+              method: 'file_tags',
+              params: { path: entry.path },
+            })
+          ).tags;
+        } catch (cause) {
+          error = describe(cause);
+          return;
+        }
+      }
+      const remove = collectionTagsOn(coll, tags);
+      if (remove.length) plan.push({ entry, add: [], remove });
+      else if (entry.kind === 'attachment')
+        stuck.push(entry.path.split('/').at(-1)!);
+    }
+    await applyFiling(plan);
+    if (stuck.length)
+      error = `${stuck.join(', ')}: in ${coll.name} because a note in it embeds ${stuck.length === 1 ? 'it' : 'them'}. Take ${stuck.length === 1 ? 'it' : 'them'} out of that note instead.`;
+  }
+  async function applyFiling(
+    plan: { entry: Entry; add: string[]; remove: string[] }[],
+  ) {
+    if (!plan.length) return;
+    filingBusy = true;
+    const problems: string[] = [];
+    try {
+      for (const { entry, add, remove } of plan) {
+        const name = entry.title || entry.path.split('/').at(-1)!;
+        try {
+          if (entry.kind === 'note') {
+            if (note?.path === entry.path) {
+              // Save what's typed first, waiting for a save already running.
+              if (saveTimer) clearTimeout(saveTimer);
+              await save();
+            }
+            if (drafts[entry.path]) {
+              problems.push(`${name} has unsaved changes`);
+              continue;
+            }
+            const before = note?.path === entry.path ? note.hash : null;
+            const saved = await rpc<Note>({
+              method: 'retag_note',
+              params: { path: entry.path, add, remove },
+            });
+            // Typed meanwhile: keep the typing. Its save is from the old
+            // hash, so the daemon refuses it as a conflict, never overwrites.
+            if (
+              note?.path === entry.path &&
+              note.hash === before &&
+              !drafts[entry.path]
+            ) {
+              note = saved;
+              buffer = saved.content;
+            }
+          } else {
+            const res = await rpc<FileTags>({
+              method: 'file_tags',
+              params: { path: entry.path, add, remove },
+            });
+            if (note?.path === entry.path) listTags = res.tags;
+            if (file?.id === entry.id) fileTags = res;
+          }
+        } catch (cause) {
+          problems.push(`${name}: ${describe(cause)}`);
+        }
+      }
+      await refresh(true);
+    } finally {
+      filingBusy = false;
+    }
+    if (problems.length) error = problems.join('; ');
+  }
   function openTags() {
     flushSave();
+    showInbox = false;
     settings = false;
     account = false;
     file = null;
@@ -384,6 +558,7 @@
     browse = null;
     activeCollectionId = null;
     showTags = false;
+    showInbox = false;
     opening++;
     note = null;
     buffer = '';
@@ -412,6 +587,7 @@
   function browseTab(next: Tab) {
     activeCollectionId = null;
     showTags = false;
+    showInbox = false;
     tab = next;
     showMore();
   }
@@ -862,6 +1038,7 @@
       if (activeCollectionId === coll.id) {
         activeCollectionId = null;
         showTags = true;
+        showInbox = false;
       }
     } catch (cause) {
       error = describe(cause);
@@ -962,7 +1139,6 @@
   // time from the hash it was opened at, so nothing is overwritten unseen:
   // a stale hash is the daemon's conflict, and the text stays here.
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
-  let again = false;
   // Paths whose last save failed, and why; edited again, they try again.
   let failed = $state<Record<string, string>>({});
   const saveProblem = $derived(note ? (failed[note.path] ?? '') : '');
@@ -1034,25 +1210,21 @@
       failed[path] = describe(cause);
     }
   }
-  async function save() {
-    if (saving) {
-      again = true;
-      return;
-    }
+  // One round of saves at a time; `await save()` waits for a round already
+  // running and the one after it, for what was typed meanwhile.
+  const saver = serialRunner(async () => {
+    // The open note first, then whatever was left behind.
+    const paths = [
+      ...new Set([note?.path ?? '', ...Object.keys(drafts)]),
+    ].filter((path) => drafts[path] && !(path in failed));
+    for (const path of paths) await writeDraft(path);
+  });
+  /** The daemon says the file changed, and that refreshes the rest. */
+  function save(): Promise<void> {
     saving = true;
-    try {
-      do {
-        again = false;
-        // The open note first, then whatever was left behind.
-        const paths = [
-          ...new Set([note?.path ?? '', ...Object.keys(drafts)]),
-        ].filter((path) => drafts[path] && !(path in failed));
-        for (const path of paths) await writeDraft(path);
-      } while (again);
-    } finally {
-      saving = false;
-    }
-    // The daemon says the file changed, and that refreshes the rest.
+    return saver.run().finally(() => {
+      if (!saver.busy) saving = false;
+    });
   }
   async function sync() {
     error = '';
@@ -1141,6 +1313,7 @@
     conflicts = [];
     status = { cursor: 0, files: 0, queued: 0, conflicts: 0, metadata_only: 0 };
     saving = false;
+    saver.reset();
     syncState = 'idle';
     connectedVault = vault.trim();
     try {
@@ -1695,7 +1868,8 @@
             !browse &&
             !settings &&
             !activeCollection &&
-            !showTags
+            !showTags &&
+            !showInbox
               ? 'page'
               : undefined}
             onclick={() => {
@@ -1753,6 +1927,19 @@
         {#if !conflictOnly && !filter}
           <details class="frame-section" open>
             <summary>Collections</summary>
+            {#if hasOwnCollection}
+              <button
+                class="frame-link"
+                aria-current={showInbox && !note && !file && !settings
+                  ? 'page'
+                  : undefined}
+                onclick={openInbox}
+                ><Icon name="inbox" size="sm" /><span class="name">Inbox</span
+                >{#if inboxItems.length}<span class="frame-count"
+                    >{inboxItems.length}</span
+                  >{/if}</button
+              >
+            {/if}
             {#each activeCollections as coll (coll.id)}
               {@const cnt = collectionItemCount(coll, entries, hitsById)}
               <button
@@ -1989,7 +2176,7 @@
               </div>
             </div>{/if}
           <header class="note-head">
-            {#if noteCrumbs.length}
+            {#if noteCrumbs.length || (current?.role === 'owner' && ownCollections.length)}
               <nav class="coll-crumbs" aria-label="Collections">
                 {#each noteCrumbs as cc (cc.collection.id)}
                   <button
@@ -2010,6 +2197,23 @@
                     {/if}
                   </button>
                 {/each}
+                {#if current?.role === 'owner' && ownCollections.length}
+                  <button
+                    type="button"
+                    class="coll-crumb"
+                    style="background:none;border:0;padding:0;cursor:pointer;font:inherit"
+                    onclick={() => {
+                      filingSection = '';
+                      filingCollectionId = ownCollections[0]?.id ?? '';
+                      filingSheet = true;
+                    }}
+                    ><Icon name="plus" size="sm" /><span
+                      >{noteCrumbs.some((c) => c.collection.role === 'owner')
+                        ? 'Collections'
+                        : 'Add to collection'}</span
+                    ></button
+                  >
+                {/if}
               </nav>
             {/if}
             {#if folderOf(note.path).length}<p class="crumbs">
@@ -2598,6 +2802,20 @@
             </div>
           </div>
         </main>
+      {:else if showInbox}
+        <InboxView
+          items={inboxItems}
+          {hitsById}
+          collections={ownCollections}
+          busy={filingBusy}
+          onback={home}
+          onopen={(entry) => void open(entry)}
+          onfile={(items, coll, section) => void fileInto(items, coll, section)}
+          onnewcollection={() => {
+            collectionModalError = '';
+            collectionModal = { mode: 'create', tag: '' };
+          }}
+        />
       {:else if activeCollection}
         <CollectionView
           collection={activeCollection}
@@ -2620,6 +2838,10 @@
             collectionModal = { mode: 'share', collection: coll };
           }}
           ondelete={(coll) => void deleteCollectionAction(coll)}
+          busy={filingBusy}
+          onremove={(items) => {
+            if (activeCollection) void takeOut(items, activeCollection);
+          }}
         />
       {:else if showTags}
         <TagsView
@@ -2791,6 +3013,70 @@
         >{creating === 'list' ? 'Start the list' : 'Start writing'}</button
       >
     </form>
+  </dialog>{/if}
+{#if filingSheet && current}<dialog
+    class="sheet"
+    use:modal
+    oncancel={() => (filingSheet = false)}
+    onclick={(event) => {
+      if (event.target === event.currentTarget) filingSheet = false;
+    }}
+    aria-label="Collections"
+  >
+    <p class="sheet-title">Collections</p>
+    <div class="filing">
+      {#each noteCrumbs.filter((c) => c.collection.role === 'owner') as cc (cc.collection.id)}
+        <div class="filing-in">
+          <span class="coll-crumb"
+            ><span
+              class="coll-dot"
+              data-colour={cc.collection.colour}
+              aria-hidden="true"
+            ></span><span>{cc.collection.name}</span>{#if cc.section}<span
+                class="coll-crumb-sep">&rsaquo;</span
+              ><span>{cc.section}</span>{/if}</span
+          >
+          <button
+            class="btn quiet"
+            disabled={filingBusy}
+            onclick={() => {
+              const entry = current;
+              filingSheet = false;
+              if (entry) void takeOut([entry], cc.collection);
+            }}>Take out</button
+          >
+        </div>
+      {/each}
+      <form
+        class="filing-add"
+        onsubmit={(event) => {
+          event.preventDefault();
+          const coll = ownCollections.find((c) => c.id === filingCollectionId);
+          const sec = cleanSection(filingSection);
+          if (sec === null) {
+            error = 'A section is one word: letters, numbers, - or _.';
+            return;
+          }
+          const entry = current;
+          filingSheet = false;
+          if (coll && entry) void fileInto([entry], coll, sec);
+        }}
+      >
+        <select bind:value={filingCollectionId} aria-label="Collection">
+          {#each ownCollections as c (c.id)}<option value={c.id}
+              >{c.name}</option
+            >{/each}
+        </select>
+        <input
+          type="text"
+          bind:value={filingSection}
+          placeholder="Section (optional)"
+          aria-label="Section (optional)"
+          autocomplete="off"
+        />
+        <button class="btn" type="submit" disabled={filingBusy}>Add</button>
+      </form>
+    </div>
   </dialog>{/if}
 {#if collectionModal}
   <CollectionModal

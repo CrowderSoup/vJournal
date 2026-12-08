@@ -19,6 +19,8 @@ pub struct Hit {
     pub snippet: String,
     pub tags: Vec<String>,
     pub items: Option<(u32, u32)>,
+    /// A note on a list item: its frontmatter has `list:`.
+    pub item_note: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -523,9 +525,9 @@ impl Index {
         let kind = "json_extract(f.meta,'$.kind')";
         let typed = !query.trim().is_empty();
         let sql = if typed {
-            format!("SELECT search.id,search.title,{marks},CASE WHEN {kind}='list' THEN search.body END FROM search JOIN files f ON f.id=search.id WHERE search MATCH ?1 ORDER BY rank LIMIT ?2")
+            format!("SELECT search.id,search.title,{marks},CASE WHEN {kind} IN ('list','note') THEN search.body END,{kind} FROM search JOIN files f ON f.id=search.id WHERE search MATCH ?1 ORDER BY rank LIMIT ?2")
         } else {
-            format!("SELECT search.id,search.title,'',CASE WHEN {kind}='list' THEN search.body END FROM search JOIN files f ON f.id=search.id")
+            format!("SELECT search.id,search.title,'',CASE WHEN {kind} IN ('list','note') THEN search.body END,{kind} FROM search JOIN files f ON f.id=search.id")
         };
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = if typed {
@@ -539,7 +541,7 @@ impl Index {
             .conn
             .prepare("SELECT tag FROM tags WHERE source=? ORDER BY tag")?;
         rows.into_iter()
-            .map(|(id, title, snippet, body)| {
+            .map(|(id, title, snippet, body, kind)| {
                 let mut tags = tags
                     .query_map([&id], |r| r.get(0))?
                     .collect::<rusqlite::Result<Vec<String>>>()?;
@@ -548,7 +550,10 @@ impl Index {
                         tags.push(tag);
                     }
                 }
-                let items = body.and_then(|body| {
+                let is_list = kind.as_deref() == Some("list");
+                let item_note = kind.as_deref() == Some("note")
+                    && body.as_deref().is_some_and(note::is_item_note);
+                let items = body.filter(|_| is_list).and_then(|body| {
                     let list = list::List::parse_with_missing_ids(&body, true).ok()?;
                     let left = list.items.iter().filter(|i| !i.checked).count();
                     Some((left as u32, list.items.len() as u32))
@@ -559,6 +564,7 @@ impl Index {
                     snippet,
                     tags,
                     items,
+                    item_note,
                 })
             })
             .collect()
@@ -630,9 +636,9 @@ impl Index {
     }
 }
 /// id, title, snippet, and a list's text (None for anything else).
-type HitRow = (String, String, String, Option<String>);
+type HitRow = (String, String, String, Option<String>, Option<String>);
 fn hit_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<HitRow> {
-    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
 }
 #[cfg(test)]
 mod tests {

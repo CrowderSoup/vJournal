@@ -44,7 +44,7 @@
   <div class="note-layout">
     <article class="paper">
       <header class="note-head">
-        {% if collection_crumbs %}
+        {% if collection_crumbs or filing %}
           <nav class="coll-crumbs" aria-label="Collections">
             {% for cc in collection_crumbs %}
               <a class="coll-crumb" href="{% url 'collection' cc.id %}{% if cc.section_key %}#section-{{ cc.section_key }}{% endif %}">
@@ -53,6 +53,7 @@
                 {% if cc.section %}<span class="coll-crumb-sep">&rsaquo;</span><span>{{ cc.section }}</span>{% endif %}
               </a>
             {% endfor %}
+            {% include "web/_filing.html" %}
           </nav>
         {% endif %}
         {% if from_list %}<a class="from-list" href="{% url 'list' from_list.id %}"><svg class="i"><use href="#i-list"/></svg><span>{{ from_list.title }}{% if from_list.item %} · {{ from_list.item }}{% endif %}</span></a>{% endif %}
