@@ -1420,12 +1420,20 @@ dialog.sheet::before {
   font-weight: 400;
 }
 
-/* Tags page list rows with Make a collection action */
+/* Tags page list rows with Make a collection action. The tag name sits over
+   its counts on the left and the action on the right, so a long tag wraps in
+   its own column instead of running into the counts. The name column keeps
+   at least 9rem (or half a narrow row) so the action can't squeeze it into
+   mid-word breaks; a long collection name in the action truncates instead. */
 .tag-list-row {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(min(9rem, 50%), 1fr) auto;
+  grid-template-areas:
+    'main cta'
+    'meta cta';
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  column-gap: 14px;
+  row-gap: 2px;
   padding: 13px 16px;
   border-top: 1px solid var(--line-soft);
 }
@@ -1433,26 +1441,34 @@ dialog.sheet::before {
   border-top: 0;
 }
 .tag-list-main {
+  grid-area: main;
   display: flex;
   align-items: center;
   gap: 10px;
   min-width: 0;
-  flex: 1;
   color: var(--ink);
   text-decoration: none;
   font-weight: 650;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
 }
 .tag-list-main:hover {
   color: var(--teal);
 }
 .tag-list-meta {
+  grid-area: meta;
+  min-width: 0;
   color: var(--ink-subtle);
-  font-size: 0.86rem;
+  font-size: 0.84rem;
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
 }
 .tag-list-cta {
-  flex: none;
+  grid-area: cta;
+  justify-self: end;
+  min-width: 0;
+  max-width: 14rem;
+  overflow: hidden;
+  white-space: nowrap;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -1471,6 +1487,11 @@ dialog.sheet::before {
   border-color: var(--teal);
   background: var(--teal-soft);
   color: var(--teal-strong);
+}
+.tag-list-cta-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Centered modal dialog (Make a collection, Edit collection, Share warning) */

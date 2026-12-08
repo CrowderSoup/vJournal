@@ -28,9 +28,9 @@
             {% if t.notes_count %}{{ t.notes_count }} note{{ t.notes_count|pluralize }}{% endif %}{% if t.notes_count and t.files_count %} · {% endif %}{% if t.files_count %}{{ t.files_count }} file{{ t.files_count|pluralize }}{% endif %}{% if t.lists_count %}{% if t.notes_count or t.files_count %} · {% endif %}{{ t.lists_count }} list{{ t.lists_count|pluralize }}{% endif %}
           </span>
           {% if t.collection %}
-            <a class="tag-list-cta" href="{% url 'collection' t.collection.id %}">
+            <a class="tag-list-cta" href="{% url 'collection' t.collection.id %}" title="{{ t.collection.name }}">
               <span class="coll-dot" data-colour="{{ t.collection.colour }}" aria-hidden="true"></span>
-              {{ t.collection.name }}
+              <span class="tag-list-cta-name">{{ t.collection.name }}</span>
             </a>
           {% else %}
             <a class="tag-list-cta"

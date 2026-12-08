@@ -362,6 +362,21 @@ textarea.input:focus {
 
 /* --- cards and rows ----------------------------------------------------------- */
 
+/* A page's heading block (Tags), as the web app draws it: clear of the card
+   below it. */
+.page-head {
+  display: grid;
+  gap: 4px;
+  padding: 0 4px;
+  margin-bottom: 16px;
+}
+.page-head h1 {
+  margin-bottom: 4px;
+}
+.page-head .muted {
+  margin: 0;
+}
+
 .search-results {
   width: 100%;
 }
