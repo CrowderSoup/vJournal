@@ -91,6 +91,7 @@
             <button
               type="button"
               class="tag-list-cta"
+              title={row.collection.name}
               onclick={() => onopencollection(row.collection!.id)}
             >
               <span
@@ -98,7 +99,7 @@
                 data-colour={row.collection.colour}
                 aria-hidden="true"
               ></span>
-              {row.collection.name}
+              <span class="tag-list-cta-name">{row.collection.name}</span>
             </button>
           {:else}
             <button

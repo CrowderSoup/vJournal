@@ -1422,10 +1422,12 @@ dialog.sheet::before {
 
 /* Tags page list rows with Make a collection action. The tag name sits over
    its counts on the left and the action on the right, so a long tag wraps in
-   its own column instead of running into the counts. */
+   its own column instead of running into the counts. The name column keeps
+   at least 9rem (or half a narrow row) so the action can't squeeze it into
+   mid-word breaks; a long collection name in the action truncates instead. */
 .tag-list-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(min(9rem, 50%), 1fr) auto;
   grid-template-areas:
     'main cta'
     'meta cta';
@@ -1462,7 +1464,11 @@ dialog.sheet::before {
 }
 .tag-list-cta {
   grid-area: cta;
+  justify-self: end;
+  min-width: 0;
   max-width: 14rem;
+  overflow: hidden;
+  white-space: nowrap;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -1481,6 +1487,11 @@ dialog.sheet::before {
   border-color: var(--teal);
   background: var(--teal-soft);
   color: var(--teal-strong);
+}
+.tag-list-cta-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Centered modal dialog (Make a collection, Edit collection, Share warning) */

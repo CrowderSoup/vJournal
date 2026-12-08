@@ -1893,7 +1893,7 @@ dialog.sheet::before {
 }
 .tag-list-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(min(9rem, 50%), 1fr) auto;
   grid-template-areas: "main cta" "meta cta";
   align-items: center;
   column-gap: 14px;
@@ -1928,7 +1928,11 @@ dialog.sheet::before {
 }
 .tag-list-cta {
   grid-area: cta;
+  justify-self: end;
+  min-width: 0;
   max-width: 14rem;
+  overflow: hidden;
+  white-space: nowrap;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -1947,6 +1951,11 @@ dialog.sheet::before {
   border-color: var(--teal);
   background: var(--teal-soft);
   color: var(--teal-strong);
+}
+.tag-list-cta-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .modal-backdrop {
   position: fixed;
