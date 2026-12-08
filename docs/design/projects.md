@@ -1,6 +1,6 @@
 # Projects for notes (vTodo #609): what Collections already does, and what's left
 
-Status: design for sign-off. No feature code in this PR.
+Status: **signed off 2026-12-07**. Decisions are in §8. No feature code in this PR.
 Date: 2026-12-07.
 
 ## TL;DR
@@ -177,7 +177,7 @@ live tasks card is a separate, bigger job (§4.4).
 only if someone tags it, which is already true today. The Inbox **leaves out** daily notes (named
 `YYYY-MM-DD` or `type: daily`), `Dreams YYYY-MM-DD`, templates (`#template`), agent memories
 (`#agent-memory`) and item notes (frontmatter `list:`). Otherwise the Inbox would be mostly
-diary entries and would be useless as a to-file queue. (This exclusion list is Q-A2 below.)
+diary entries and would be useless as a to-file queue. (Confirmed in §8.)
 
 ## 4. Design for the remaining gaps
 
@@ -327,19 +327,21 @@ other.
 Everything else from the original proposal is either already shipped, belongs to #479, or is a new
 follow-up task.
 
-## 8. Questions for Aaron
+## 8. Decided (Aaron, 2026-12-07)
 
-1. **Rescope:** confirm #609 closes as "Collections, finished" and that there will be **no**
-   separate one-per-note `Project` object or `project:` frontmatter.
-2. **Inbox contents:** leave out daily notes, Dreams, `#template`, `#agent-memory` and item notes?
-   Should attachments be listed, or only notes and lists? Name: "Inbox", "Unfiled", or "Not in a
-   collection"?
-3. **Names:** confirm names stay unique per person, and that a Drop prefix rename tool (with
-   preview) is how vFitness loses its prefixes. The alternative is relying on `hide_prefix`
-   alone.
-4. **vTodo link:** is a link chip (URL) enough for now? Should the live tasks card be filed as a
-   separate cross-repo task?
-5. **Per-collection template:** worth adding now, or wait until templates are used more?
-6. **MCP shape:** `list_unfiled()` as its own tool (recommended), or `search(collection="none")`?
-7. **Avery:** have they already made a vFitness collection, and what's still missing for them?
-   Their answer could shrink phases 2–4.
+1. **Rescope:** #609 becomes "finish Collections". There is **no** separate `Project` object and
+   no `project:` frontmatter. The task is retitled "vJournal: finish Collections (Inbox, filing,
+   drop-prefix rename, vTodo link)".
+2. **Inbox:** called **"Inbox"**, to match vTodo. It shows **notes and lists only**, not
+   attachments, and leaves out daily notes, Dreams, `#template`, `#agent-memory` and list item
+   notes. This replaces the "notes, lists and attachments" meaning in §4.1.
+3. **Names** stay unique per person. Prefixes are removed with the **Drop prefix** rename and its
+   preview (§4.3). Links to renamed notes must be updated, or the rename must refuse safely.
+4. **vTodo:** a link chip only for now (§4.4). The live tasks card is filed as **vTodo #717**.
+5. **Per-collection templates wait.** The "+ New note" button in each section (§4.2) goes ahead.
+6. **MCP:** a dedicated `list_unfiled()` tool, plus `add_to_collection` and
+   `remove_from_collection`.
+7. **Avery:** ask for feedback after phases 1 and 2 ship.
+
+Build order: phase 1 (Inbox and filing) and phase 2 (Drop prefix) first, then phases 3 and 4
+(section "+ New note", Recent strip and the vTodo chip). `template_note` drops out of phase 3.
