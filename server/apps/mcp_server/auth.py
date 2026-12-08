@@ -16,6 +16,8 @@ from django.db import close_old_connections
 from mcp.server.auth.provider import AccessToken
 from oauth2_provider.models import get_access_token_model
 
+from observability import profiling
+
 SCOPE = "vjournal"
 
 
@@ -31,7 +33,9 @@ class DjangoTokenVerifier:
 def _verify(token: str) -> AccessToken | None:
     close_old_connections()  # see apps/mcp_server/tools.py:_call
     try:
-        return _lookup(token)
+        # Labelled with the request ("POST /mcp", config/asgi.py).
+        with profiling.request_thread():
+            return _lookup(token)
     finally:
         close_old_connections()
 
