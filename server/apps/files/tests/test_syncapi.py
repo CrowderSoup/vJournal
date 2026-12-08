@@ -988,7 +988,11 @@ def test_token_check_is_one_query(owner):
     again = refresh(tokens["refresh_token"]).json()
     found, sql = _queries(lambda: oauth_token(_token_request(again["access_token"])))
     assert found is not None and len(sql) == 1
-    # As is a token with no refresh family at all.
+    # As is a token with no refresh family at all — even when a revoked legacy
+    # device has token_family=None (SQL NULL = NULL is unknown, not true).
+    SyncDevice.objects.create(
+        user=owner, name="legacy", token_family=None, revoked_at=timezone.now()
+    )
     plain = authenticated(owner).defaults["HTTP_AUTHORIZATION"].removeprefix("Bearer ")
     found, sql = _queries(lambda: oauth_token(_token_request(plain)))
     assert found is not None and len(sql) == 1

@@ -21,6 +21,7 @@ import base64
 import contextvars
 import logging
 import os
+import queue
 import sys
 import threading
 import time
@@ -99,7 +100,8 @@ def endpoint(name: str | None) -> Iterator[None]:
 # (same labels, plus `endpoint`). The agent can't do this itself: its
 # oncpu=False is process-wide and would turn every CPU profile into wall time.
 #
-# Labels are route_name()'s for Django views, and MCP_ENDPOINT for the MCP app.
+# Labels are route_name()'s for Django views, and config/asgi.py's for the MCP
+# app ("POST /mcp").
 # The sync API's two clock-lock users are here to show whether they wait on
 # the SyncClock row (syncjournal.sync_atomic) or the pool, which CPU samples
 # can't.
@@ -115,27 +117,89 @@ WALL_CLOCK_INTERVAL = 0.01
 # A request that runs longer than this sends what it has so far and carries
 # on, so one that hangs for minutes shows up while it hangs.
 WALL_CLOCK_FLUSH_SECONDS = 60
+# Profiles waiting to go to Pyroscope. When Pyroscope is slow or down, newer
+# profiles drop on the floor instead of piling up threads or memory.
+WALL_CLOCK_QUEUE_SIZE = 8
+
+_active_endpoints_lock = threading.Lock()
+_active_endpoints: set[str] = set()
+
+_upload_lock = threading.Lock()
+_upload_queue: queue.Queue[tuple[str, Counter[str], float, float]] = queue.Queue(
+    maxsize=WALL_CLOCK_QUEUE_SIZE
+)
+_upload_worker: threading.Thread | None = None
+
+
+def _claim_endpoint(name: str) -> bool:
+    """At most one wall-clock sampler runs per endpoint at a time."""
+    with _active_endpoints_lock:
+        if name in _active_endpoints:
+            return False
+        _active_endpoints.add(name)
+        return True
+
+
+def _release_endpoint(name: str) -> None:
+    with _active_endpoints_lock:
+        _active_endpoints.discard(name)
+
+
+def _ensure_upload_worker() -> None:
+    global _upload_worker
+    if _upload_worker is not None and _upload_worker.is_alive():
+        return
+    with _upload_lock:
+        if _upload_worker is not None and _upload_worker.is_alive():
+            return
+        worker = threading.Thread(target=_run_upload_worker, name="wall-clock-uploader", daemon=True)
+        worker.start()
+        _upload_worker = worker
+
+
+def _run_upload_worker() -> None:
+    while True:
+        name, stacks, start, end = _upload_queue.get()
+        try:
+            send_wall(name, stacks, start, end)
+        except Exception:
+            log.warning("wall-clock profile not sent", exc_info=True)
+        finally:
+            _upload_queue.task_done()
+
+
+def _enqueue_wall(name: str, stacks: Counter[str], start: float, end: float) -> bool:
+    if not stacks:
+        return False
+    _ensure_upload_worker()
+    try:
+        _upload_queue.put_nowait((name, stacks, start, end))
+        return True
+    except queue.Full:
+        return False
 
 
 @contextmanager
 def wall_clock(name: str | None) -> Iterator[None]:
     """Sample this thread's wall-clock time while the block runs, if `name`
-    is one of WALL_CLOCK_ENDPOINTS."""
-    if not _started or name not in WALL_CLOCK_ENDPOINTS:
+    is one of WALL_CLOCK_ENDPOINTS and no other request is already sampling
+    it."""
+    if not _started or name not in WALL_CLOCK_ENDPOINTS or not _claim_endpoint(name):
         yield
         return
     sampler = _WallSampler(threading.get_ident(), name)
-    sampler.start()
     try:
+        sampler.start()
         yield
     finally:
         sampler.done.set()
+        _release_endpoint(name)
 
 
 class _Sampler(threading.Thread):
     """Every `interval`, adds the time since the last look to each stack
-    sample() returns, and sends them when the request ends (and every
-    WALL_CLOCK_FLUSH_SECONDS before that)."""
+    sample() returns, and hands them to the upload worker when the request
+    ends (and every WALL_CLOCK_FLUSH_SECONDS before that)."""
 
     interval = WALL_CLOCK_INTERVAL
 
@@ -150,26 +214,28 @@ class _Sampler(threading.Thread):
         raise NotImplementedError
 
     def run(self) -> None:
-        start = last = time.time()
+        window_wall_start = time.time()
+        window_mono_start = last = time.monotonic()
         while not self.done.wait(self.interval):
-            now = time.time()
+            now = time.monotonic()
             try:
                 for stack in self.sample():
                     self.stacks[stack] += now - last
             except Exception:
                 pass  # a stack that changed under us; the next look sees it
             last = now
-            if now - start >= WALL_CLOCK_FLUSH_SECONDS:
-                self.send(start, now)
-                start = now
-        self.send(start, time.time())
+            if now - window_mono_start >= WALL_CLOCK_FLUSH_SECONDS:
+                wall_now = time.time()
+                self.send(window_wall_start, wall_now)
+                window_wall_start = wall_now
+                # Reset after send() so any flush delay is never credited to
+                # the next sampled stack.
+                window_mono_start = last = time.monotonic()
+        self.send(window_wall_start, time.time())
 
     def send(self, start: float, end: float) -> None:
         stacks, self.stacks = self.stacks, Counter()
-        try:
-            send_wall(self.endpoint, stacks, start, end)
-        except Exception:
-            log.warning("wall-clock profile not sent", exc_info=True)
+        _enqueue_wall(self.endpoint, stacks, start, end)
 
 
 class _WallSampler(_Sampler):
@@ -202,7 +268,7 @@ async def serve_asgi(name: str, app, scope, receive, send) -> None:
     each where it's awaiting, and those threads. A task waiting on a thread
     shows as `...;SyncToAsync.__call__;<FutureIter>`, and the thread's own
     stack beside it under `<thread>`, so time can count twice there."""
-    if not _started or name not in WALL_CLOCK_ENDPOINTS:
+    if not _started or name not in WALL_CLOCK_ENDPOINTS or not _claim_endpoint(name):
         token = _request.set(_Labelled(name) if _started else None)
         try:
             await app(scope, receive, send)
@@ -211,12 +277,13 @@ async def serve_asgi(name: str, app, scope, receive, send) -> None:
         return
     sampler = _TaskSampler(asyncio.get_running_loop(), name)
     token = _request.set(sampler)
-    sampler.start()
     try:
+        sampler.start()
         await app(scope, receive, send)
     finally:
         _request.reset(token)
         sampler.done.set()
+        _release_endpoint(name)
 
 
 @contextmanager

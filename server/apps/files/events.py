@@ -18,6 +18,7 @@ import enum
 import logging
 from collections import defaultdict
 from contextlib import asynccontextmanager
+from functools import cache
 
 from django.db import connection, connections
 
@@ -85,6 +86,7 @@ class Listener(enum.Enum):
 NOTIFY_WAIT_INTERVAL = 60.0
 
 
+@cache
 def _listen_connection_class():
     import psycopg
 
@@ -92,8 +94,10 @@ def _listen_connection_class():
         """A connection that does nothing but LISTEN, so every wait on it
         may sleep NOTIFY_WAIT_INTERVAL."""
 
-        async def wait(self, gen, interval=None, timeout=None):
-            return await super().wait(gen, interval=NOTIFY_WAIT_INTERVAL, timeout=timeout)
+        async def wait(self, gen, interval=None, **kwargs):
+            if interval is None:
+                interval = NOTIFY_WAIT_INTERVAL
+            return await super().wait(gen, interval=interval, **kwargs)
 
     return ListenConnection
 

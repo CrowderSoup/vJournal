@@ -25,6 +25,7 @@ from observability import profiling  # noqa: E402
 
 MCP_PATHS = ("/mcp", "/mcp/")
 MCP_PREFIXES = ("/.well-known/oauth-protected-resource",)
+MCP_METHODS = frozenset({"GET", "POST", "DELETE", "HEAD", "OPTIONS"})
 
 
 def make_mcp_app():
@@ -56,8 +57,12 @@ def build(mcp_app):
             return
         if scope["type"] == "http" and path in MCP_PATHS:
             # Outside Django, so ProfileMiddleware never names these: label
-            # them here, as GlitchTip does ("POST /mcp").
-            name = f"{scope.get('method', 'GET')} {MCP_PATHS[0]}"
+            # them here, as GlitchTip does ("POST /mcp"). Unknown methods share
+            # one label so scanners can't blow up Pyroscope cardinality.
+            method = scope.get("method", "GET")
+            if method not in MCP_METHODS:
+                method = "OTHER"
+            name = f"{method} {MCP_PATHS[0]}"
             await profiling.serve_asgi(name, mcp_app, scope, receive, send)
             return
         if scope["type"] == "http" and path.startswith(MCP_PREFIXES):
