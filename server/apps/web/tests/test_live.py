@@ -140,3 +140,59 @@ async def test_postgres_notify_crosses_connections():
     async with events.subscribe(state.file.id) as queue:
         await check_first_item(user, state)  # subscribe() returned, so LISTEN is active
         assert await asyncio.wait_for(queue.get(), 5) == 3
+
+
+@pytest.mark.skipif(connection.vendor != "postgresql", reason="LISTEN/NOTIFY needs Postgres")
+async def test_the_idle_listener_sleeps_long_and_still_hears_and_stops_at_once(monkeypatch):
+    """psycopg's notifies() would wake every 0.1 s; the listener's connection
+    waits NOTIFY_WAIT_INTERVAL instead, without hearing anything later or
+    stopping any slower."""
+    import time
+
+    from psycopg import waiting
+
+    intervals = []
+    real = waiting.wait_async
+
+    async def recording(gen, fileno, interval=0.0, timeout=None):
+        intervals.append(interval)
+        return await real(gen, fileno, interval=interval, timeout=timeout)
+
+    monkeypatch.setattr(waiting, "wait_async", recording)
+    user, state = await make_list()
+    async with events.subscribe(state.file.id) as queue:
+        started = time.monotonic()
+        await check_first_item(user, state)
+        assert await asyncio.wait_for(queue.get(), 5) == 3
+        assert time.monotonic() - started < 2
+    assert intervals and set(intervals) == {events.NOTIFY_WAIT_INTERVAL}
+    # Shutdown cancels the listener mid-wait, and doesn't wait out the interval.
+    started = time.monotonic()
+    await events._broker.aclose()
+    assert time.monotonic() - started < 2
+
+
+@pytest.mark.skipif(connection.vendor != "postgresql", reason="LISTEN/NOTIFY needs Postgres")
+async def test_the_listener_notices_a_dropped_connection_without_waiting_out_the_interval(monkeypatch):
+    """A connection the server ends makes the socket readable, which wakes the
+    wait at once: the listener reconnects and resyncs."""
+    from asgiref.sync import sync_to_async as s2a
+
+    monkeypatch.setattr(events, "NOTIFY_WAIT_INTERVAL", 3600.0)
+    user, state = await make_list()
+    async with events.subscribe(state.file.id) as queue:
+
+        @s2a
+        def kill_listener():
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
+                    " WHERE query = %s AND pid <> pg_backend_pid()",
+                    [f"LISTEN {events.CHANNEL}"],
+                )
+                return cursor.fetchone()
+
+        assert (await kill_listener())[0] is True
+        assert await asyncio.wait_for(queue.get(), 10) is events.RESYNC
+        await check_first_item(user, state)
+        assert await asyncio.wait_for(queue.get(), 5) == 3
