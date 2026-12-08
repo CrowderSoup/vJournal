@@ -19,6 +19,13 @@ const ROUTES = [
   [/^\/export\/link\/[^/]+$/, "/export/link/{token}"],
   [/^\/accounts\/confirm-email\/[^/]+\/$/, "/accounts/confirm-email/{key}/"],
   [/^\/accounts\/password\/reset\/key\/[^/]+\/$/, "/accounts/password/reset/key/{key}/"],
+  // OAuth device-code approval/status and dynamic client registration.
+  [/^\/o\/device-confirm\/[^/]+\/[^/]+\/?$/, "/o/device-confirm/{client_id}/{user_code}"],
+  [
+    /^\/o\/device-grant-status\/[^/]+\/[^/]+\/?$/,
+    "/o/device-grant-status/{client_id}/{user_code}",
+  ],
+  [/^\/o\/register\/[^/]+\/$/, "/o/register/{client_id}/"],
 ];
 
 export function routeName(name) {

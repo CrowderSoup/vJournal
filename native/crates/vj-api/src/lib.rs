@@ -69,7 +69,7 @@ fn unix_now() -> u64 {
 /// minute, but never more than half of a very short-lived token (which would
 /// refresh on every request).
 fn refresh_skew(expires_in: u64) -> u64 {
-    (expires_in / 10).max(60).min(expires_in / 2).max(1)
+    (expires_in / 10).max(60).min(expires_in / 2)
 }
 
 fn needs_refresh(token: &Token, now: u64) -> bool {
@@ -164,6 +164,7 @@ impl Client {
             .as_ref()
             .and_then(|t| t.refresh_token.clone())
             .ok_or(ApiError::Unauthorized)?;
+        let issued_at = unix_now();
         let response = self
             .http
             .post(self.base.join("o/token/").unwrap())
@@ -175,7 +176,10 @@ impl Client {
             .send()
             .await?;
         if !response.status().is_success() {
-            return Err(ApiError::Unauthorized);
+            return Err(match response.status() {
+                StatusCode::BAD_REQUEST | StatusCode::UNAUTHORIZED => ApiError::Unauthorized,
+                status => ApiError::Status(status),
+            });
         }
         let mut token: Token = Self::json_limited(response).await?;
         if token.access_token.is_empty() {
@@ -185,7 +189,7 @@ impl Client {
             token.refresh_token = Some(refresh);
         }
         if token.expires_in > 0 {
-            token.expires_at = Some(unix_now().saturating_add(token.expires_in));
+            token.expires_at = Some(issued_at.saturating_add(token.expires_in));
         }
         if let Some(sink) = &s.sink {
             let sink = sink.clone();
@@ -204,9 +208,8 @@ impl Client {
         let retry = request
             .try_clone()
             .ok_or_else(|| ApiError::Protocol("request is not replayable".into()))?;
-        let (access, generation, refreshed) = {
+        let (access, generation) = {
             let mut s = self.session.lock().await;
-            let mut refreshed = false;
             if s.token
                 .as_ref()
                 .is_some_and(|t| needs_refresh(t, unix_now()))
@@ -215,13 +218,11 @@ impl Client {
                 // terminal, as before.
                 if s.token.as_ref().is_some_and(|t| t.refresh_token.is_some()) {
                     self.refresh(&mut s).await?;
-                    refreshed = true;
                 }
             }
             (
                 s.token.as_ref().map(|t| t.access_token.clone()),
                 s.generation,
-                refreshed,
             )
         };
         let response = if let Some(t) = access {
@@ -235,11 +236,6 @@ impl Client {
         let access = {
             let mut s = self.session.lock().await;
             if s.generation == generation {
-                // We refreshed before this request and the server still said
-                // 401: don't rotate the refresh token again. That is terminal.
-                if refreshed {
-                    return Err(ApiError::Unauthorized);
-                }
                 self.refresh(&mut s).await?;
             }
             s.token
@@ -524,6 +520,7 @@ impl Client {
         .await
     }
     pub async fn poll_token(&self, code: &str) -> Result<Token, ApiError> {
+        let issued_at = unix_now();
         let response = self
             .http
             .post(self.base.join("o/token/").unwrap())
@@ -545,7 +542,7 @@ impl Client {
         }
         let mut token: Token = Self::decode(response).await?;
         if token.expires_in > 0 {
-            token.expires_at = Some(unix_now().saturating_add(token.expires_in));
+            token.expires_at = Some(issued_at.saturating_add(token.expires_in));
         }
         Ok(token)
     }
@@ -610,9 +607,13 @@ mod tests {
 
     #[test]
     fn a_short_token_keeps_at_least_half_its_life() {
+        assert_eq!(refresh_skew(1), 0);
+        assert_eq!(refresh_skew(2), 1);
         assert_eq!(refresh_skew(60), 30);
         assert_eq!(refresh_skew(600), 60);
         assert_eq!(refresh_skew(3600), 360);
+        assert!(!needs_refresh(&token(1, Some(1000)), 999));
+        assert!(needs_refresh(&token(1, Some(1000)), 1000));
         assert!(!needs_refresh(&token(60, Some(1000)), 969));
         assert!(needs_refresh(&token(60, Some(1000)), 970));
     }
@@ -680,5 +681,184 @@ mod response_tests {
             Err(ApiError::SlowDown)
         ));
         t.await.unwrap();
+    }
+
+    async fn read_http_request(socket: &mut tokio::net::TcpStream) -> String {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let mut expected_total = None;
+        loop {
+            let n = socket.read(&mut chunk).await.unwrap();
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            if expected_total.is_none() {
+                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&buf[..pos]);
+                    let content_len = headers
+                        .lines()
+                        .find_map(|line| {
+                            let (k, v) = line.split_once(':')?;
+                            k.eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    expected_total = Some(pos + 4 + content_len);
+                }
+            }
+            if expected_total.is_some_and(|total| buf.len() >= total) {
+                break;
+            }
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    }
+
+    async fn respond_many(
+        responses: Vec<String>,
+    ) -> (String, tokio::task::JoinHandle<Vec<String>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            let mut seen = Vec::with_capacity(responses.len());
+            for raw in responses {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                seen.push(read_http_request(&mut socket).await);
+                let _ = socket.write_all(raw.as_bytes()).await;
+            }
+            seen
+        });
+        (url, task)
+    }
+
+    fn http_response(status: &str, body: &str) -> String {
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    #[tokio::test]
+    async fn transient_refresh_status_is_not_unauthorized_and_keeps_session() {
+        let (url, task) = respond_many(vec![
+            http_response("503 Service Unavailable", ""),
+            http_response(
+                "200 OK",
+                r#"{"access_token":"fresh","refresh_token":"refresh-2","expires_in":3600}"#,
+            ),
+            http_response("200 OK", r#"{"cursor":0,"files":[]}"#),
+        ])
+        .await;
+        let saved = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink_saved = saved.clone();
+        let c = Client::new(&url, None).unwrap().with_session(
+            Token {
+                access_token: "old".into(),
+                refresh_token: Some("refresh-1".into()),
+                expires_in: 3600,
+                expires_at: Some(0),
+            },
+            Arc::new(move |t| {
+                sink_saved.lock().unwrap().push(t.clone());
+                Ok(())
+            }),
+        );
+        assert!(matches!(
+            c.snapshot().await,
+            Err(ApiError::Status(StatusCode::SERVICE_UNAVAILABLE))
+        ));
+        assert!(saved.lock().unwrap().is_empty());
+
+        let snapshot = c.snapshot().await.unwrap();
+        assert_eq!(snapshot.cursor, 0);
+        let requests = task.await.unwrap();
+        let persisted = saved.lock().unwrap();
+        assert_eq!(persisted.len(), 1);
+        assert_eq!(persisted[0].access_token, "fresh");
+        assert_eq!(persisted[0].refresh_token.as_deref(), Some("refresh-2"));
+
+        assert!(requests[0].starts_with("POST /o/token/ "));
+        assert!(requests[0].contains("refresh_token=refresh-1"));
+        assert!(requests[1].starts_with("POST /o/token/ "));
+        assert!(requests[1].contains("refresh_token=refresh-1"));
+        assert!(requests[2].starts_with("GET /api/sync/snapshot "));
+        assert!(requests[2].contains("authorization: Bearer fresh"));
+    }
+
+    #[tokio::test]
+    async fn unauthorized_after_proactive_refresh_retries_once() {
+        let (url, task) = respond_many(vec![
+            http_response(
+                "200 OK",
+                r#"{"access_token":"access-2","refresh_token":"refresh-2","expires_in":3600}"#,
+            ),
+            http_response("401 Unauthorized", ""),
+            http_response(
+                "200 OK",
+                r#"{"access_token":"access-3","refresh_token":"refresh-3","expires_in":3600}"#,
+            ),
+            http_response("200 OK", r#"{"cursor":0,"files":[]}"#),
+        ])
+        .await;
+        let saved = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink_saved = saved.clone();
+        let c = Client::new(&url, None).unwrap().with_session(
+            Token {
+                access_token: "access-1".into(),
+                refresh_token: Some("refresh-1".into()),
+                expires_in: 3600,
+                expires_at: Some(0),
+            },
+            Arc::new(move |t| {
+                sink_saved.lock().unwrap().push(t.clone());
+                Ok(())
+            }),
+        );
+
+        let snapshot = c.snapshot().await.unwrap();
+        assert_eq!(snapshot.cursor, 0);
+        let requests = task.await.unwrap();
+        let persisted = saved.lock().unwrap();
+        assert_eq!(persisted.len(), 2);
+        assert_eq!(persisted[0].access_token, "access-2");
+        assert_eq!(persisted[1].access_token, "access-3");
+
+        assert!(requests[0].starts_with("POST /o/token/ "));
+        assert!(requests[0].contains("refresh_token=refresh-1"));
+        assert!(requests[1].starts_with("GET /api/sync/snapshot "));
+        assert!(requests[1].contains("authorization: Bearer access-2"));
+        assert!(requests[2].starts_with("POST /o/token/ "));
+        assert!(requests[2].contains("refresh_token=refresh-2"));
+        assert!(requests[3].starts_with("GET /api/sync/snapshot "));
+        assert!(requests[3].contains("authorization: Bearer access-3"));
+    }
+
+    #[tokio::test]
+    async fn second_401_after_proactive_refresh_is_terminal() {
+        let (url, task) = respond_many(vec![
+            http_response(
+                "200 OK",
+                r#"{"access_token":"access-2","refresh_token":"refresh-2","expires_in":3600}"#,
+            ),
+            http_response("401 Unauthorized", ""),
+            http_response(
+                "200 OK",
+                r#"{"access_token":"access-3","refresh_token":"refresh-3","expires_in":3600}"#,
+            ),
+            http_response("401 Unauthorized", ""),
+        ])
+        .await;
+        let c = Client::new(&url, None).unwrap().with_session(
+            Token {
+                access_token: "access-1".into(),
+                refresh_token: Some("refresh-1".into()),
+                expires_in: 3600,
+                expires_at: Some(0),
+            },
+            Arc::new(|_| Ok(())),
+        );
+        assert!(matches!(c.snapshot().await, Err(ApiError::Unauthorized)));
+        assert_eq!(task.await.unwrap().len(), 4);
     }
 }

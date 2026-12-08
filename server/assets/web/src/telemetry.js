@@ -30,6 +30,12 @@ if (dsn) {
         beforeStartSpan: (options) => ({ ...options, name: routeName(options.name) }),
       }),
     ],
+    beforeSend: (event) => {
+      if (event.transaction) {
+        event.transaction = routeName(event.transaction);
+      }
+      return event;
+    },
     tracesSampleRate: 1.0,
     // Only vJournal's own requests get trace headers.
     tracePropagationTargets: [/^\//, new RegExp(`^${location.origin.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`)],

@@ -36,6 +36,11 @@ const cases = [
   // Auth paths that carry a key.
   ["/accounts/confirm-email/key-123/", "/accounts/confirm-email/{key}/"],
   ["/accounts/password/reset/key/abc-def/", "/accounts/password/reset/key/{key}/"],
+  // OAuth device-flow and client-registration paths.
+  ["/o/device-confirm/vj-cli/ABCD-EFGH", "/o/device-confirm/{client_id}/{user_code}"],
+  ["/o/device-confirm/vj-cli/ABCD-EFGH/", "/o/device-confirm/{client_id}/{user_code}"],
+  ["/o/device-grant-status/vj-cli/ABCD-EFGH", "/o/device-grant-status/{client_id}/{user_code}"],
+  ["/o/register/client-abc123/", "/o/register/{client_id}/"],
   // Queries and fragments don't become part of the transaction name.
   [`/n/${id}/?from=search#top`, "/n/{id}/"],
 ];
