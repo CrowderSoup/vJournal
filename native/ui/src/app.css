@@ -281,6 +281,10 @@ code {
   border-color: var(--teal);
 }
 
+form.stack {
+  display: grid;
+  gap: 12px;
+}
 .field {
   display: grid;
   gap: 6px;
@@ -307,8 +311,38 @@ textarea.input {
   line-height: 1.4;
   resize: vertical;
 }
+/* A form field's select looks like the inputs beside it, not the system's
+   grey control; the chevron is drawn with two gradients so it follows the
+   theme's ink colour. */
+.field select {
+  appearance: none;
+  width: 100%;
+  min-width: 0;
+  min-height: 48px;
+  padding: 0 40px 0 14px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background-color: var(--card);
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--ink-soft) 50%),
+    linear-gradient(135deg, var(--ink-soft) 50%, transparent 50%);
+  background-position:
+    calc(100% - 21px) 50%,
+    calc(100% - 16px) 50%;
+  background-size: 5px 5px;
+  background-repeat: no-repeat;
+  color: var(--ink);
+  font-size: 1rem;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.field select option {
+  background: var(--card);
+  color: var(--ink);
+}
 input[type='text']:focus,
 input[type='url']:focus,
+.field select:focus,
 textarea.input:focus {
   outline: 0;
   border-color: var(--teal);

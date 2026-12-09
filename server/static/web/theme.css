@@ -1971,7 +1971,8 @@ dialog.sheet::before {
 }
 .modal-dialog {
   width: min(460px, 100%);
-  max-height: min(90dvh, 720px);
+  max-height: 92dvh;
+  overflow-x: hidden;
   overflow-y: auto;
   display: grid;
   gap: 14px;
@@ -1981,6 +1982,15 @@ dialog.sheet::before {
   background: var(--card);
   color: var(--ink);
   box-shadow: var(--shadow-lg);
+}
+.modal-dialog > *,
+.modal-dialog form > * {
+  min-width: 0;
+}
+.modal-dialog select {
+  width: 100%;
+  min-width: 0;
+  text-overflow: ellipsis;
 }
 .modal-dialog h2 {
   margin: 0;
