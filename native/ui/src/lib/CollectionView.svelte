@@ -496,6 +496,8 @@
               </h2>
               <p>
                 Showing notes in {collection.name} that aren't tagged #{other.tag}.
+                Switch to “In both” to see the {activeOverlap.bothCount} shared
+                {activeOverlap.bothCount === 1 ? 'item' : 'items'}.
               </p>
             {:else}
               <h2>
@@ -506,6 +508,8 @@
               <p>
                 Tap a collection under “Also in” to see where they overlap. “{collection.name}
                 only” shows the {activeOverlap.thisOnlyCount} that aren't in {other.name}.
+                A note joins a collection by having its tag, so one note can sit
+                in as many as it needs.
               </p>
             {/if}
           </div>
@@ -648,8 +652,9 @@
             {#if !view.overviewEntry && !view.sections.length && !view.unsectioned.length && !view.files.length && !view.lists.length}
               <p class="empty">
                 Nothing in {collection.name} yet. Tag any note, list or file with
-                #{collection.tag}
-                and it will show up here.
+                <code>#{collection.tag}</code> (or nested tags like
+                <code>#{collection.tag}/spec</code> for sections) and it will show
+                up here.
               </p>
             {/if}
           </div>

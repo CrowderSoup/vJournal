@@ -686,6 +686,7 @@ def _tag_counts(user) -> list[dict]:
             "notes_count": len(nids),
             "files_count": len(fids),
             "lists_count": len(lids),
+            "_ids": (nids, fids, lids),
         }
         for key, (name, nids, fids, lids) in counted.items()
     ]
@@ -828,6 +829,26 @@ def tags(request):
         coll = own_colls.get(row["key"])
         row["collection"] = coll
         row["suggested_name"] = row["name"].rsplit("/", 1)[-1]
+    # What Make a collection says the tag holds, and the prefix it suggests
+    # hiding, as the full-page form does: a collection has the tag's nested
+    # tags too, so #vfitness counts the notes tagged #vfitness/spec.
+    by_key = {r["key"]: r for r in raw_tags}
+    for row in raw_tags:
+        if row["collection"]:
+            continue
+        nids, fids, lids = (set(ids) for ids in row["_ids"])
+        prefix = row["key"] + "/"
+        for key, other in by_key.items():
+            if key.startswith(prefix):
+                nids |= other["_ids"][0]
+                fids |= other["_ids"][1]
+                lids |= other["_ids"][2]
+        row["make_counts"] = (len(nids), len(fids), len(lids))
+    prefixes = collections.suggest_prefixes(
+        request.user, {r["key"]: r["suggested_name"] for r in raw_tags if not r["collection"]}
+    )
+    for row in raw_tags:
+        row["suggested_prefix"] = prefixes.get(row["key"], "")
     return render(
         request,
         "web/tags.html",
@@ -873,6 +894,7 @@ def collection_create(request):
     suggested_prefix = ""
     tag_notes_count = 0
     tag_files_count = 0
+    tag_lists_count = 0
     if prefill_tag:
         tk = notefmt.tag_key(prefill_tag)
         matched_ids = list(
@@ -882,8 +904,10 @@ def collection_create(request):
         )
         nids = {fid for fid, kind in matched_ids if kind == File.Kind.NOTE}
         fids = {fid for fid, kind in matched_ids if kind == File.Kind.ATTACHMENT}
+        lids = {fid for fid, kind in matched_ids if kind == File.Kind.LIST}
         tag_notes_count = len(nids)
         tag_files_count = len(fids)
+        tag_lists_count = len(lids)
         if nids:
             fms = dict(NoteMeta.objects.filter(file_id__in=nids).values_list("file_id", "frontmatter"))
             titles = [
@@ -902,6 +926,7 @@ def collection_create(request):
             "suggested_prefix": suggested_prefix,
             "tag_notes_count": tag_notes_count,
             "tag_files_count": tag_files_count,
+            "tag_lists_count": tag_lists_count,
             "colours": collections.VALID_COLOURS,
             "note_options": _own_note_options(request.user),
         },

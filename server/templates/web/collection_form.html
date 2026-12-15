@@ -10,8 +10,9 @@
 {% block content %}
   <div class="page-head">
     <h1>{% if mode == "edit" %}Edit {{ coll.name }}{% elif prefill_tag %}Make #{{ prefill_tag }} a collection{% else %}New collection{% endif %}</h1>
-    {% if mode == "create" and prefill_tag and tag_notes_count or tag_files_count %}
-      <p class="muted">{{ tag_notes_count }} note{{ tag_notes_count|pluralize }}{% if tag_files_count %} and {{ tag_files_count }} file{{ tag_files_count|pluralize }}{% endif %} already have this tag. They'll all be in it.</p>
+    {% if mode == "create" and prefill_tag %}
+      {# The same words as the Tags page's Make a collection (app.js) and the native app's. #}
+      <p class="muted">{% if tag_notes_count or tag_files_count or tag_lists_count %}{% if tag_notes_count %}{{ tag_notes_count }} note{{ tag_notes_count|pluralize }}{% endif %}{% if tag_files_count %}{% if tag_notes_count %} and {% endif %}{{ tag_files_count }} file{{ tag_files_count|pluralize }}{% endif %}{% if tag_lists_count %}{% if tag_notes_count or tag_files_count %} and {% endif %}{{ tag_lists_count }} list{{ tag_lists_count|pluralize }}{% endif %} already {% if tag_notes_count|add:tag_files_count|add:tag_lists_count == 1 %}has{% else %}have{% endif %} this tag. They'll all be in it.{% else %}Any note, list or file with this tag will appear here.{% endif %}</p>
     {% elif mode == "create" %}
       <p class="muted">A collection gives a tag its own home page. Any note, list or file with this tag joins automatically.</p>
     {% else %}

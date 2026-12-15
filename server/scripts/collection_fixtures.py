@@ -23,6 +23,7 @@ sys.path.insert(0, str(SERVER))
 
 RETAG = SERVER.parent / "native/crates/vj-model/tests/server-retag-fixtures.json"
 INBOX = SERVER.parent / "native/ui/src/lib/server-inbox-fixtures.json"
+PREFIX = SERVER.parent / "native/ui/src/lib/server-prefix-fixtures.json"
 
 
 def retag_case(case: dict) -> dict:
@@ -51,6 +52,12 @@ def inbox_case(case: dict) -> dict:
     }
 
 
+def prefix_case(case: dict) -> dict:
+    from apps.files import collections
+
+    return {**{k: case[k] for k in ("titles", "name")}, "prefix": collections.detect_prefix(case["titles"], case["name"])}
+
+
 def render_retag(cases: list[dict]) -> str:
     return json.dumps([retag_case(c) for c in cases], indent=2, ensure_ascii=False) + "\n"
 
@@ -59,7 +66,11 @@ def render_inbox(cases: list[dict]) -> str:
     return json.dumps([inbox_case(c) for c in cases], indent=2, ensure_ascii=False) + "\n"
 
 
-FILES = ((RETAG, render_retag), (INBOX, render_inbox))
+def render_prefix(cases: list[dict]) -> str:
+    return json.dumps([prefix_case(c) for c in cases], indent=2, ensure_ascii=False) + "\n"
+
+
+FILES = ((RETAG, render_retag), (INBOX, render_inbox), (PREFIX, render_prefix))
 
 
 def main(argv: list[str]) -> int:

@@ -147,3 +147,27 @@ def test_one_options_menu_and_tinted_list_rows(me, aaron):
     assert page.count('aria-label="Collection options"') == 2  # its summary and its panel
     assert page.count('<details class="sheet">') == 1
     assert '<span class="badge list"><svg class="i sm"><use href="#i-list"/>' in page
+
+
+def test_make_a_collection_suggests_the_prefix_and_counts_lists(me, aaron):
+    editing.create_note(aaron, "vFitness - spec", "#vfitness/spec\n")
+    editing.create_note(aaron, "vFitness - ops", "#vfitness\n")
+    editing.create_note(aaron, "Garden", "#garden\n")
+    checklist = services.create_list(aaron, "Launch").file
+    tags.add(checklist, ["vfitness"])
+
+    # The Tags page's popup gets the prefix the full-page form suggests.
+    page = me.get("/tags/").content.decode()
+    row = page.split('data-tag="vfitness"')[1].split(">")[0]
+    assert 'data-prefix="vFitness - "' in row
+    assert 'data-notes="2"' in row and 'data-lists="1"' in row  # with #vfitness/spec
+    garden = page.split('data-tag="garden"')[1].split(">")[0]
+    assert 'data-prefix=""' in garden
+
+    form = me.get("/collections/new?tag=vfitness").content.decode()
+    assert "2 notes and 1 list already have this tag. They'll all be in it." in form
+    assert 'value="vFitness - "' in form
+    empty = me.get("/collections/new?tag=nothing-yet").content.decode()
+    assert "Any note, list or file with this tag will appear here." in empty
+    editing.create_note(aaron, "Lonely", "#solo\n")
+    assert "1 note already has this tag." in me.get("/collections/new?tag=solo").content.decode()
