@@ -154,9 +154,9 @@
   const ownCollections = $derived(
     activeCollections.filter((c) => c.role === 'owner'),
   );
-  const hasOwnCollection = $derived(
-    collections.some((c) => c.role === 'owner'),
-  );
+  // The Inbox shows once you have an active collection of your own, as on
+  // the web (context_processors.inbox).
+  const hasOwnCollection = $derived(ownCollections.length > 0);
   const inboxItems = $derived(unfiledEntries(collections, entries, hitsById));
   let collectionModal = $state<{
     mode: 'create' | 'edit' | 'share';
@@ -294,6 +294,18 @@
       current?.kind === 'list' ? listTags : extractNoteTags(buffer),
     ),
   );
+  // The Collections crumbs and sheet file the open file, or else the open
+  // note or list, as the web's _filing does on all three pages.
+  const filingEntry = $derived(file ?? current);
+  const filingCrumbs = $derived(
+    file ? collectionsForFile(collections, file, fileTags.tags) : noteCrumbs,
+  );
+  // Add to collection offers only the ones it isn't in yet.
+  const filingChoices = $derived(
+    ownCollections.filter(
+      (c) => !filingCrumbs.some((cc) => cc.collection.id === c.id),
+    ),
+  );
   const title = $derived(
     current?.title ||
       note?.path
@@ -373,15 +385,22 @@
   // Where a collection's Back goes: what was showing when it was opened,
   // as the web's Back goes back in history.
   let collectionBack: () => void = home;
-  function openCollection(id: string) {
+  // The section a note's crumb opened its collection at (`#tag/<key>`),
+  // as the web's crumbs link to /c/<id>/#section-<key>.
+  let collectionSection = $state('');
+  function openCollection(id: string, section = '') {
+    collectionSection = section;
+    const fromFile = file;
     const fromNote = note ? current : undefined;
     collectionBack = showTags
       ? openTags
       : showInbox
         ? openInbox
-        : fromNote
-          ? () => void open(fromNote)
-          : home;
+        : fromFile
+          ? () => void openFile(fromFile)
+          : fromNote
+            ? () => void open(fromNote)
+            : home;
     flushSave();
     settings = false;
     account = false;
@@ -1713,6 +1732,48 @@
   </section>
 {/snippet}
 
+{#snippet collectionCrumbs()}
+  {#if filingCrumbs.length || (filingEntry?.role === 'owner' && ownCollections.length)}
+    <nav class="coll-crumbs" aria-label="Collections">
+      {#each filingCrumbs as cc (cc.collection.id)}
+        <button
+          type="button"
+          class="coll-crumb"
+          onclick={() => openCollection(cc.collection.id, cc.sectionKey)}
+        >
+          <span
+            class="coll-dot"
+            data-colour={cc.collection.colour}
+            aria-hidden="true"
+          ></span>
+          <span>{cc.collection.name}</span>
+          {#if cc.section}
+            <span class="coll-crumb-sep">&rsaquo;</span>
+            <span>{cc.section}</span>
+          {/if}
+        </button>
+      {/each}
+      {#if filingEntry?.role === 'owner' && ownCollections.length}
+        <button
+          type="button"
+          class="coll-crumb"
+          onclick={() => {
+            filingSection = '';
+            filingCollectionId = filingChoices[0]?.id ?? '';
+            filingProblem = '';
+            filingSheet = true;
+          }}
+          ><Icon name="plus" size="sm" /><span
+            >{filingCrumbs.some((c) => c.collection.role === 'owner')
+              ? 'Collections'
+              : 'Add to collection'}</span
+          ></button
+        >
+      {/if}
+    </nav>
+  {/if}
+{/snippet}
+
 {#snippet messages()}
   {#if error}<div class="messages" role="alert">
       <p class="error">
@@ -2191,47 +2252,7 @@
               </div>
             </div>{/if}
           <header class="note-head">
-            {#if noteCrumbs.length || (current?.role === 'owner' && ownCollections.length)}
-              <nav class="coll-crumbs" aria-label="Collections">
-                {#each noteCrumbs as cc (cc.collection.id)}
-                  <button
-                    type="button"
-                    class="coll-crumb"
-                    style="background:none;border:0;padding:0;cursor:pointer;font:inherit"
-                    onclick={() => openCollection(cc.collection.id)}
-                  >
-                    <span
-                      class="coll-dot"
-                      data-colour={cc.collection.colour}
-                      aria-hidden="true"
-                    ></span>
-                    <span>{cc.collection.name}</span>
-                    {#if cc.section}
-                      <span class="coll-crumb-sep">&rsaquo;</span>
-                      <span>{cc.section}</span>
-                    {/if}
-                  </button>
-                {/each}
-                {#if current?.role === 'owner' && ownCollections.length}
-                  <button
-                    type="button"
-                    class="coll-crumb"
-                    style="background:none;border:0;padding:0;cursor:pointer;font:inherit"
-                    onclick={() => {
-                      filingSection = '';
-                      filingCollectionId = ownCollections[0]?.id ?? '';
-                      filingProblem = '';
-                      filingSheet = true;
-                    }}
-                    ><Icon name="plus" size="sm" /><span
-                      >{noteCrumbs.some((c) => c.collection.role === 'owner')
-                        ? 'Collections'
-                        : 'Add to collection'}</span
-                    ></button
-                  >
-                {/if}
-              </nav>
-            {/if}
+            {@render collectionCrumbs()}
             {#if folderOf(note.path).length}<p class="crumbs">
                 {folderOf(note.path).join(' / ')}
               </p>{/if}
@@ -2429,6 +2450,7 @@
           {@render messages()}
           <article class="paper file-page">
             <header class="note-head">
+              {@render collectionCrumbs()}
               <h1>{name}</h1>
               {#if file.role === 'read'}<div class="tags">
                   <span class="chip plain">Shared with you · read-only</span>
@@ -2837,6 +2859,7 @@
         <CollectionView
           {messages}
           collection={activeCollection}
+          focusSection={collectionSection}
           allCollections={collections}
           {entries}
           {hitsById}
@@ -3035,7 +3058,7 @@
       >
     </form>
   </dialog>{/if}
-{#if filingSheet && current}<dialog
+{#if filingSheet && filingEntry}<dialog
     class="sheet"
     use:modal
     oncancel={() => (filingSheet = false)}
@@ -3046,7 +3069,7 @@
   >
     <p class="sheet-title">Collections</p>
     <div class="filing">
-      {#each noteCrumbs.filter((c) => c.collection.role === 'owner') as cc (cc.collection.id)}
+      {#each filingCrumbs.filter((c) => c.collection.role === 'owner') as cc (cc.collection.id)}
         <div class="filing-in">
           <span class="coll-crumb"
             ><span
@@ -3061,44 +3084,53 @@
             class="btn quiet"
             disabled={filingBusy}
             onclick={() => {
-              const entry = current;
+              const entry = filingEntry;
               filingSheet = false;
               if (entry) void takeOut([entry], cc.collection);
             }}>Take out</button
           >
         </div>
       {/each}
-      <form
-        class="filing-add"
-        onsubmit={(event) => {
-          event.preventDefault();
-          const coll = ownCollections.find((c) => c.id === filingCollectionId);
-          const sec = cleanSection(filingSection);
-          if (sec === null) {
-            filingProblem = 'A section is one word: letters, numbers, - or _.';
-            return;
-          }
-          filingProblem = '';
-          const entry = current;
-          filingSheet = false;
-          if (coll && entry) void fileInto([entry], coll, sec);
-        }}
-      >
-        <select bind:value={filingCollectionId} aria-label="Collection">
-          {#each ownCollections as c (c.id)}<option value={c.id}
-              >{c.name}</option
-            >{/each}
-        </select>
-        <input
-          type="text"
-          bind:value={filingSection}
-          placeholder="Section (optional)"
-          aria-label="Section (optional)"
-          autocomplete="off"
-        />
-        <button class="btn" type="submit" disabled={filingBusy}>Add</button>
-      </form>
-      {#if filingProblem}<p class="error" role="alert">{filingProblem}</p>{/if}
+      {#if filingChoices.length}
+        <form
+          class="filing-add"
+          onsubmit={(event) => {
+            event.preventDefault();
+            const coll = ownCollections.find(
+              (c) => c.id === filingCollectionId,
+            );
+            const sec = cleanSection(filingSection);
+            if (sec === null) {
+              filingProblem =
+                'A section is one word: letters, numbers, - or _.';
+              return;
+            }
+            filingProblem = '';
+            const entry = filingEntry;
+            filingSheet = false;
+            if (coll && entry) void fileInto([entry], coll, sec);
+          }}
+        >
+          <select bind:value={filingCollectionId} aria-label="Collection">
+            {#each filingChoices as c (c.id)}<option value={c.id}
+                >{c.name}</option
+              >{/each}
+          </select>
+          <input
+            type="text"
+            bind:value={filingSection}
+            placeholder="Section (optional)"
+            aria-label="Section (optional)"
+            autocomplete="off"
+          />
+          <button class="btn" type="submit" disabled={filingBusy}>Add</button>
+        </form>
+        {#if filingProblem}<p class="error" role="alert">
+            {filingProblem}
+          </p>{/if}
+      {:else}
+        <p class="muted" style="margin:0">It's in all your collections.</p>
+      {/if}
     </div>
   </dialog>{/if}
 {#if collectionModal}
