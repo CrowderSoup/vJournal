@@ -207,6 +207,34 @@ def detect_prefix(titles: Iterable[str], name: str) -> str:
     return ""
 
 
+def suggest_prefixes(user, names: dict[str, str]) -> dict[str, str]:
+    """detect_prefix for several tags at once, for the Tags page's Make a
+    collection: `names` maps a tag key to the collection name it suggests.
+    A tag's notes are those with it or a tag nested under it, as a
+    collection's are."""
+    if not names:
+        return {}
+    note_ids: dict[str, set] = {key: set() for key in names}
+    rows = Tag.objects.filter(
+        file__owner=user, file__kind=File.Kind.NOTE, file__deleted_at__isnull=True
+    ).values_list("file_id", "key")
+    for file_id, key in rows:
+        parts = key.split("/")
+        for i in range(1, len(parts) + 1):
+            if (ancestor := "/".join(parts[:i])) in note_ids:
+                note_ids[ancestor].add(file_id)
+    wanted = {fid for ids in note_ids.values() if len(ids) >= 2 for fid in ids}
+    if not wanted:
+        return {}
+    fms = dict(NoteMeta.objects.filter(file_id__in=wanted).values_list("file_id", "frontmatter"))
+    titles = {f.pk: note_title(f, fms.get(f.pk) or {}) for f in File.objects.filter(pk__in=wanted)}
+    out = {}
+    for key, ids in note_ids.items():
+        if len(ids) >= 2 and (prefix := detect_prefix(sorted(titles[i] for i in ids if i in titles), names[key])):
+            out[key] = prefix
+    return out
+
+
 def _resolve_overview_note(owner, note_ref) -> File | None:
     if note_ref is None or note_ref == "":
         return None

@@ -862,14 +862,14 @@ window.addEventListener("vjournal:problem", (event) => {
       if (tagInput) tagInput.value = tag;
       if (tagLabel) tagLabel.textContent = tag;
       if (nameInput) nameInput.value = name;
-      if (prefixInput) prefixInput.value = "";
+      if (prefixInput) prefixInput.value = trigger.dataset.prefix || "";
       if (sub) {
         const parts = [];
         if (notes) parts.push(`${notes} note${notes === 1 ? "" : "s"}`);
         if (files) parts.push(`${files} file${files === 1 ? "" : "s"}`);
         if (lists) parts.push(`${lists} list${lists === 1 ? "" : "s"}`);
         sub.textContent = parts.length
-          ? `${parts.join(" and ")} already have this tag. They'll all be in it.`
+          ? `${parts.join(" and ")} already ${notes + files + lists === 1 ? "has" : "have"} this tag. They'll all be in it.`
           : "Any note, list or file with this tag will appear here.";
       }
       mcModal.hidden = false;

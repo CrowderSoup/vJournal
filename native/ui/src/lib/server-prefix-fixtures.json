@@ -1,0 +1,75 @@
+[
+  {
+    "titles": [
+      "vFitness - spec",
+      "vFitness - ops",
+      "Other"
+    ],
+    "name": "vFitness",
+    "prefix": "vFitness - "
+  },
+  {
+    "titles": [
+      "vfitness - spec",
+      "VFITNESS - ops"
+    ],
+    "name": "vFitness",
+    "prefix": "vfitness - "
+  },
+  {
+    "titles": [
+      "vFitness - spec"
+    ],
+    "name": "vFitness",
+    "prefix": ""
+  },
+  {
+    "titles": [
+      "vFitness - spec",
+      "Other"
+    ],
+    "name": "vFitness",
+    "prefix": ""
+  },
+  {
+    "titles": [
+      "vFitness - ",
+      "vFitness - ops"
+    ],
+    "name": "vFitness",
+    "prefix": ""
+  },
+  {
+    "titles": [
+      "CPU: plan",
+      "CPU: notes"
+    ],
+    "name": "CPU",
+    "prefix": "CPU: "
+  },
+  {
+    "titles": [
+      "Home — kitchen",
+      "Home — garage"
+    ],
+    "name": "Home",
+    "prefix": "Home — "
+  },
+  {
+    "titles": [
+      "Home - a",
+      "Home: b",
+      "Home: c"
+    ],
+    "name": "Home",
+    "prefix": "Home: "
+  },
+  {
+    "titles": [
+      "Spec",
+      "Ops"
+    ],
+    "name": "",
+    "prefix": ""
+  }
+]

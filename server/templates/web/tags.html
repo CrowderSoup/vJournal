@@ -38,9 +38,10 @@
                data-make-collection
                data-tag="{{ t.name }}"
                data-name="{{ t.suggested_name }}"
-               data-notes="{{ t.notes_count }}"
-               data-files="{{ t.files_count }}"
-               data-lists="{{ t.lists_count }}"><svg class="i sm"><use href="#i-plus"/></svg>Make a collection</a>
+               data-notes="{{ t.make_counts.0 }}"
+               data-files="{{ t.make_counts.1 }}"
+               data-lists="{{ t.make_counts.2 }}"
+               data-prefix="{{ t.suggested_prefix }}"><svg class="i sm"><use href="#i-plus"/></svg>Make a collection</a>
           {% endif %}
         </div>
       {% endfor %}
@@ -88,8 +89,8 @@
 
       <label class="field">
         <span>Hide title prefix inside this collection (optional)</span>
-        <input type="text" name="hide_prefix" data-mc-prefix placeholder="e.g. vFitness - " maxlength="120" autocomplete="off">
-        <span class="muted" style="font-size:.82rem">Hides the prefix inside the collection without renaming anything.</span>
+        <input type="text" name="hide_prefix" data-mc-prefix placeholder="vFitness - " maxlength="120" autocomplete="off">
+        <span class="muted" style="font-size:.84rem">For example, “vFitness - spec-ops” shows as “spec-ops”. Nothing is renamed.</span>
       </label>
 
       <div class="modal-actions">

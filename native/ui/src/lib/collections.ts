@@ -44,6 +44,24 @@ export function stripPrefix(title: string, hidePrefix: string): string {
   return title;
 }
 
+/** The prefix to suggest hiding when two or more of a tag's notes start with
+ * `<name> - `, `<name> — ` or `<name>: `, as the server's detect_prefix
+ * (server-prefix-fixtures.json holds the two together). */
+export function detectPrefix(titles: string[], name: string): string {
+  const base = name.trim();
+  if (!base || titles.length < 2) return '';
+  for (const sep of [' - ', ' — ', ': ']) {
+    const candidate = base + sep;
+    const folded = candidate.toLowerCase();
+    const matches = titles.filter(
+      (t) => t.toLowerCase().startsWith(folded) && t.length > candidate.length,
+    );
+    // The first match's own casing.
+    if (matches.length >= 2) return matches[0].slice(0, candidate.length);
+  }
+  return '';
+}
+
 export function entryTitle(entry: Entry): string {
   return (
     entry.title ||

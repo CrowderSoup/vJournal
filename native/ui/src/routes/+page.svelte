@@ -3106,7 +3106,17 @@
     mode={collectionModal.mode}
     initialTag={collectionModal.tag ?? ''}
     collection={collectionModal.collection ?? null}
-    noteEntries={entries.filter((e) => e.kind === 'note' && e.role === 'owner')}
+    noteEntries={entries
+      .filter(
+        (e) =>
+          e.kind === 'note' &&
+          e.role === 'owner' &&
+          !(e.path.split('/').at(-1) ?? '').startsWith('_'),
+      )
+      .sort((a, b) => (b.modified_at ?? 0) - (a.modified_at ?? 0))
+      .slice(0, 200)}
+    {entries}
+    {hitsById}
     busy={collectionModalBusy}
     error={collectionModalError}
     onclose={() => (collectionModal = null)}
