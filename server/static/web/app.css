@@ -125,11 +125,11 @@ html.js .theme-switch { display: grid; }
 
 .field { display: grid; gap: 6px; }
 .field > span { font-size: 0.85rem; font-weight: 600; color: var(--ink-soft); }
-input[type=text], input[type=search], select, textarea {
+input[type=text], input[type=search], textarea {
   width: 100%; min-height: 48px; padding: 0 14px; border-radius: 14px; border: 1px solid var(--line);
   background: var(--card); color: var(--ink); font-size: 1rem;
 }
-input[type=text]:focus, input[type=search]:focus, select:focus, textarea[data-oneline]:focus { outline: 0; border-color: var(--teal); box-shadow: 0 0 0 3px var(--mark); }
+input[type=text]:focus, input[type=search]:focus, textarea[data-oneline]:focus { outline: 0; border-color: var(--teal); box-shadow: 0 0 0 3px var(--mark); }
 /* The add bar's field sits inside a frame that already shows focus; a second
    ring would be a box within a box. (The search box's is in the theme.) */
 .add-bar textarea:focus,

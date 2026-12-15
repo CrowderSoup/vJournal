@@ -204,6 +204,47 @@ button.chip {
   outline: 2px solid var(--teal);
   outline-offset: 2px;
 }
+/* Every dropdown in both apps looks like the inputs beside it, not the
+   system's grey control. The chevron is two gradients, so it follows the
+   theme's ink in light and dark. A place that wants a smaller one sets the
+   --select-* sizes rather than restating the box; the search filter's chip
+   (.chip.pick) draws its own. */
+select {
+  --select-h: 48px;
+  --select-x: 14px;
+  --select-radius: 14px;
+  --select-bg: var(--card);
+  appearance: none;
+  width: 100%;
+  min-width: 0;
+  min-height: var(--select-h);
+  padding: 0 calc(var(--select-x) + 26px) 0 var(--select-x);
+  border: 1px solid var(--line);
+  border-radius: var(--select-radius);
+  background-color: var(--select-bg);
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--ink-soft) 50%),
+    linear-gradient(135deg, var(--ink-soft) 50%, transparent 50%);
+  background-position:
+    calc(100% - var(--select-x) - 7px) 50%,
+    calc(100% - var(--select-x) - 2px) 50%;
+  background-size: 5px 5px;
+  background-repeat: no-repeat;
+  color: var(--ink);
+  font: inherit;
+  font-size: 1rem;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+select option {
+  background: var(--card);
+  color: var(--ink);
+}
+select:focus {
+  outline: 0;
+  border-color: var(--teal);
+  box-shadow: 0 0 0 3px var(--mark);
+}
 .chip.pick.select {
   padding: 0;
   gap: 0;
@@ -921,15 +962,12 @@ button.save-state.failed {
   color: var(--ink-subtle);
 }
 .add-form .add-to select {
+  --select-h: 32px;
+  --select-x: 10px;
+  --select-radius: 10px;
+  --select-bg: var(--paper-2);
   width: auto;
-  min-width: 0;
   max-width: 100%;
-  min-height: 32px;
-  padding: 0 10px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--paper-2);
-  color: var(--ink);
   font-size: 0.88rem;
   font-weight: 650;
   text-overflow: ellipsis;
@@ -1065,7 +1103,6 @@ dialog.sheet::before {
 .item-sheet .btn {
   justify-content: flex-start;
 }
-.item-sheet select,
 .item-sheet input[type="text"] {
   width: 100%;
   min-height: 48px;
@@ -1077,7 +1114,6 @@ dialog.sheet::before {
   font: inherit;
   font-size: 1rem;
 }
-.item-sheet select:focus,
 .item-sheet input[type="text"]:focus {
   outline: 0;
   border-color: var(--teal);
@@ -1684,7 +1720,14 @@ dialog.sheet::before {
   color: var(--ink-soft);
   margin-right: auto;
 }
-.bulk-bar select,
+.bulk-bar select {
+  --select-h: 42px;
+  --select-x: 12px;
+  --select-radius: 12px;
+  flex: 1 1 150px;
+  width: auto;
+  font-size: inherit;
+}
 .bulk-bar input[type="text"] {
   flex: 1 1 150px;
   width: auto;
@@ -1725,8 +1768,15 @@ dialog.sheet::before {
   flex-wrap: wrap;
   gap: 8px;
 }
-.filing form.filing-add select,
-.filing form.filing-add input[type="text"] {
+.filing-add select {
+  --select-h: 42px;
+  --select-x: 12px;
+  --select-radius: 12px;
+  flex: 1 1 140px;
+  width: auto;
+  font-size: inherit;
+}
+.filing-add input[type="text"] {
   flex: 1 1 140px;
   width: auto;
   min-width: 0;
