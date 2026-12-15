@@ -1126,6 +1126,24 @@ dialog.sheet::before {
     margin-top: 12vh;
   }
 }
+/* A sheet's heading, and its actions as a column of buttons: a collection's
+   options, the web's account and note menus. */
+.sheet-title {
+  margin: 0;
+  font-size: 1.15rem;
+  font-weight: 800;
+}
+.sheet-actions {
+  display: grid;
+  gap: 8px;
+}
+.sheet-actions .btn {
+  justify-content: flex-start;
+}
+.sheet-actions form {
+  display: grid;
+  margin: 0;
+}
 .item-sheet .sheet-title {
   margin: 0;
   font-size: 1.15rem;

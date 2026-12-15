@@ -382,19 +382,8 @@ textarea.input:focus {
   overflow-wrap: anywhere;
 }
 
-/* --- sheets: dialog.sheet itself is shared (@vjournal/theme components.css) - */
-
-.sheet-title {
-  margin: 0;
-  font-size: 1.15rem;
-  font-weight: 800;
-}
-.sheet-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 8px;
-}
+/* --- sheets: dialog.sheet, .sheet-title and .sheet-actions are shared
+   (@vjournal/theme components.css) ------------------------------------------ */
 
 /* --- the scene: welcome and home --------------------------------------------- */
 
