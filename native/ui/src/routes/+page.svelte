@@ -146,6 +146,8 @@
   let showInbox = $state(false);
   let filingBusy = $state(false);
   let filingSheet = $state(false);
+  // Said inside the filing sheet: the page's own messages are behind it.
+  let filingProblem = $state('');
   let filingCollectionId = $state('');
   let filingSection = $state('');
   const ownCollections = $derived(
@@ -2205,6 +2207,7 @@
                     onclick={() => {
                       filingSection = '';
                       filingCollectionId = ownCollections[0]?.id ?? '';
+                      filingProblem = '';
                       filingSheet = true;
                     }}
                     ><Icon name="plus" size="sm" /><span
@@ -2804,6 +2807,7 @@
         </main>
       {:else if showInbox}
         <InboxView
+          {messages}
           items={inboxItems}
           {hitsById}
           collections={ownCollections}
@@ -2818,6 +2822,7 @@
         />
       {:else if activeCollection}
         <CollectionView
+          {messages}
           collection={activeCollection}
           allCollections={collections}
           {entries}
@@ -2845,6 +2850,7 @@
         />
       {:else if showTags}
         <TagsView
+          {messages}
           {entries}
           {hitsById}
           {collections}
@@ -3054,9 +3060,10 @@
           const coll = ownCollections.find((c) => c.id === filingCollectionId);
           const sec = cleanSection(filingSection);
           if (sec === null) {
-            error = 'A section is one word: letters, numbers, - or _.';
+            filingProblem = 'A section is one word: letters, numbers, - or _.';
             return;
           }
+          filingProblem = '';
           const entry = current;
           filingSheet = false;
           if (coll && entry) void fileInto([entry], coll, sec);
@@ -3076,6 +3083,7 @@
         />
         <button class="btn" type="submit" disabled={filingBusy}>Add</button>
       </form>
+      {#if filingProblem}<p class="error" role="alert">{filingProblem}</p>{/if}
     </div>
   </dialog>{/if}
 {#if collectionModal}
