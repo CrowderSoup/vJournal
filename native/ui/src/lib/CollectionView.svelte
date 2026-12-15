@@ -77,10 +77,31 @@
   const view = $derived(
     buildCollectionView(collection, allCollections, entries, hitsById),
   );
+  // Each with the web's /c/<id>/select line under its title.
   const pickable = $derived([
-    ...view.notes.map((n) => ({ entry: n.entry, title: n.displayTitle })),
-    ...view.lists.map((l) => ({ entry: l.entry, title: l.title })),
-    ...view.files.map((f) => ({ entry: f.entry, title: f.name })),
+    ...view.notes.map((n) => ({
+      entry: n.entry,
+      title: n.displayTitle,
+      meta: [
+        n.entry.modified_at ? `Edited ${formatDate(n.entry.modified_at)}` : '',
+        ...n.tags.map((t) => `#${t}`),
+      ]
+        .filter(Boolean)
+        .join(' · '),
+    })),
+    ...view.lists.map((l) => ({
+      entry: l.entry,
+      title: l.title,
+      meta: `${l.done} of ${l.total} done`,
+    })),
+    ...view.files.map((f) => {
+      const matched = f.tags.find((t) => matchesTag(t, collection.tag_key));
+      return {
+        entry: f.entry,
+        title: f.name,
+        meta: matched ? `Tagged #${matched}` : '',
+      };
+    }),
   ]);
   const chosen = $derived(pickable.filter((p) => picked[p.entry.id]));
   const isOwner = $derived(collection.role === 'owner');
@@ -111,11 +132,22 @@
 
 <main class="main">
   <div class="topbar sticky">
-    <button class="round" aria-label="Back" onclick={onback}>
+    <button
+      class="round"
+      aria-label="Back"
+      onclick={() => {
+        if (selecting) selecting = false;
+        else onback();
+      }}
+    >
       <Icon name="back" />
     </button>
-    <span class="title muted">{collection.name}</span>
-    {#if isOwner}
+    {#if selecting}
+      <!-- Select is its own page on the web (/c/<id>/select): Back leaves it. -->
+      <span class="title">Select in {collection.name}</span>
+      <span class="round ghost" aria-hidden="true"></span>
+    {:else if isOwner}
+      <span class="title muted">{collection.name}</span>
       <button
         class="round"
         aria-label="Share {collection.name}"
@@ -134,6 +166,7 @@
         <Icon name="more" />
       </button>
     {:else}
+      <span class="title muted">{collection.name}</span>
       <span class="round ghost" aria-hidden="true"></span>
     {/if}
   </div>
@@ -205,69 +238,71 @@
     </dialog>{/if}
 
   <div class="coll-page">
-    <header class="coll-head">
-      <div class="coll-head-main">
-        <div class="coll-eyebrow">
-          <span
-            class="coll-dot"
-            data-colour={collection.colour}
-            aria-hidden="true"
-          ></span>
-          <span>Collection</span>
-          <span>·</span>
-          <code>#{collection.tag}</code>
-          <span>·</span>
-          <span
-            >{view.notes.length}
-            {view.notes.length === 1 ? 'note' : 'notes'}</span
-          >
-          {#if view.files.length}
+    {#if !selecting}<header class="coll-head">
+        <div class="coll-head-main">
+          <div class="coll-eyebrow">
+            <span
+              class="coll-dot"
+              data-colour={collection.colour}
+              aria-hidden="true"
+            ></span>
+            <span>Collection</span>
+            <span>·</span>
+            <code>#{collection.tag}</code>
             <span>·</span>
             <span
-              >{view.files.length}
-              {view.files.length === 1 ? 'file' : 'files'}</span
+              >{view.notes.length}
+              {view.notes.length === 1 ? 'note' : 'notes'}</span
             >
-          {/if}
-          {#if view.lists.length}
-            <span>·</span>
-            <span
-              >{view.lists.length}
-              {view.lists.length === 1 ? 'list' : 'lists'}</span
-            >
-          {/if}
-          {#if !isOwner}
-            <span>·</span>
-            <span
-              >{collection.owner}'s{collection.role === 'read'
-                ? ' (read-only)'
-                : ''}</span
-            >
-          {:else if collection.shares.length}
-            <span>·</span>
-            <span>Shared with {collection.shares.length}</span>
+            {#if view.files.length}
+              <span>·</span>
+              <span
+                >{view.files.length}
+                {view.files.length === 1 ? 'file' : 'files'}</span
+              >
+            {/if}
+            {#if view.lists.length}
+              <span>·</span>
+              <span
+                >{view.lists.length}
+                {view.lists.length === 1 ? 'list' : 'lists'}</span
+              >
+            {/if}
+            {#if !isOwner}
+              <span>·</span>
+              <span
+                >{collection.owner}'s{collection.role === 'read'
+                  ? ' (read-only)'
+                  : ''}</span
+              >
+            {:else if collection.shares.length}
+              <span>·</span>
+              <span>Shared with {collection.shares.length}</span>
+            {/if}
+          </div>
+          <h1>{collection.name}</h1>
+          {#if collection.description}
+            <p class="coll-desc">{collection.description}</p>
           {/if}
         </div>
-        <h1>{collection.name}</h1>
-        {#if collection.description}
-          <p class="coll-desc">{collection.description}</p>
+        {#if isOwner}
+          <div class="coll-actions">
+            <button class="coll-btn-quiet" onclick={() => onshare(collection)}>
+              <Icon name="share" size="sm" />Share
+            </button>
+            <button
+              class="coll-btn-primary"
+              onclick={() => onnewnote(collection.tag)}
+            >
+              <Icon name="plus" size="sm" />New note
+            </button>
+          </div>
         {/if}
-      </div>
-      {#if isOwner}
-        <div class="coll-actions">
-          <button class="coll-btn-quiet" onclick={() => onshare(collection)}>
-            <Icon name="share" size="sm" />Share
-          </button>
-          <button
-            class="coll-btn-primary"
-            onclick={() => onnewnote(collection.tag)}
-          >
-            <Icon name="plus" size="sm" />New note
-          </button>
-        </div>
-      {/if}
-    </header>
+      </header>{/if}
 
-    {#if selecting}
+    {#if selecting && !pickable.length}
+      <p class="empty">Nothing in {collection.name} yet.</p>
+    {:else if selecting}
       <section class="section">
         <div class="row" style="justify-content:space-between;margin:0 0 8px">
           <span class="label">In {collection.name}</span>
@@ -275,6 +310,8 @@
             ><input
               type="checkbox"
               checked={pickable.length > 0 && chosen.length === pickable.length}
+              indeterminate={chosen.length > 0 &&
+                chosen.length < pickable.length}
               onchange={(event) => {
                 const on = event.currentTarget.checked;
                 picked = Object.fromEntries(
@@ -302,7 +339,11 @@
                   size="sm"
                 /></span
               >
-              <span class="text"><span class="title">{p.title}</span></span>
+              <span class="text"
+                ><span class="title">{p.title}</span>{#if p.meta}<span
+                    class="meta">{p.meta}</span
+                  >{/if}</span
+              >
             </label>
           {/each}
         </div>
