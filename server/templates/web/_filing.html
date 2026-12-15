@@ -18,17 +18,22 @@
           </form>
         </div>
       {% endfor %}
+      {# Only the collections it isn't in yet, as the native app's sheet. #}
+      {% if filing.choices %}
       <form class="filing-add" method="post" action="{% url 'collection-file' %}">
         {% csrf_token %}
         <input type="hidden" name="action" value="add">
         <input type="hidden" name="files" value="{{ filing.file_id }}">
         <input type="hidden" name="next" value="{{ filing.next }}">
         <select name="collection" aria-label="Collection" required>
-          {% for c in filing.all %}<option value="{{ c.id }}">{{ c.name }}</option>{% endfor %}
+          {% for c in filing.choices %}<option value="{{ c.id }}">{{ c.name }}</option>{% endfor %}
         </select>
         <input type="text" name="section" placeholder="Section (optional)" aria-label="Section (optional)" autocomplete="off">
         <button class="btn" type="submit">Add</button>
       </form>
+      {% else %}
+      <p class="muted" style="margin:0">It's in all your collections.</p>
+      {% endif %}
     </div>
   </div>
 </details>

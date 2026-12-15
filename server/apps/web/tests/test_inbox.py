@@ -126,3 +126,16 @@ def test_drop_prefix_previews_then_renames(me, aaron):
     spec.refresh_from_db()
     assert spec.name == "spec-ops.md"
     assert body(index) == "[[spec-ops]]\n"
+
+
+def test_add_to_collection_offers_only_the_ones_it_isnt_in(me, aaron):
+    collections.create_collection(aaron, tag="vfitness", name="vFitness")
+    collections.create_collection(aaron, tag="cpu", name="CPU")
+    note = editing.create_note(aaron, "Plan", "#vfitness\n").file
+    page = me.get(f"/n/{note.id}/").content.decode()
+    add = page.split('class="filing-add"')[1].split("</form>")[0]
+    assert ">CPU</option>" in add and ">vFitness</option>" not in add
+
+    both = editing.create_note(aaron, "Both", "#vfitness #cpu\n").file
+    page = me.get(f"/n/{both.id}/").content.decode()
+    assert '<form class="filing-add"' not in page and "It's in all your collections." in page

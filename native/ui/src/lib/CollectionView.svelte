@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Snippet } from 'svelte';
+  import { tick, type Snippet } from 'svelte';
   import Icon from './Icon.svelte';
   import { modal } from './modal.ts';
   import {
@@ -15,6 +15,8 @@
      * as on the web. */
     messages?: Snippet;
     collection: Collection;
+    /** A section to scroll to on opening (a note's crumb). */
+    focusSection?: string;
     allCollections: Collection[];
     entries: Entry[];
     hitsById: Map<string, SearchHit>;
@@ -35,6 +37,7 @@
   let {
     messages,
     collection,
+    focusSection = '',
     allCollections,
     entries,
     hitsById,
@@ -72,6 +75,18 @@
     confirmRemove = false;
     selecting = false;
     picked = {};
+  });
+
+  $effect(() => {
+    // Opened at a section (a note's crumb): scroll to it once it's drawn.
+    const key = focusSection;
+    void collection.id;
+    if (!key) return;
+    void tick().then(() =>
+      document
+        .getElementById(`section-${key}`)
+        ?.scrollIntoView({ block: 'start' }),
+    );
   });
 
   const view = $derived(
@@ -571,7 +586,7 @@
               {@const shown = expandedSections[sec.key]
                 ? sec.items
                 : sec.items.slice(0, 4)}
-              <section class="coll-section">
+              <section class="coll-section" id="section-{sec.key}">
                 <div class="coll-section-label">
                   {sec.label} <span>·</span>
                   <span class="count">{sec.items.length}</span>

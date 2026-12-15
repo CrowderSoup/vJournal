@@ -1134,8 +1134,8 @@ def _filing(request, file, crumbs: list[dict]) -> dict | None:
     return {
         "file_id": file.id,
         "in": [c for c in crumbs if c["collection"].owner_id == file.owner_id],
+        # Add to collection offers only the ones it isn't in yet.
         "choices": [c for c in own if str(c.pk) not in in_ids],
-        "all": own,
         "next": request.get_full_path(),
     }
 

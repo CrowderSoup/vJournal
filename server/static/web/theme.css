@@ -1978,6 +1978,13 @@ dialog.sheet::before {
 .coll-crumb:hover {
   color: var(--teal);
 }
+button.coll-crumb {
+  padding: 0;
+  border: 0;
+  background: none;
+  font-family: inherit;
+  cursor: pointer;
+}
 .coll-crumb-sep {
   color: var(--ink-subtle);
   font-weight: 400;
