@@ -165,10 +165,7 @@ details.sheet > .sheet-panel {
   background: var(--paper-2); border-radius: 26px 26px 0 0; box-shadow: var(--shadow-lg); animation: rise 0.2s ease;
 }
 details.sheet > .sheet-panel::before { content: ""; justify-self: center; width: 40px; height: 5px; border-radius: 3px; background: var(--line); }
-.sheet-title { margin: 0; font-size: 1.15rem; font-weight: 800; }
-.sheet-actions { display: grid; gap: 8px; }
-.sheet-actions .btn { justify-content: flex-start; }
-.sheet-actions form { margin: 0; display: grid; }
+/* .sheet-title and .sheet-actions are packages/theme's. */
 @keyframes rise { from { transform: translateY(24px); opacity: 0.4; } }
 @media (min-width: 640px) {
   details.sheet > .sheet-panel { left: 50%; right: auto; bottom: auto; top: 50%; width: min(460px, 92vw); transform: translate(-50%, -50%); border-radius: 24px; padding-bottom: 20px; animation: none; }

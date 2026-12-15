@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import Icon from './Icon.svelte';
+  import { modal } from './modal.ts';
   import {
     buildCollectionView,
     entryTitle,
@@ -22,7 +23,10 @@
     onnewnote: (tag: string) => void;
     onedit: (collection: Collection) => void;
     onshare: (collection: Collection) => void;
+    /** Remove the collection page; the sheet has already asked. */
     ondelete: (collection: Collection) => void;
+    /** Archive it (true) or bring it back (false). */
+    onarchive: (collection: Collection, archived: boolean) => void;
     /** Take these out of the collection (vTodo #609). */
     onremove: (entries: Entry[]) => void;
     busy: boolean;
@@ -40,6 +44,7 @@
     onedit,
     onshare,
     ondelete,
+    onarchive,
     onremove,
     busy,
   }: Props = $props();
@@ -53,6 +58,9 @@
   let overlapMode = $state<'both' | 'only'>('both');
   let expandedSections = $state<Record<string, boolean>>({});
   let showMenu = $state(false);
+  // Remove collection… opens its explanation in the sheet first, as the
+  // web's <details class="confirm">.
+  let confirmRemove = $state(false);
 
   $effect(() => {
     // Reset overlap selection when switching collections.
@@ -61,6 +69,7 @@
     overlapMode = 'both';
     expandedSections = {};
     showMenu = false;
+    confirmRemove = false;
     selecting = false;
     picked = {};
   });
@@ -117,7 +126,10 @@
       <button
         class="round"
         aria-label="Collection options"
-        onclick={() => (showMenu = !showMenu)}
+        onclick={() => {
+          confirmRemove = false;
+          showMenu = true;
+        }}
       >
         <Icon name="more" />
       </button>
@@ -127,49 +139,70 @@
   </div>
   {@render messages?.()}
 
-  {#if showMenu && isOwner}
-    <div class="card stack" style="padding:12px;margin-bottom:14px">
-      <div style="display:flex;gap:8px;flex-wrap:wrap">
+  {#if showMenu && isOwner}<dialog
+      class="sheet"
+      use:modal
+      oncancel={() => (showMenu = false)}
+      onclick={(event) => {
+        if (event.target === event.currentTarget) showMenu = false;
+      }}
+      aria-label="Collection options"
+    >
+      <p class="sheet-title">{collection.name}</p>
+      <div class="sheet-actions">
         <button
           class="btn quiet"
           onclick={() => {
             showMenu = false;
             onedit(collection);
-          }}
+          }}><Icon name="edit" />Edit collection</button
         >
-          <Icon name="edit" size="sm" />Edit collection
-        </button>
-        <button
-          class="btn quiet"
-          onclick={() => {
-            showMenu = false;
-            onshare(collection);
-          }}
-        >
-          <Icon name="share" size="sm" />Share
-        </button>
         <button
           class="btn quiet"
           onclick={() => {
             showMenu = false;
             selecting = true;
             picked = {};
-          }}
+          }}><Icon name="check" />Select to take out…</button
         >
-          <Icon name="check" size="sm" />Select to take out…
-        </button>
         <button
-          class="btn danger"
+          class="btn quiet"
           onclick={() => {
             showMenu = false;
-            ondelete(collection);
-          }}
+            onshare(collection);
+          }}><Icon name="share" />Share…</button
         >
-          <Icon name="trash" size="sm" />Remove collection
-        </button>
+        <button
+          class="btn quiet"
+          onclick={() => {
+            showMenu = false;
+            onarchive(collection, !collection.is_archived);
+          }}
+          >{collection.is_archived
+            ? 'Unarchive collection'
+            : 'Archive collection'}</button
+        >
+        <button
+          class="btn danger"
+          aria-expanded={confirmRemove}
+          onclick={() => (confirmRemove = !confirmRemove)}
+          ><Icon name="trash" />Remove collection…</button
+        >
+        {#if confirmRemove}
+          <p class="muted" style="margin:8px 4px">
+            Removes this collection page and stops sharing it as a collection.
+            Your notes, lists, files and #{collection.tag} tags stay untouched.
+          </p>
+          <button
+            class="btn solid-danger"
+            onclick={() => {
+              showMenu = false;
+              ondelete(collection);
+            }}>Remove “{collection.name}”</button
+          >
+        {/if}
       </div>
-    </div>
-  {/if}
+    </dialog>{/if}
 
   <div class="coll-page">
     <header class="coll-head">

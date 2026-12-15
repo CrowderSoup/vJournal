@@ -12,6 +12,7 @@
   import ShareWarningModal from '#lib/ShareWarningModal.svelte';
   import TagsView from '#lib/TagsView.svelte';
   import InboxView from '#lib/InboxView.svelte';
+  import { modal } from '#lib/modal.ts';
   import {
     cleanSection,
     collectionItemCount,
@@ -369,7 +370,18 @@
     loading = false;
     drawer = false;
   }
+  // Where a collection's Back goes: what was showing when it was opened,
+  // as the web's Back goes back in history.
+  let collectionBack: () => void = home;
   function openCollection(id: string) {
+    const fromNote = note ? current : undefined;
+    collectionBack = showTags
+      ? openTags
+      : showInbox
+        ? openInbox
+        : fromNote
+          ? () => void open(fromNote)
+          : home;
     flushSave();
     settings = false;
     account = false;
@@ -1027,13 +1039,8 @@
       collectionModalBusy = false;
     }
   }
+  /** The collection's sheet has asked first, as the web's does. */
   async function deleteCollectionAction(coll: Collection) {
-    if (
-      !confirm(
-        `Remove collection "${coll.name}"? Your notes, lists, files and #${coll.tag} tags stay untouched.`,
-      )
-    )
-      return;
     try {
       await rpc({ method: 'delete_collection', params: { id: coll.id } });
       collections = collections.filter((c) => c.id !== coll.id);
@@ -1042,6 +1049,20 @@
         showTags = true;
         showInbox = false;
       }
+    } catch (cause) {
+      error = describe(cause);
+    }
+  }
+  /** Archive a collection, or bring it back. Archiving goes to Tags, where
+   * archived collections still are, as on the web. */
+  async function archiveCollectionAction(coll: Collection, archived: boolean) {
+    try {
+      const updated = await rpc<Collection>({
+        method: 'update_collection',
+        params: { id: coll.id, is_archived: archived },
+      });
+      collections = collections.map((c) => (c.id === updated.id ? updated : c));
+      if (archived && activeCollectionId === coll.id) openTags();
     } catch (cause) {
       error = describe(cause);
     }
@@ -1404,14 +1425,6 @@
     void hits;
     highlighted = 0;
   });
-  function modal(node: HTMLDialogElement) {
-    node.showModal();
-    return {
-      destroy() {
-        node.close();
-      },
-    };
-  }
   // The tray's Quit asks here first while notes are unsaved.
   $effect(() => setUnsaved(dirtyCount));
   function beforeUnload(event: BeforeUnloadEvent) {
@@ -2827,7 +2840,7 @@
           allCollections={collections}
           {entries}
           {hitsById}
-          onback={openTags}
+          onback={() => collectionBack()}
           onopen={(entry) => void open(entry)}
           onnewnote={(tag) => {
             newTag = tag;
@@ -2843,6 +2856,8 @@
             collectionModal = { mode: 'share', collection: coll };
           }}
           ondelete={(coll) => void deleteCollectionAction(coll)}
+          onarchive={(coll, archived) =>
+            void archiveCollectionAction(coll, archived)}
           busy={filingBusy}
           onremove={(items) => {
             if (activeCollection) void takeOut(items, activeCollection);
