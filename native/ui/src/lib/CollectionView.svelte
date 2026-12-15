@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import Icon from './Icon.svelte';
   import {
     buildCollectionView,
@@ -8,6 +9,9 @@
   import type { Collection, Entry, SearchHit } from './types.ts';
 
   interface Props {
+    /** The page's messages (+page.svelte's `messages`), under the top bar
+     * as on the web. */
+    messages?: Snippet;
     collection: Collection;
     allCollections: Collection[];
     entries: Entry[];
@@ -24,6 +28,7 @@
   }
 
   let {
+    messages,
     collection,
     allCollections,
     entries,
@@ -119,6 +124,7 @@
       <span class="round ghost" aria-hidden="true"></span>
     {/if}
   </div>
+  {@render messages?.()}
 
   {#if showMenu && isOwner}
     <div class="card stack" style="padding:12px;margin-bottom:14px">

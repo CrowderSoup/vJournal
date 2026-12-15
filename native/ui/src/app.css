@@ -330,39 +330,7 @@ textarea.input:focus {
   accent-color: var(--teal);
 }
 
-.messages {
-  display: grid;
-  gap: 8px;
-  margin: 4px 0 12px;
-}
-.messages p {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  margin: 0;
-  padding: 12px 14px;
-  border-radius: 14px;
-  background: var(--card);
-  border: 1px solid var(--line);
-  box-shadow: var(--shadow-sm);
-  font-weight: 600;
-}
-.messages p > span {
-  flex: 1;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.messages p.error {
-  border-color: var(--danger-soft);
-  background: var(--danger-soft);
-}
-.messages button {
-  border: 0;
-  background: none;
-  padding: 0;
-  color: var(--ink-soft);
-  display: grid;
-}
+/* .messages and .error are shared: packages/theme/components.css. */
 
 /* --- cards and rows ----------------------------------------------------------- */
 

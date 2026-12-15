@@ -1,9 +1,13 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import Icon from './Icon.svelte';
   import { allTagsSummary } from './collections.ts';
   import type { Collection, Entry, SearchHit } from './types.ts';
 
   interface Props {
+    /** The page's messages (+page.svelte's `messages`), under the top bar
+     * as on the web. */
+    messages?: Snippet;
     entries: Entry[];
     hitsById: Map<string, SearchHit>;
     collections: Collection[];
@@ -15,6 +19,7 @@
   }
 
   let {
+    messages,
     entries,
     hitsById,
     collections,
@@ -36,6 +41,7 @@
     <span class="title">Tags</span>
     <span class="round ghost" aria-hidden="true"></span>
   </div>
+  {@render messages?.()}
 
   <div
     class="page-head"

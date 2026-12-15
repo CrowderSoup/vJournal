@@ -25,6 +25,51 @@ mark {
   padding: 0 2px;
 }
 
+/* --- errors and messages ----------------------------------------------------
+   An error said in place (a form's problem), and the messages under a page's
+   top bar: the web's Django messages, the native app's `messages` snippet,
+   which adds a Dismiss button. */
+.error {
+  color: var(--danger);
+}
+.messages {
+  display: grid;
+  gap: 8px;
+  margin: 4px 0 12px;
+}
+.messages p {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-sm);
+  font-weight: 600;
+}
+.messages p > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.messages p.success {
+  border-color: var(--teal-soft);
+}
+.messages p.error {
+  border-color: var(--danger-soft);
+  background: var(--danger-soft);
+}
+.messages button {
+  display: grid;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+
 /* --- cards of rows: a note, list or folder per row ------------------------- */
 
 .card {

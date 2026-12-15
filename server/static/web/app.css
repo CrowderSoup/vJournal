@@ -26,7 +26,6 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .i.lg { width: 26px; height: 26px; }
 
 .muted { color: var(--ink-soft); font-size: 0.94rem; }
-.error { color: var(--danger); }
 
 /* --- app frame (the rest is packages/theme/frame.css) -------------------------- */
 
@@ -142,11 +141,7 @@ form.row > input, form.row > select { flex: 1; min-width: 0; width: auto; }
    too, anywhere. */
 textarea[data-oneline] { display: block; resize: none; overflow-wrap: anywhere; overflow-y: auto; field-sizing: content; padding: 12px 14px; line-height: 1.4; min-height: calc(2.8em + 24px); max-height: 40vh; }
 
-/* messages read like a toast under the top bar */
-.messages { display: grid; gap: 8px; margin: 4px 0 12px; }
-.messages p { margin: 0; padding: 12px 14px; border-radius: 14px; background: var(--card); border: 1px solid var(--line); box-shadow: var(--shadow-sm); font-weight: 600; }
-.messages p.success { border-color: var(--teal-soft); }
-.messages p.error { border-color: var(--danger-soft); background: var(--danger-soft); }
+/* .messages (under the top bar) and .error are packages/theme's. */
 
 /* --- cards and rows --------------------------------------------------------- */
 

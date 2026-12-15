@@ -2,11 +2,15 @@
   // The Inbox (vTodo #609): your notes and lists that aren't in a collection
   // yet, to file in bulk. The web's /inbox/ has the same markup
   // (server/templates/web/inbox.html) and rules (collections.ts).
+  import type { Snippet } from 'svelte';
   import Icon from './Icon.svelte';
   import { cleanSection, entryTitle } from './collections.ts';
   import type { Collection, Entry, SearchHit } from './types.ts';
 
   interface Props {
+    /** The page's messages (+page.svelte's `messages`), under the top bar
+     * as on the web. */
+    messages?: Snippet;
     items: Entry[];
     hitsById: Map<string, SearchHit>;
     collections: Collection[];
@@ -18,6 +22,7 @@
   }
 
   let {
+    messages,
     items,
     hitsById,
     collections,
@@ -87,6 +92,7 @@
     <span class="title">Inbox</span>
     <span class="round ghost" aria-hidden="true"></span>
   </div>
+  {@render messages?.()}
   <p class="muted" style="margin:4px 0 12px">
     Notes and lists that aren't in a collection yet. Daily notes, Dreams,
     templates, agent memories and notes on list items stay out of here.
