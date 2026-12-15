@@ -4,6 +4,7 @@
   import {
     buildCollectionView,
     entryTitle,
+    matchesTag,
     overlapNotes,
   } from './collections.ts';
   import type { Collection, Entry, SearchHit } from './types.ts';
@@ -589,6 +590,9 @@
                   </div>
                   <div class="card">
                     {#each view.files as f (f.entry.id)}
+                      {@const matched = f.tags.find((t) =>
+                        matchesTag(t, collection.tag_key),
+                      )}
                       <button class="row-link" onclick={() => onopen(f.entry)}>
                         <span class="badge">
                           <Icon name={f.isImage ? 'image' : 'file'} size="sm" />
@@ -596,9 +600,9 @@
                         <span class="text">
                           <span class="title">{f.name}</span>
                           <span class="meta">
-                            {f.tags.length
-                              ? `Tagged #${f.tags[0]}`
-                              : 'Attached file'}
+                            <!-- The tag that put it here, as the web's
+                                 matched_tag; native has no embedded-only files. -->
+                            {matched ? `Tagged #${matched}` : 'File'}
                           </span>
                         </span>
                       </button>

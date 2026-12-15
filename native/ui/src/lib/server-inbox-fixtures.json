@@ -170,5 +170,33 @@
     "tags": [],
     "item_note": false,
     "excluded": false
+  },
+  {
+    "kind": "note",
+    "name": "2026-11-23 2.md",
+    "tags": [],
+    "item_note": false,
+    "excluded": true
+  },
+  {
+    "kind": "note",
+    "name": "Dreams 2026-11-07 3.md",
+    "tags": [],
+    "item_note": false,
+    "excluded": true
+  },
+  {
+    "kind": "note",
+    "name": "2026-11-07 2b.md",
+    "tags": [],
+    "item_note": false,
+    "excluded": false
+  },
+  {
+    "kind": "note",
+    "name": "2026-11-07  2.md",
+    "tags": [],
+    "item_note": false,
+    "excluded": false
   }
 ]
