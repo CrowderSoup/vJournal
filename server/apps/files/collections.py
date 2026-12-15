@@ -793,12 +793,14 @@ def serialize_collection(entry: CollectionEntry) -> dict:
 
 INBOX_KINDS = (File.Kind.NOTE, File.Kind.LIST)
 # A daily note is named by its date (DAILY_NOTES_FORMAT, 2026-11-07); Dreams
-# notes are "Dreams 2026-11-07" (apps.files.importing).
-_DAILY_NAME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
-_DREAMS_NAME = re.compile(r"dreams [0-9]{4}-[0-9]{2}-[0-9]{2}", re.IGNORECASE)
+# notes are "Dreams 2026-11-07" (apps.files.importing). Either one numbered
+# because its name was taken ("2026-11-07 2", apps.files.normalize) is still
+# one.
+_DAILY_NAME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}( [0-9]+)?")
+_DREAMS_NAME = re.compile(r"dreams [0-9]{4}-[0-9]{2}-[0-9]{2}( [0-9]+)?", re.IGNORECASE)
 # The same two, for the database, with the note's .md in any case.
-_DAILY_NAME_SQL = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}(\.md)?$"
-_DREAMS_NAME_SQL = r"^dreams [0-9]{4}-[0-9]{2}-[0-9]{2}(\.md)?$"
+_DAILY_NAME_SQL = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}( [0-9]+)?(\.md)?$"
+_DREAMS_NAME_SQL = r"^dreams [0-9]{4}-[0-9]{2}-[0-9]{2}( [0-9]+)?(\.md)?$"
 # Tags that mark a note as a tool's own, not something to file.
 _INBOX_SKIP_TAGS = ("template", "agent-memory")
 

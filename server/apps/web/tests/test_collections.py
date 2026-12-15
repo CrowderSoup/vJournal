@@ -136,3 +136,14 @@ def test_list_tags_and_shared_collection_warning(me, aaron, avery):
     ok = me.post(f"/l/{lst.id}/tags", {"add": "cpu", "confirm_share": "1"})
     assert ok.status_code == 302
     assert tags.stored(lst) == ["cpu"]
+
+
+def test_one_options_menu_and_tinted_list_rows(me, aaron):
+    coll = collections.create_collection(aaron, tag="vfitness", name="vFitness")
+    checklist = services.create_list(aaron, "Launch").file
+    tags.add(checklist, ["vfitness"])
+    page = me.get(f"/c/{coll.id}/").content.decode()
+    # One ⋯ (the top bar's, with Share…), as the native app has.
+    assert page.count('aria-label="Collection options"') == 2  # its summary and its panel
+    assert page.count('<details class="sheet">') == 1
+    assert '<span class="badge list"><svg class="i sm"><use href="#i-list"/>' in page

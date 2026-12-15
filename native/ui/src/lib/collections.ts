@@ -755,8 +755,9 @@ export function allTagsSummary(
 // `unfiled`, held together by server-inbox-fixtures.json
 // (server/scripts/collection_fixtures.py).
 
-const DAILY_NAME = /^\d{4}-\d{2}-\d{2}$/;
-const DREAMS_NAME = /^dreams \d{4}-\d{2}-\d{2}$/i;
+// Numbered because the name was taken ("2026-11-07 2") is still a daily note.
+const DAILY_NAME = /^\d{4}-\d{2}-\d{2}( \d+)?$/;
+const DREAMS_NAME = /^dreams \d{4}-\d{2}-\d{2}( \d+)?$/i;
 const INBOX_SKIP_TAGS = ['template', 'agent-memory'];
 
 /** Whether a file of its owner's never shows in the Inbox, whatever its

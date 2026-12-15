@@ -56,6 +56,8 @@ def test_inbox_is_unfiled_notes_and_lists_minus_what_never_belongs(aaron, avery)
     editing.create_note(avery, "Avery's note", "Hello\n")
 
     editing.create_note(aaron, "2026-12-02.MD", "Daily, shouted\n")
+    editing.create_note(aaron, "2026-12-03 2", "A daily note whose name was taken\n")
+    editing.create_note(aaron, "Dreams 2026-12-01 2", "Dreamt twice\n")
     editing.create_note(aaron, "٢٠٢٦-١٢-٠١", "Not a date the app writes\n")
 
     assert titles(aaron) == ["Camping trip", "Garden plan", "٢٠٢٦-١٢-٠١"]
@@ -74,6 +76,9 @@ def test_inbox_is_unfiled_notes_and_lists_minus_what_never_belongs(aaron, avery)
         ("note", "2026-11-07.MD", [], False, True),
         ("note", "٢٠٢٦-١١-٠٧.md", [], False, False),
         ("note", "2026-11-07 retro.md", [], False, False),
+        ("note", "2026-11-07 2.md", [], False, True),
+        ("note", "Dreams 2026-11-07 2.md", [], False, True),
+        ("note", "2026-11-07 2b.md", [], False, False),
         ("note", "Dreams 2026-11-07.md", [], False, True),
         ("note", "Plan.md", ["template"], False, True),
         ("note", "Plan.md", ["templates"], False, False),

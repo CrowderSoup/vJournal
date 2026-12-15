@@ -55,26 +55,6 @@
       {% if is_owner %}
         <a class="coll-btn-quiet" href="{% url 'share' 'collection' coll.id %}"><svg class="i sm"><use href="#i-share"/></svg>Share</a>
         <a class="coll-btn-primary" href="{% url 'new' %}?tag={{ coll.tag|urlencode }}#note"><svg class="i sm"><use href="#i-plus"/></svg>New note</a>
-        <details class="sheet">
-          <summary class="round" aria-label="Collection options"><svg class="i"><use href="#i-more"/></svg></summary>
-          <div class="sheet-panel" role="dialog" aria-label="Collection options">
-            <p class="sheet-title">{{ coll.name }}</p>
-            <div class="sheet-actions">
-              <a class="btn quiet" href="{% url 'collection-edit' coll.id %}"><svg class="i"><use href="#i-edit"/></svg>Edit collection</a>
-              <a class="btn quiet" href="{% url 'collection-select' coll.id %}"><svg class="i"><use href="#i-check"/></svg>Select to take out…</a>
-              {% if coll.hide_prefix %}<a class="btn quiet" href="{% url 'collection-drop-prefix' coll.id %}"><svg class="i"><use href="#i-edit"/></svg>Drop “{{ coll.hide_prefix }}” from names…</a>{% endif %}
-              <form method="post" action="{% url 'collection-archive' coll.id %}">{% csrf_token %}<button class="btn quiet" type="submit">{% if coll.is_archived %}Unarchive collection{% else %}Archive collection{% endif %}</button></form>
-              <details class="confirm">
-                <summary class="btn danger"><svg class="i"><use href="#i-trash"/></svg>Remove collection…</summary>
-                <form method="post" action="{% url 'collection-delete' coll.id %}">
-                  {% csrf_token %}
-                  <p class="muted" style="margin:8px 4px">Removes this collection page and stops sharing it as a collection. Your notes, lists, files and #{{ coll.tag }} tags stay untouched.</p>
-                  <button class="btn solid-danger" type="submit">Remove “{{ coll.name }}”</button>
-                </form>
-              </details>
-            </div>
-          </div>
-        </details>
       {% endif %}
     </div>
   </header>
@@ -263,7 +243,7 @@
               <div class="card">
                 {% for lst in contents.lists %}
                   <a class="row-link" href="{% url 'list' lst.file.id %}">
-                    <span class="badge"><svg class="i sm"><use href="#i-list"/></svg></span>
+                    <span class="badge list"><svg class="i sm"><use href="#i-list"/></svg></span>
                     <span class="text">
                       <span class="title">{{ lst.title }}</span>
                       <span class="meta">{{ lst.done }} of {{ lst.total }} done</span>
