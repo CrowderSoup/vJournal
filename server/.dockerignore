@@ -8,3 +8,5 @@ __pycache__
 db.sqlite3
 var/
 staticfiles/
+# The tests run in CI, not in the image.
+**/tests
