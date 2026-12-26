@@ -7,10 +7,12 @@ import { drawSelection, dropCursor, EditorView, keymap, placeholder } from "@cod
 
 import {
   continueList,
+  findReplace,
   hostedEditor,
   indentList,
   journalMarkdown,
   livePreview,
+  openFind,
   outdentList,
   toggleBold,
   toggleCode,
@@ -121,6 +123,7 @@ function extensions(textarea, { readonly = false } = {}) {
     livePreview({ remoteImages: true }),
     hostedEditor(host(textarea)),
     toolbar({ float: true }),
+    findReplace(),
     history(),
     drawSelection(),
     dropCursor(),
@@ -187,6 +190,8 @@ export function mount(textarea, options = {}) {
 
   return {
     focus() { view.focus(); },
+    // The find box, as Ctrl F opens it.
+    find() { openFind(view); },
     focusEnd() {
       const end = view.state.doc.length;
       view.focus();

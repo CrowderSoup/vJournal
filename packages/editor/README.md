@@ -24,6 +24,12 @@ it an image is a label, because the native app loads nothing from the network.
 - `openLink(link)`: a click on a wikilink, a link, or a tag. It opens unless
   the cursor is in that link, so a link can still be edited.
 
+`findReplace()` (`src/find.ts`) is find and replace in the open note, with VS
+Code's keys: Ctrl F, Ctrl H (⌘F and ⌥⌘F on a Mac), Enter and Shift Enter or F3
+to step, Esc to close. They work anywhere on the page, and `openFind(view)` opens
+it from a menu. It never looks in a note's properties: they're folded away, and
+Replace all would change tags without you seeing it.
+
 ```sh
 npm ci                                 # once, at the repository root
 npm -w @vjournal/editor test

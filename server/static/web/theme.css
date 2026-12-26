@@ -429,6 +429,216 @@
   color: var(--ink);
   outline: 0;
 }
+.editor-live .cm-find {
+  position: fixed;
+  z-index: 30;
+  right: calc(22px + var(--find-right, 0px));
+  top: calc(var(--find-top, 60px) + env(safe-area-inset-top, 0px));
+  transform: translateY(var(--find-slide, 0px));
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 6px 4px;
+  box-sizing: border-box;
+  width: min(500px, calc(100vw - 44px));
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--card);
+  box-shadow: var(--shadow-md);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 0.9rem;
+  line-height: 1.3;
+}
+.editor-live .cm-find input {
+  box-sizing: border-box;
+  grid-column: 2;
+  min-width: 0;
+  width: 100%;
+  height: 34px;
+  min-height: 0;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+}
+.editor-live .cm-find input:focus {
+  outline: 2px solid var(--teal);
+  outline-offset: -1px;
+}
+.editor-live .cm-find input[aria-invalid=true] {
+  border-color: var(--danger);
+  outline-color: var(--danger);
+}
+.editor-live .cm-find .cm-find-field {
+  grid-row: 1;
+  padding-right: 98px;
+}
+.editor-live .cm-find-flags {
+  grid-area: 1 / 2;
+  justify-self: end;
+  display: flex;
+  gap: 2px;
+  padding-right: 4px;
+}
+.editor-live .cm-find button {
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-soft);
+  font: inherit;
+  cursor: pointer;
+}
+.editor-live .cm-find button:hover:not(:disabled) {
+  background: var(--line-soft);
+  color: var(--ink);
+}
+.editor-live .cm-find button:focus-visible {
+  outline: 2px solid var(--teal);
+  outline-offset: -2px;
+}
+.editor-live .cm-find button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.editor-live .cm-find-button {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+}
+.editor-live .cm-find-button .i {
+  width: 18px;
+  height: 18px;
+}
+.editor-live .cm-find-more .i {
+  transition: transform 0.12s ease;
+}
+.editor-live .expanded > .cm-find-more .i {
+  transform: rotate(90deg);
+}
+.editor-live .cm-find .cm-find-flag {
+  min-width: 28px;
+  height: 26px;
+  padding: 0 4px;
+  border-radius: 6px;
+  font-size: 0.8rem;
+  font-weight: 650;
+}
+.editor-live .cm-find .cm-find-wholeWord {
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+.editor-live .cm-find .cm-find-flag[aria-pressed=true] {
+  background: var(--teal-soft);
+  color: var(--teal);
+}
+.editor-live .cm-find-count {
+  grid-area: 1 / 3;
+  min-width: 76px;
+  padding: 0 4px;
+  color: var(--ink-soft);
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.editor-live .cm-find-count.none {
+  color: var(--danger);
+}
+.editor-live .cm-find-steps {
+  grid-area: 1 / 4;
+  display: flex;
+}
+.editor-live .cm-find-actions {
+  grid-column: 3 / -1;
+  display: flex;
+  gap: 6px;
+}
+.editor-live .cm-find .cm-find-do {
+  flex: 1;
+  min-height: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  font-weight: 650;
+  color: var(--ink);
+}
+.editor-live .cm-find:not(.expanded) :is(.cm-find-swap, .cm-find-actions),
+.editor-live .cm-find.readonly :is(.cm-find-swap, .cm-find-actions) {
+  display: none;
+}
+@media (min-width: 640px) {
+  .editor-live .cm-find.readonly .cm-find-more {
+    display: none;
+  }
+  .editor-live .cm-find.readonly {
+    grid-template-columns: 0 minmax(0, 1fr) auto auto;
+  }
+}
+@media (max-width: 639.98px) {
+  .editor-live .cm-find {
+    left: 0;
+    right: 0;
+    width: auto;
+    top: calc(var(--find-top, 60px) - 8px + env(safe-area-inset-top, 0px));
+    padding: 6px 8px;
+    border-width: 1px 0;
+    border-radius: 0;
+    gap: 8px 4px;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+  .editor-live .cm-find input {
+    height: 42px;
+    font-size: 16px;
+  }
+  .editor-live .cm-find .cm-find-field {
+    padding-right: 82px;
+  }
+  .editor-live .cm-find-count {
+    grid-area: 1 / 2;
+    justify-self: end;
+    min-width: 0;
+    padding-right: 10px;
+    pointer-events: none;
+  }
+  .editor-live .cm-find-steps {
+    grid-area: 1 / 3;
+  }
+  .editor-live .cm-find-button {
+    width: 40px;
+    height: 42px;
+  }
+  .editor-live .cm-find-more {
+    width: 34px;
+  }
+  .editor-live .cm-find-flags {
+    grid-area: 3 / 2 / auto / -1;
+    justify-self: start;
+    gap: 6px;
+  }
+  .editor-live .cm-find .cm-find-flag {
+    min-width: 46px;
+    height: 38px;
+    font-size: 0.92rem;
+  }
+  .editor-live .cm-find:not(.expanded) .cm-find-flags {
+    display: none;
+  }
+  .editor-live .cm-find .cm-find-do {
+    min-height: 42px;
+  }
+}
+.editor-live .cm-searchMatch {
+  background: color-mix(in srgb, var(--copper) 26%, transparent);
+  border-radius: 3px;
+}
+.editor-live .cm-searchMatch-selected {
+  background: color-mix(in srgb, var(--copper) 58%, transparent);
+  outline: 1px solid var(--copper);
+}
 .editor-live .cm-tooltip {
   background: var(--card);
   border: 1px solid var(--line);
@@ -3359,6 +3569,7 @@ button.frame-link {
 }
 @media (min-width: 1200px) {
   .main.note-page:has(> .side-panel.open) {
+    --find-right: 360px;
     --toolbar-shift: calc((var(--sidebar-w) - 360px) / 2);
     padding-right: calc(360px + var(--page-x));
   }

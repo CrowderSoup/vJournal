@@ -109,6 +109,7 @@
 /* Links and details: beside the text where there's room, not over it. */
 @media (min-width: 1200px) {
   .main.note-page:has(> .side-panel.open) {
+    --find-right: 360px;
     --toolbar-shift: calc((var(--sidebar-w) - 360px) / 2);
     padding-right: calc(360px + var(--page-x));
   }

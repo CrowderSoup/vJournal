@@ -6,7 +6,7 @@ import pytest
 from playwright.sync_api import expect
 
 from apps.files import editing
-from apps.files.models import File
+from apps.files.models import File, Share
 from apps.files.storage import get_store
 from apps.users.models import User
 
@@ -101,3 +101,68 @@ def test_the_note_fills_the_window(open_as, aaron, plan):
     text, stage = page.locator(".cm-content"), page.locator("#main")
     expect(text).to_be_visible()
     assert (text.bounding_box()["x"], text.bounding_box()["width"]) == (stage.bounding_box()["x"], stage.bounding_box()["width"])
+
+
+FIND_NOTE = "---\ntags: [tomato]\n---\n\nA tomato.\n\n" + "Some words.\n\n" * 80 + "A [link](https://tomato.example) and a Tomato.\n"
+
+
+def test_find_and_replace_in_a_note(open_as, aaron):
+    file = editing.create_note(aaron, "Garden.md", FIND_NOTE).file
+    page = open_as(aaron)
+    page.goto(f"/n/{file.id}/")
+    expect(page.locator(".cm-content")).to_be_visible()
+
+    # Nothing's focused: the keys work while you're only reading.
+    page.keyboard.press("Control+f")
+    find = page.get_by_label("Find", exact=True)
+    count = page.locator(".cm-find-count")
+    expect(find).to_be_focused()
+    page.keyboard.type("tomato")
+    # Not the tag in the properties, which are folded away.
+    expect(count).to_have_text("1 of 3")
+    page.keyboard.press("Enter")
+    expect(count).to_have_text("2 of 3")
+    # Far down, inside a link's hidden address: shown, and scrolled to.
+    expect(page.locator(".cm-searchMatch-selected")).to_be_in_viewport()
+    page.keyboard.press("Enter")
+    page.keyboard.press("Enter")
+    expect(count).to_have_text("1 of 3")
+    page.keyboard.press("Alt+c")
+    expect(count).to_have_text("1 of 2")
+    page.keyboard.press("Alt+c")
+
+    page.keyboard.press("Control+h")
+    expect(page.get_by_label("Replace", exact=True)).to_be_focused()
+    page.keyboard.type("pepper")
+    page.keyboard.press("Enter")
+    expect(count).to_have_text("1 of 2")
+    page.keyboard.press("Control+Enter")
+    expect(count).to_have_text("2 replaced")
+    page.keyboard.press("Escape")
+    expect(find).to_have_count(0)
+    expect(page.locator("[data-save-state]")).to_have_text("Saved")
+    text = stored(file)
+    assert "tags: [tomato]" in text
+    assert "A pepper." in text and "A [link](https://pepper.example) and a pepper." in text
+
+    # Replace all is one step to undo.
+    page.keyboard.press("Control+z")
+    expect(page.locator(".cm-content")).to_contain_text("a Tomato.")
+    assert page.js_errors == []
+
+
+def test_a_reader_can_find_but_not_replace(open_as, aaron):
+    avery = User.objects.create_user("avery")
+    file = editing.create_note(aaron, "Garden.md", "# Garden\n\nA tomato.\n").file
+    Share.objects.create(file=file, user=avery, role="read")
+    page = open_as(avery)
+    page.goto(f"/n/{file.id}/")
+    page.locator("[data-menu-button]").click()
+    page.get_by_role("button", name="Find…").click()
+    page.keyboard.type("tomato")
+    expect(page.locator(".cm-find-count")).to_have_text("1 of 1")
+    page.keyboard.press("Control+h")
+    expect(page.get_by_label("Replace", exact=True)).to_be_hidden()
+    page.keyboard.press("Escape")
+    expect(page.locator(".cm-find")).to_have_count(0)
+    assert page.js_errors == []

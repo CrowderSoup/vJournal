@@ -76,6 +76,7 @@
   </main>
 
   <dialog class="sheet action-menu" id="page-menu" popover aria-label="More">
+{% if markdown %}    <button class="frame-popover-item" type="button" data-find hidden><svg class="i sm"><use href="#i-search"/></svg>Find{% if can_edit %} and replace{% endif %}…</button>{% endif %}
     {% include "web/_menu_top.html" with file=state.file %}
     {% if can_edit and not markdown %}
       <button class="frame-popover-item" type="button" data-tag-open hidden><svg class="i sm"><use href="#i-hash"/></svg>Add a tag…</button>

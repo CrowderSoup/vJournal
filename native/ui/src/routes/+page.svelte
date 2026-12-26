@@ -894,6 +894,9 @@
       error = describe(cause);
     }
   }
+  // The open note's editor, and whether its find box is showing.
+  let editor = $state<ReturnType<typeof Editor>>();
+  let finding = $state(false);
   // Android's Back closes what's open, a layer at a time (#lib/back.ts).
   const depth = $derived(
     (settings ||
@@ -905,6 +908,7 @@
       ? 1
       : 0) +
       (note || file || loading ? 1 : 0) +
+      (finding ? 1 : 0) +
       (menu ||
       panel ||
       drawer ||
@@ -935,6 +939,7 @@
     else if (account) account = false;
     else if (drawer) drawer = false;
     else if (panel) panel = false;
+    else if (finding) editor?.endFind();
     else if (note || file || loading) closeNote();
     else if (settings) settings = false;
     else if (activeCollection) collectionBack();
@@ -2824,6 +2829,7 @@
                 noteInfo={(item) => itemNoteInfo(note!.path, item)}
                 openNote={(item, link) => openItemNote(note!.path, item, link)}
               />{:else}<Editor
+                bind:this={editor}
                 value={buffer}
                 readonly={note.readonly}
                 autofocus={focusEditor}
@@ -2831,6 +2837,7 @@
                 host={hostFor(note.path)}
                 onchange={edit}
                 onsave={flushSave}
+                onfind={(open) => (finding = open)}
               />{/if}{/key}
           <aside
             class="side-panel"
@@ -2928,6 +2935,17 @@
             anchor={menuButton}
             onclose={() => (menu = false)}
           >
+            {#if kind !== 'list' || mode !== 'list'}<button
+                class="frame-popover-item"
+                onclick={async () => {
+                  menu = false;
+                  await tick();
+                  editor?.find();
+                }}
+                ><Icon name="search" size="sm" />{note.readonly
+                  ? 'Find…'
+                  : 'Find and replace…'}</button
+              >{/if}
             {#if current && !conflictPaths.has(current.path)}<button
                 class="frame-popover-item"
                 onclick={() => {

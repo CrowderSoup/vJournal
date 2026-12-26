@@ -359,9 +359,16 @@ function loadEditor(src) {
     // text the editor opened with.
     const savedText = () => conflict ? (document.querySelector("[data-theirs]")?.textContent ?? serverText) : serverText;
 
+    // The menu's Find, once there's an editor to look in.
+    const find = document.querySelector("[data-find]");
+    find?.addEventListener("click", () => {
+      find.closest("[popover]")?.hidePopover();
+      live?.find();
+    }, { signal });
     // Swap the rendered note for the live editor once it has mounted.
     const showEditor = () => {
       if (!inline) return;
+      if (find) find.hidden = !live;
       form.hidden = false;
       document.querySelector("[data-rendered]")?.setAttribute("hidden", "");
       // The note opens with its title as a heading: don't show it twice.

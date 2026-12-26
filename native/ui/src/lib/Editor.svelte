@@ -16,11 +16,14 @@
     type CompletionContext,
   } from '@codemirror/autocomplete';
   import {
+    closeFind,
     continueList,
+    findReplace,
     hostedEditor,
     indentList,
     journalMarkdown,
     livePreview,
+    openFind,
     outdentList,
     toggleBold,
     toggleCode,
@@ -38,6 +41,7 @@
     host = {},
     onchange,
     onsave,
+    onfind,
   }: {
     value: string;
     readonly?: boolean;
@@ -47,7 +51,15 @@
     host?: NoteHost;
     onchange: (value: string) => void;
     onsave: () => void;
+    // The find box opened or closed.
+    onfind?: (open: boolean) => void;
   } = $props();
+  export function find() {
+    if (view) openFind(view);
+  }
+  export function endFind() {
+    if (view) closeFind(view);
+  }
   let box: HTMLDivElement;
   let view = $state.raw<EditorView>();
   let applying = false;
@@ -99,6 +111,7 @@
           livePreview(),
           hostedEditor(host),
           toolbar({ float: true }),
+          findReplace({ onToggle: (open) => onfind?.(open) }),
           history(),
           drawSelection(),
           dropCursor(),
