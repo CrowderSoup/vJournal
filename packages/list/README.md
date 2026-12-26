@@ -18,7 +18,9 @@ between them:
 - `src/view.ts`: `mountList(element, doc, host, options)`. Only the box ticks
   an item. Tapping the text changes it in place. Pressing and holding drags it,
   within its section or into another. ⋯ opens a sheet with the item's note,
-  Move up/down, its section and Remove. The add box (pasting a list adds one
+  Move up/down, its section and Remove. "Add a section" is under the items;
+  tapping a section's name renames it, and its ⋯ renames, moves or removes it.
+  A section stays when it's empty. The add box (pasting a list adds one
   item per line), + on a section and Clear checked are here too.
 - `src/notes.ts`: naming and making an item's note, and its snippet, as
   `apps/files/item_notes.py` does, for an app that makes them itself.

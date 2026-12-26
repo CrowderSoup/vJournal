@@ -2104,6 +2104,7 @@ def _list_json(request, state) -> dict:
         "title": state.doc.title,
         "can_edit": permissions.can_edit(request.user, state.file),
         "items": [item.as_dict() for item in state.doc.items],
+        "sections": state.doc.sections(),
         "notes": {
             item_id: {"href": reverse("note", args=[note.file.id]), "snippet": note.snippet}
             for item_id, note in attached.items()

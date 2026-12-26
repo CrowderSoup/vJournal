@@ -180,7 +180,7 @@ through the same services as everything else. The tools:
 - Agent memory: `remember` (create or update a note tagged `#agent-memory`),
   `recall` (search `#agent-memory` notes and return their full text),
   `forget` (untag `#agent-memory`, or soft-delete with `delete=true`).
-- Lists: `create_list`, `add_items`, `check_item`, `uncheck_item`,
+- Lists: `create_list`, `add_items`, `add_sections`, `update_section`, `check_item`, `uncheck_item`,
   `update_item` (rename or move), `remove_item`, `clear_checked`,
   `delete_list` (owner only), `restore_list` (owner only)
 - Sharing: `share`, `unshare`, `list_shared`, `create_shared_folder`

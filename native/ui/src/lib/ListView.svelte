@@ -49,7 +49,12 @@
   }
 
   onMount(() => {
-    const doc = read(value) ?? { title: '', items: [], extra: [] };
+    const doc = read(value) ?? {
+      title: '',
+      items: [],
+      sections: [],
+      extra: [],
+    };
     shownReadonly = readonly;
     view = mountList(
       element,
@@ -78,7 +83,11 @@
     shownReadonly = locked;
     const doc = read(text);
     if (doc) view.update(doc, { readonly: locked });
-    else view.update({ title: '', items: [], extra: [] }, { readonly: true });
+    else
+      view.update(
+        { title: '', items: [], sections: [], extra: [] },
+        { readonly: true },
+      );
   });
 </script>
 

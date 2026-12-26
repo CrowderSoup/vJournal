@@ -48,7 +48,11 @@ All the ops apply or none do. `base_revision` is optional: send it to be told
 (409) if someone else edited the list since you read it. The ops are
 `listfmt.apply_op`'s, the same the web list view sends: `add` (`text`,
 `section`?), `check`, `uncheck`, `rename` (`id`, `text`), `move`, `remove`,
-`clear_checked`, `set_title`, `set_note`. At most 200 at once.
+`clear_checked`, `set_title`, `set_note`, `add_section` (`section`),
+`rename_section` (`section`, `name`), `move_section` (`section`, `position`
+among the sections) and `remove_section` (`section`; its items stay, in no
+section). At most 200 at once. A section stays when its last item goes, and
+`sections` in the answer names them all, in order.
 
 The answer is the list as `GET` returns it, plus `changed` (false when the
 edits changed nothing, e.g. checking a checked item: no revision is made) and

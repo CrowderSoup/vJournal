@@ -89,6 +89,9 @@ impl List {
             }
             if let Some(name) = line.strip_prefix("## ").filter(|s| !s.is_empty()) {
                 section = clean_section(name)?;
+                if !section.is_empty() && !sections.contains(&section) {
+                    sections.push(section.clone());
+                }
                 continue;
             }
             let c = ITEM
@@ -108,9 +111,6 @@ impl List {
             let id = c.get(3).map(|m| m.as_str()).unwrap_or("").to_owned();
             if !id.is_empty() && !ids.insert(id.clone()) {
                 return Err(fail("item id is used twice"));
-            }
-            if !section.is_empty() && !sections.contains(&section) {
-                sections.push(section.clone());
             }
             items.push(Item {
                 id,
@@ -268,9 +268,6 @@ pub fn render_ordered(
     }
     for section in groups {
         let peers: Vec<_> = items.iter().filter(|i| i.section == section).collect();
-        if peers.is_empty() {
-            continue;
-        }
         if !section.is_empty() {
             out.push_str(&format!("## {section}\n"));
         }
@@ -339,13 +336,13 @@ mod tests {
         assert_eq!(l.title, "New");
     }
     #[test]
-    fn repeated_sections_allowed_and_empty_sections_not_emitted() {
+    fn repeated_sections_allowed_and_empty_sections_kept() {
         let l = List::parse(
             "---\ntype: list\ntitle: T\n---\n## Empty\n## A\n- [ ] One ^a\n## A\n- [ ] Two ^b\n",
         )
         .unwrap();
-        assert_eq!(l.sections, ["A"]);
-        assert!(!l.serialize().unwrap().contains("Empty"));
+        assert_eq!(l.sections, ["Empty", "A"]);
+        assert!(l.serialize().unwrap().contains("## Empty\n## A\n"));
     }
     #[test]
     fn edit_limits_differ_from_parser_limits_like_python() {
@@ -384,6 +381,7 @@ mod tests {
             assert_eq!(l.to_source(), raw);
             assert_eq!(l.title, f["title"].as_str().unwrap());
             assert_eq!(l.serialize().unwrap(), f["canonical"].as_str().unwrap());
+            assert_eq!(serde_json::json!(l.sections), f["sections"]);
             assert_eq!(l.items.len(), f["items"].as_array().unwrap().len());
             for (i, want) in l.items.iter().zip(f["items"].as_array().unwrap()) {
                 assert_eq!(i.id, want["id"].as_str().unwrap());

@@ -42,6 +42,7 @@ def expected(source: str) -> dict:
         "valid": True,
         "title": doc.title,
         "items": [item.as_dict() for item in doc.items],
+        "sections": doc.sections(),
         "canonical": listfmt.serialize(doc),
     }
     again = listfmt.parse(source)

@@ -61,6 +61,7 @@ class ListState:
             "title": self.doc.title,
             "revision": self.file.revision,
             "items": [item.as_dict() for item in self.doc.items],
+            "sections": self.doc.sections(),
         }
 
 

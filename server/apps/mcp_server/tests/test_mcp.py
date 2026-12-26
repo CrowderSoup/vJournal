@@ -9,7 +9,7 @@ from apps.users.models import User
 from .conftest import McpClient, McpError, get, oauth_token
 
 TOOLS = {
-    "list_files", "get_list", "create_list", "add_items", "check_item", "uncheck_item", "update_item",
+    "list_files", "get_list", "create_list", "add_items", "add_sections", "update_section", "check_item", "uncheck_item", "update_item",
     "remove_item", "clear_checked", "delete_list", "restore_list", "share", "unshare", "list_shared",
     "create_shared_folder", "search", "read_note", "backlinks", "create_note", "append_to_note",
     "append_to_daily", "update_note", "move_note", "delete_note", "restore_note", "list_templates",

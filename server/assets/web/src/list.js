@@ -12,7 +12,7 @@ const data = document.getElementById("list-data");
 if (root && data) {
   let state = JSON.parse(data.textContent);
   const titles = document.querySelectorAll("[data-title]");
-  const asDoc = (s) => ({ title: s.title, items: s.items, extra: [] });
+  const asDoc = (s) => ({ title: s.title, items: s.items, sections: s.sections, extra: [] });
 
   // Ops go one request at a time, in order, so answers can't cross.
   let queue = Promise.resolve();

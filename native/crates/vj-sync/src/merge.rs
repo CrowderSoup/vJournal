@@ -188,10 +188,24 @@ fn merge_list(b: &str, l: &str, r: &str, lt: i64, rt: i64) -> Option<Merge> {
         }
     }
     let mut sections = vec![String::new()];
-    sections.extend(r.sections.clone());
-    for section in l.sections.iter().chain(out.iter().map(|i| &i.section)) {
-        if !sections.contains(section) {
+    // The order of whichever side changed it, the server's if both did.
+    let (first, second) = if r.sections == b.sections {
+        (&l.sections, &r.sections)
+    } else {
+        (&r.sections, &l.sections)
+    };
+    for section in first.iter().chain(second) {
+        // Gone from one side only: that side removed it, or the other made it.
+        let kept = !b.sections.contains(section)
+            || (l.sections.contains(section) && r.sections.contains(section))
+            || out.iter().any(|i| &i.section == section);
+        if kept && !sections.contains(section) {
             sections.push(section.clone());
+        }
+    }
+    for item in &out {
+        if !sections.contains(&item.section) {
+            sections.push(item.section.clone());
         }
     }
     let mut sorted = Vec::new();
@@ -367,6 +381,27 @@ mod tests {
             1
         ))
         .contains("Oat milk"));
+    }
+    #[test]
+    fn sections_changed_on_both_sides() {
+        let b = list("## Produce\n- [ ] Kale ^abc123\n## Dairy\n## Frozen\n");
+        let l = list("## Fruit\n- [ ] Kale ^abc123\n## Dairy\n## Frozen\n## Bakery\n");
+        let r = list("## Dairy\n## Produce\n- [x] Kale ^abc123\n");
+        let s = txt(merge(
+            Kind::List,
+            b.as_bytes(),
+            l.as_bytes(),
+            r.as_bytes(),
+            0,
+            1,
+        ));
+        // Renamed and one added here; Frozen removed and Dairy moved up there.
+        // ("One" is list()'s own.)
+        assert_eq!(
+            List::parse(&s).unwrap().sections,
+            ["One", "Dairy", "Fruit", "Bakery"]
+        );
+        assert!(s.contains("[x] Kale"));
     }
     #[test]
     fn move_and_edit() {
