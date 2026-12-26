@@ -1563,19 +1563,68 @@ img.file-preview {
   gap: 8px;
   padding-left: 6px;
 }
+.group-head .label {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.group-head .label[role=button] {
+  padding: 8px 0;
+  margin: -8px 0;
+  border-radius: 8px;
+  cursor: text;
+}
+.group-head .label[role=button]:hover {
+  color: var(--ink);
+}
+.group-head .label:focus-visible {
+  outline: 2px solid var(--teal);
+  outline-offset: 2px;
+}
+.list-view .section-edit {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--teal);
+  border-radius: 10px;
+  outline: 0;
+  box-shadow: 0 0 0 3px var(--mark);
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  font-weight: 650;
+}
+.list-view .items:empty {
+  display: grid;
+  place-items: center;
+  min-height: 58px;
+  border: 1px dashed var(--box-line);
+  background: none;
+  box-shadow: none;
+  color: var(--ink-subtle);
+  font-size: 0.92rem;
+  cursor: pointer;
+}
+.list-view .items:empty::before {
+  content: "Nothing here yet";
+}
 .add-here {
   flex: none;
   display: grid;
   place-items: center;
   width: 36px;
   height: 36px;
-  margin: -8px 4px -8px 0;
+  margin: -8px 0;
   padding: 0;
   border: 0;
   border-radius: 50%;
   background: none;
   color: var(--ink-subtle);
   cursor: pointer;
+}
+.section-more {
+  margin-right: 10px;
 }
 .add-here .i {
   width: 18px;
@@ -1770,6 +1819,8 @@ img.file-preview {
 }
 .list-foot {
   display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   justify-content: center;
 }
 .add-form {
@@ -1947,6 +1998,13 @@ dialog.sheet::before {
 }
 .item-sheet .btn {
   justify-content: flex-start;
+}
+.item-sheet [hidden] {
+  display: none;
+}
+.item-sheet .sheet-hint {
+  margin: -4px 4px 0;
+  font-size: 0.9rem;
 }
 .item-sheet input[type=text] {
   width: 100%;

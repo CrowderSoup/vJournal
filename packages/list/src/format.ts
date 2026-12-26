@@ -42,6 +42,9 @@ export interface Item {
 export interface ListDoc {
   title: string;
   items: Item[];
+  // The section headings, in order, those with no items too. Read it with
+  // sections(), which adds any an item has just been put in.
+  sections: string[];
   // Frontmatter keys other than type and title, in order.
   extra: [string, string][];
 }
@@ -58,7 +61,10 @@ export type Op =
     }
   | { op: 'set_note'; id: string; note: string | null }
   | { op: 'clear_checked' }
-  | { op: 'set_title'; title: string };
+  | { op: 'set_title'; title: string }
+  | { op: 'add_section' | 'remove_section'; section: string }
+  | { op: 'rename_section'; section: string; name: string }
+  | { op: 'move_section'; section: string; position: number };
 
 export const OPS = [
   'add',
@@ -70,22 +76,26 @@ export const OPS = [
   'clear_checked',
   'set_title',
   'set_note',
+  'add_section',
+  'rename_section',
+  'move_section',
+  'remove_section',
 ];
 
-/** Section names in the order they first appear. */
+/** Section names in order, empty ones included. */
 export function sections(doc: ListDoc): string[] {
-  const seen: string[] = [];
+  const seen = [...new Set(doc.sections)];
   for (const item of doc.items)
     if (item.section !== null && !seen.includes(item.section))
       seen.push(item.section);
   return seen;
 }
 
-/** Items in file order: unsectioned first, then each section in the order it
- * first appears. */
+/** Items in file order: unsectioned first, then each section in order. */
 export function normalize(doc: ListDoc): void {
   const order = new Map<string | null, number>([[null, 0]]);
-  sections(doc).forEach((name, n) => order.set(name, n + 1));
+  doc.sections = sections(doc);
+  doc.sections.forEach((name, n) => order.set(name, n + 1));
   // Array.prototype.sort is stable, as Python's is.
   doc.items.sort((a, b) => order.get(a.section)! - order.get(b.section)!);
 }
@@ -197,6 +207,7 @@ export function parse(text: string, options: ParseOptions = {}): ListDoc {
   const doc: ListDoc = {
     title: cleanTitle(unquote(meta.get('title')!)),
     items: [],
+    sections: [],
     extra: [...meta].filter(([key]) => key !== 'type' && key !== 'title'),
   };
 
@@ -209,6 +220,8 @@ export function parse(text: string, options: ParseOptions = {}): ListDoc {
     let m = SECTION_RE.exec(line);
     if (m) {
       section = cleanSection(m[1]);
+      if (section !== null && !doc.sections.includes(section))
+        doc.sections.push(section);
       continue;
     }
     m = ITEM_RE.exec(line);
@@ -264,7 +277,7 @@ export function serialize(doc: ListDoc): string {
 }
 
 export function newList(title: string): ListDoc {
-  return { title: cleanTitle(title), items: [], extra: [] };
+  return { title: cleanTitle(title), items: [], sections: [], extra: [] };
 }
 
 export function find(doc: ListDoc, id: string): Item {
@@ -319,6 +332,15 @@ function apply(doc: ListDoc, op: Op, options: ApplyOptions): Item | null {
     doc.title = cleanTitle(op.title);
     return null;
   }
+  if (
+    op.op === 'add_section' ||
+    op.op === 'rename_section' ||
+    op.op === 'move_section' ||
+    op.op === 'remove_section'
+  ) {
+    editSection(doc, op);
+    return null;
+  }
   const id = (op as { id?: unknown }).id;
   if (typeof id !== 'string' || !id)
     throw new ListFormatError(`${op.op} needs an item id`);
@@ -369,11 +391,56 @@ function apply(doc: ListDoc, op: Op, options: ApplyOptions): Item | null {
   return item;
 }
 
+function sectionName(value: unknown): string {
+  const name = cleanSection(value);
+  if (name === null) throw new ListFormatError('a section needs a name');
+  return name;
+}
+
+function editSection(
+  doc: ListDoc,
+  op: Extract<
+    Op,
+    {
+      op: 'add_section' | 'rename_section' | 'move_section' | 'remove_section';
+    }
+  >,
+) {
+  const all = sections(doc);
+  if (op.op === 'add_section') {
+    const name = sectionName(op.section);
+    doc.sections = all.includes(name) ? all : [...all, name];
+    return;
+  }
+  const old = cleanSection(op.section);
+  if (old === null) throw new ListFormatError('which section?');
+  if (!all.includes(old))
+    throw new ListFormatError(`there's no section called "${old}"`);
+  if (op.op === 'rename_section') {
+    const name = sectionName(op.name);
+    if (name !== old && all.includes(name))
+      throw new ListFormatError(`there's already a section called "${name}"`);
+    doc.sections = all.map((other) => (other === old ? name : other));
+    for (const item of doc.items) if (item.section === old) item.section = name;
+  } else if (op.op === 'move_section') {
+    if (!Number.isInteger(op.position))
+      throw new ListFormatError('position must be a whole number');
+    if (op.position < 0)
+      throw new ListFormatError("position can't be negative");
+    doc.sections = all.filter((other) => other !== old);
+    doc.sections.splice(op.position, 0, old);
+  } else {
+    doc.sections = all.filter((other) => other !== old);
+    for (const item of doc.items) if (item.section === old) item.section = null;
+  }
+}
+
 /** A copy that edits can't reach back through. */
 export function clone(doc: ListDoc): ListDoc {
   return {
     title: doc.title,
     items: doc.items.map((item) => ({ ...item })),
+    sections: [...doc.sections],
     extra: doc.extra.map(([key, value]) => [key, value]),
   };
 }

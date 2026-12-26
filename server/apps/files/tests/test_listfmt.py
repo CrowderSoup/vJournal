@@ -102,7 +102,7 @@ def test_move_between_sections_and_within_one():
     doc = listfmt.parse(GROCERIES)
     listfmt.apply_op(doc, {"op": "move", "id": "e5f6g7", "section": "Produce", "position": 0})
     assert [i.id for i in doc.items if i.section == "Produce"] == ["e5f6g7", "a1b2c3", "c3d4e5"]
-    assert "Dairy" not in doc.sections()  # an emptied section disappears
+    assert doc.sections() == ["Produce", "Dairy"]  # an emptied section stays
     listfmt.apply_op(doc, {"op": "move", "id": "e5f6g7", "section": "Produce"})
     assert [i.id for i in doc.items if i.section == "Produce"] == ["a1b2c3", "c3d4e5", "e5f6g7"]
     listfmt.apply_op(doc, {"op": "move", "id": "a1b2c3", "section": None})
@@ -177,3 +177,20 @@ def test_a_list_edited_as_text_keeps_the_ids_its_new_items_were_given():
         "---\ntype: list\ntitle: Hand\n---\n- [ ] New\n- [ ] One ^aaaaaa\n", before
     )
     assert moved.items[1].id == "aaaaaa" != moved.items[0].id
+
+
+def test_sections_outlive_their_items():
+    doc = listfmt.parse(GROCERIES)
+    for op in (
+        {"op": "add_section", "section": "Frozen"},
+        {"op": "remove", "id": "e5f6g7"},
+        {"op": "rename_section", "section": "Produce", "name": "Fruit"},
+        {"op": "move_section", "section": "Frozen", "position": 0},
+    ):
+        listfmt.apply_op(doc, op)
+    doc = listfmt.parse(listfmt.serialize(doc))
+    assert doc.sections() == ["Frozen", "Fruit", "Dairy"]
+    assert [i.section for i in doc.items] == [None, "Fruit", "Fruit"]
+    listfmt.apply_op(doc, {"op": "remove_section", "section": "Fruit"})
+    assert doc.sections() == ["Frozen", "Dairy"]
+    assert [i.text for i in doc.items if i.section is None] == ["Paper towels", "Bananas", "Spinach"]

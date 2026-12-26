@@ -14,6 +14,8 @@ A list is a plain-text file, so it reads fine anywhere and greps cleanly:
 A list can only be a list: frontmatter, then items, optionally grouped under
 `## Section` headings. Anything else (prose, other headings, nested items) is
 rejected rather than silently kept, so the app can always rewrite the file.
+A section stays until someone removes it, with items in it or not: a grocery
+list keeps its aisles when everything's been bought.
 Each item ends with a stable `^id` (Obsidian's block-reference syntax).
 Items written by hand without one get an id the first time they're parsed.
 
@@ -75,6 +77,9 @@ class ListDoc:
     # Frontmatter keys other than type and title, kept in order so a key
     # someone added by hand survives a rewrite.
     extra: dict[str, str] = field(default_factory=dict)
+    # The section headings, in order, those with no items too. Read it with
+    # sections(), which adds any an item has just been put in.
+    headings: list[str] = field(default_factory=list)
 
     def find(self, item_id: str) -> Item:
         for item in self.items:
@@ -83,18 +88,16 @@ class ListDoc:
         raise ItemNotFound(item_id)
 
     def sections(self) -> list[str]:
-        """Section names in the order they first appear."""
-        seen: list[str] = []
-        for item in self.items:
-            if item.section is not None and item.section not in seen:
-                seen.append(item.section)
-        return seen
+        """Section names in order, empty ones included."""
+        used = (item.section for item in self.items if item.section is not None)
+        return list(dict.fromkeys([*self.headings, *used]))
 
     def normalize(self) -> None:
         """Put items in file order: unsectioned first, then each section in
-        the order it first appears. Keeps positions in memory the same as
+        order. Keeps positions in memory the same as
         positions in the file."""
-        order = {None: 0, **{name: n for n, name in enumerate(self.sections(), start=1)}}
+        self.headings = self.sections()
+        order = {None: 0, **{name: n for n, name in enumerate(self.headings, start=1)}}
         self.items.sort(key=lambda item: order[item.section])
 
     def new_id(self) -> str:
@@ -199,6 +202,8 @@ def parse(text: str) -> ListDoc:
             continue
         if m := _SECTION_RE.match(line):
             section = clean_section(m.group(1))
+            if section is not None and section not in doc.headings:
+                doc.headings.append(section)
             continue
         if m := _ITEM_RE.match(line):
             text, note = m.group(2).strip(), None
@@ -331,7 +336,71 @@ def set_title(doc: ListDoc, title: str) -> None:
     doc.title = clean_title(title)
 
 
-OPS = {"add", "check", "uncheck", "rename", "move", "remove", "clear_checked", "set_title", "set_note"}
+def _find_section(doc: ListDoc, section: str | None) -> str:
+    name = clean_section(section)
+    if name is None:
+        raise ListFormatError("which section?")
+    if name not in doc.sections():
+        raise ListFormatError(f'there\'s no section called "{name}"')
+    return name
+
+
+def _section_name(name: str | None) -> str:
+    name = clean_section(name)
+    if name is None:
+        raise ListFormatError("a section needs a name")
+    return name
+
+
+def add_section(doc: ListDoc, section: str) -> None:
+    """A section at the end, with nothing in it yet. One that's there already
+    stays as it is."""
+    doc.headings = list(dict.fromkeys([*doc.sections(), _section_name(section)]))
+
+
+def rename_section(doc: ListDoc, section: str, name: str) -> None:
+    old, new = _find_section(doc, section), _section_name(name)
+    if new != old and new in doc.sections():
+        raise ListFormatError(f'there\'s already a section called "{new}"')
+    doc.headings = [new if heading == old else heading for heading in doc.sections()]
+    for item in doc.items:
+        if item.section == old:
+            item.section = new
+
+
+def move_section(doc: ListDoc, section: str, position: int) -> None:
+    """Move a section, with its items, to a 0-based place among the sections."""
+    name = _find_section(doc, section)
+    if not isinstance(position, int):
+        raise ListFormatError("position must be a whole number")
+    if position < 0:
+        raise ListFormatError("position can't be negative")
+    doc.headings = [heading for heading in doc.sections() if heading != name]
+    doc.headings.insert(position, name)
+
+
+def remove_section(doc: ListDoc, section: str) -> None:
+    """Take a section's heading away. Its items stay, in no section."""
+    name = _find_section(doc, section)
+    doc.headings = [heading for heading in doc.sections() if heading != name]
+    for item in doc.items:
+        if item.section == name:
+            item.section = None
+
+
+SECTION_OPS = {"add_section", "rename_section", "move_section", "remove_section"}
+OPS = {
+    "add",
+    "check",
+    "uncheck",
+    "rename",
+    "move",
+    "remove",
+    "clear_checked",
+    "set_title",
+    "set_note",
+    *SECTION_OPS,
+}
 
 
 def apply_op(doc: ListDoc, op: dict) -> dict:
@@ -358,6 +427,17 @@ def _apply_op(doc: ListDoc, op: dict) -> dict:
         return {"op": kind, "removed": [item.id for item in removed]}
     if kind == "set_title":
         set_title(doc, op.get("title"))
+        return {"op": kind}
+    if kind in SECTION_OPS:
+        section = op.get("section")
+        if kind == "add_section":
+            add_section(doc, section)
+        elif kind == "rename_section":
+            rename_section(doc, section, op.get("name"))
+        elif kind == "move_section":
+            move_section(doc, section, op.get("position"))
+        else:
+            remove_section(doc, section)
         return {"op": kind}
 
     item_id = op.get("id")

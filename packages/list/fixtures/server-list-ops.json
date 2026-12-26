@@ -150,7 +150,7 @@
       }
     ],
     "applied": 1,
-    "result": "---\ntype: list\ntitle: Groceries\n---\n- [ ] Paper towels ^k3m9qa\n## Produce\n- [ ] Bananas ^a1b2c3\n- [ ] Milk ^e5f6g7\n- [x] Spinach ^c3d4e5\n"
+    "result": "---\ntype: list\ntitle: Groceries\n---\n- [ ] Paper towels ^k3m9qa\n## Produce\n- [ ] Bananas ^a1b2c3\n- [ ] Milk ^e5f6g7\n- [x] Spinach ^c3d4e5\n## Dairy\n"
   },
   {
     "source": "---\ntype: list\ntitle: Groceries\n---\n- [ ] Paper towels ^k3m9qa\n## Produce\n- [ ] Bananas ^a1b2c3\n- [x] Spinach ^c3d4e5\n## Dairy\n- [ ] Milk ^e5f6g7\n",
@@ -163,7 +163,7 @@
       }
     ],
     "applied": 1,
-    "result": "---\ntype: list\ntitle: Groceries\n---\n- [ ] Milk ^e5f6g7\n- [ ] Paper towels ^k3m9qa\n## Produce\n- [ ] Bananas ^a1b2c3\n- [x] Spinach ^c3d4e5\n"
+    "result": "---\ntype: list\ntitle: Groceries\n---\n- [ ] Milk ^e5f6g7\n- [ ] Paper towels ^k3m9qa\n## Produce\n- [ ] Bananas ^a1b2c3\n- [x] Spinach ^c3d4e5\n## Dairy\n"
   },
   {
     "source": "---\ntype: list\ntitle: Groceries\n---\n- [ ] Paper towels ^k3m9qa\n## Produce\n- [ ] Bananas ^a1b2c3\n- [x] Spinach ^c3d4e5\n## Dairy\n- [ ] Milk ^e5f6g7\n",
@@ -200,7 +200,7 @@
       }
     ],
     "applied": 1,
-    "result": "---\ntype: list\ntitle: Groceries\n---\n- [ ] Paper towels ^k3m9qa\n## Produce\n- [ ] Bananas ^a1b2c3\n- [x] Spinach ^c3d4e5\n- [ ] Milk ^e5f6g7\n"
+    "result": "---\ntype: list\ntitle: Groceries\n---\n- [ ] Paper towels ^k3m9qa\n## Produce\n- [ ] Bananas ^a1b2c3\n- [x] Spinach ^c3d4e5\n- [ ] Milk ^e5f6g7\n## Dairy\n"
   },
   {
     "source": "---\ntype: list\ntitle: Groceries\n---\n- [ ] Paper towels ^k3m9qa\n## Produce\n- [ ] Bananas ^a1b2c3\n- [x] Spinach ^c3d4e5\n## Dairy\n- [ ] Milk ^e5f6g7\n",
@@ -361,7 +361,7 @@
       }
     ],
     "applied": 0,
-    "error": "unknown edit 'frobnicate'; expected one of ['add', 'check', 'clear_checked', 'move', 'remove', 'rename', 'set_note', 'set_title', 'uncheck']"
+    "error": "unknown edit 'frobnicate'; expected one of ['add', 'add_section', 'check', 'clear_checked', 'move', 'move_section', 'remove', 'remove_section', 'rename', 'rename_section', 'set_note', 'set_title', 'uncheck']"
   },
   {
     "source": "---\ntype: list\ntitle: Groceries\n---\n- [ ] Paper towels ^k3m9qa\n## Produce\n- [ ] Bananas ^a1b2c3\n- [x] Spinach ^c3d4e5\n## Dairy\n- [ ] Milk ^e5f6g7\n",
@@ -405,5 +405,201 @@
     ],
     "applied": 3,
     "result": "---\ntype: list\ntitle: Groceries\n---\n- [ ] Paper towels ^k3m9qa\n## Produce\n- [ ] Bananas ^a1b2c3\n- [x] Spinach ^c3d4e5\n## Dairy\n- [x] Oat milk ^new001\n- [ ] Milk ^e5f6g7\n"
+  },
+  {
+    "source": "---\ntype: list\ntitle: Groceries\n---\n- [ ] Paper towels ^k3m9qa\n## Produce\n- [ ] Bananas ^a1b2c3\n- [x] Spinach ^c3d4e5\n## Frozen\n## Dairy\n- [ ] Milk ^e5f6g7\n",
+    "ops": [
+      {
+        "op": "check",
+        "id": "a1b2c3"
+      },
+      {
+        "op": "clear_checked"
+      }
+    ],
+    "applied": 2,
+    "result": "---\ntype: list\ntitle: Groceries\n---\n- [ ] Paper towels ^k3m9qa\n## Produce\n## Frozen\n## Dairy\n- [ ] Milk ^e5f6g7\n"
+  },
+  {
+    "source": "---\ntype: list\ntitle: Groceries\n---\n- [ ] Paper towels ^k3m9qa\n## Produce\n- [ ] Bananas ^a1b2c3\n- [x] Spinach ^c3d4e5\n## Dairy\n- [ ] Milk ^e5f6g7\n",
+    "ops": [
+      {
+        "op": "move",
+        "id": "e5f6g7",
+        "section": "Produce"
+      },
+      {
+        "op": "add",
+        "text": "Milk",
+        "section": "Dairy"
+      }
+    ],
+    "applied": 2,
+    "result": "---\ntype: list\ntitle: Groceries\n---\n- [ ] Paper towels ^k3m9qa\n## Produce\n- [ ] Bananas ^a1b2c3\n- [x] Spinach ^c3d4e5\n- [ ] Milk ^e5f6g7\n## Dairy\n- [ ] Milk ^new001\n"
+  },
+  {
+    "source": "---\ntype: list\ntitle: Groceries\n---\n- [ ] Paper towels ^k3m9qa\n## Produce\n- [ ] Bananas ^a1b2c3\n- [x] Spinach ^c3d4e5\n## Dairy\n- [ ] Milk ^e5f6g7\n",
+    "ops": [
+      {
+        "op": "add_section",
+        "section": " Bakery "
+      },
+      {
+        "op": "add_section",
+        "section": "Produce"
+      },
+      {
+        "op": "add",
+        "text": "Bread",
+        "section": "Bakery"
+      }
+    ],
+    "applied": 3,
+    "result": "---\ntype: list\ntitle: Groceries\n---\n- [ ] Paper towels ^k3m9qa\n## Produce\n- [ ] Bananas ^a1b2c3\n- [x] Spinach ^c3d4e5\n## Dairy\n- [ ] Milk ^e5f6g7\n## Bakery\n- [ ] Bread ^new001\n"
+  },
+  {
+    "source": "---\ntype: list\ntitle: Groceries\n---\n- [ ] Paper towels ^k3m9qa\n## Produce\n- [ ] Bananas ^a1b2c3\n- [x] Spinach ^c3d4e5\n## Dairy\n- [ ] Milk ^e5f6g7\n",
+    "ops": [
+      {
+        "op": "add_section",
+        "section": "  "
+      }
+    ],
+    "applied": 0,
+    "error": "a section needs a name"
+  },
+  {
+    "source": "---\ntype: list\ntitle: Groceries\n---\n- [ ] Paper towels ^k3m9qa\n## Produce\n- [ ] Bananas ^a1b2c3\n- [x] Spinach ^c3d4e5\n## Dairy\n- [ ] Milk ^e5f6g7\n",
+    "ops": [
+      {
+        "op": "add_section",
+        "section": "a\nb"
+      }
+    ],
+    "applied": 0,
+    "error": "section can't contain a line break"
+  },
+  {
+    "source": "---\ntype: list\ntitle: Groceries\n---\n- [ ] Paper towels ^k3m9qa\n## Produce\n- [ ] Bananas ^a1b2c3\n- [x] Spinach ^c3d4e5\n## Frozen\n## Dairy\n- [ ] Milk ^e5f6g7\n",
+    "ops": [
+      {
+        "op": "rename_section",
+        "section": "Produce",
+        "name": "Fruit & veg"
+      },
+      {
+        "op": "rename_section",
+        "section": "Frozen",
+        "name": "Freezer"
+      }
+    ],
+    "applied": 2,
+    "result": "---\ntype: list\ntitle: Groceries\n---\n- [ ] Paper towels ^k3m9qa\n## Fruit & veg\n- [ ] Bananas ^a1b2c3\n- [x] Spinach ^c3d4e5\n## Freezer\n## Dairy\n- [ ] Milk ^e5f6g7\n"
+  },
+  {
+    "source": "---\ntype: list\ntitle: Groceries\n---\n- [ ] Paper towels ^k3m9qa\n## Produce\n- [ ] Bananas ^a1b2c3\n- [x] Spinach ^c3d4e5\n## Dairy\n- [ ] Milk ^e5f6g7\n",
+    "ops": [
+      {
+        "op": "rename_section",
+        "section": "Produce",
+        "name": "Produce"
+      },
+      {
+        "op": "rename_section",
+        "section": "Produce",
+        "name": "Dairy"
+      }
+    ],
+    "applied": 1,
+    "error": "there's already a section called \"Dairy\""
+  },
+  {
+    "source": "---\ntype: list\ntitle: Groceries\n---\n- [ ] Paper towels ^k3m9qa\n## Produce\n- [ ] Bananas ^a1b2c3\n- [x] Spinach ^c3d4e5\n## Dairy\n- [ ] Milk ^e5f6g7\n",
+    "ops": [
+      {
+        "op": "rename_section",
+        "section": "Bakery",
+        "name": "Bread"
+      }
+    ],
+    "applied": 0,
+    "error": "there's no section called \"Bakery\""
+  },
+  {
+    "source": "---\ntype: list\ntitle: Groceries\n---\n- [ ] Paper towels ^k3m9qa\n## Produce\n- [ ] Bananas ^a1b2c3\n- [x] Spinach ^c3d4e5\n## Dairy\n- [ ] Milk ^e5f6g7\n",
+    "ops": [
+      {
+        "op": "rename_section",
+        "section": "Produce",
+        "name": ""
+      }
+    ],
+    "applied": 0,
+    "error": "a section needs a name"
+  },
+  {
+    "source": "---\ntype: list\ntitle: Groceries\n---\n- [ ] Paper towels ^k3m9qa\n## Produce\n- [ ] Bananas ^a1b2c3\n- [x] Spinach ^c3d4e5\n## Frozen\n## Dairy\n- [ ] Milk ^e5f6g7\n",
+    "ops": [
+      {
+        "op": "move_section",
+        "section": "Dairy",
+        "position": 0
+      },
+      {
+        "op": "move_section",
+        "section": "Produce",
+        "position": 9
+      }
+    ],
+    "applied": 2,
+    "result": "---\ntype: list\ntitle: Groceries\n---\n- [ ] Paper towels ^k3m9qa\n## Dairy\n- [ ] Milk ^e5f6g7\n## Frozen\n## Produce\n- [ ] Bananas ^a1b2c3\n- [x] Spinach ^c3d4e5\n"
+  },
+  {
+    "source": "---\ntype: list\ntitle: Groceries\n---\n- [ ] Paper towels ^k3m9qa\n## Produce\n- [ ] Bananas ^a1b2c3\n- [x] Spinach ^c3d4e5\n## Dairy\n- [ ] Milk ^e5f6g7\n",
+    "ops": [
+      {
+        "op": "move_section",
+        "section": "Dairy",
+        "position": -1
+      }
+    ],
+    "applied": 0,
+    "error": "position can't be negative"
+  },
+  {
+    "source": "---\ntype: list\ntitle: Groceries\n---\n- [ ] Paper towels ^k3m9qa\n## Produce\n- [ ] Bananas ^a1b2c3\n- [x] Spinach ^c3d4e5\n## Dairy\n- [ ] Milk ^e5f6g7\n",
+    "ops": [
+      {
+        "op": "move_section",
+        "section": "Dairy"
+      }
+    ],
+    "applied": 0,
+    "error": "position must be a whole number"
+  },
+  {
+    "source": "---\ntype: list\ntitle: Groceries\n---\n- [ ] Paper towels ^k3m9qa\n## Produce\n- [ ] Bananas ^a1b2c3\n- [x] Spinach ^c3d4e5\n## Frozen\n## Dairy\n- [ ] Milk ^e5f6g7\n",
+    "ops": [
+      {
+        "op": "remove_section",
+        "section": "Produce"
+      },
+      {
+        "op": "remove_section",
+        "section": "Frozen"
+      }
+    ],
+    "applied": 2,
+    "result": "---\ntype: list\ntitle: Groceries\n---\n- [ ] Paper towels ^k3m9qa\n- [ ] Bananas ^a1b2c3\n- [x] Spinach ^c3d4e5\n## Dairy\n- [ ] Milk ^e5f6g7\n"
+  },
+  {
+    "source": "---\ntype: list\ntitle: Groceries\n---\n- [ ] Paper towels ^k3m9qa\n## Produce\n- [ ] Bananas ^a1b2c3\n- [x] Spinach ^c3d4e5\n## Dairy\n- [ ] Milk ^e5f6g7\n",
+    "ops": [
+      {
+        "op": "remove_section"
+      }
+    ],
+    "applied": 0,
+    "error": "which section?"
   }
 ]

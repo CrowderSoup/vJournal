@@ -33,6 +33,10 @@
         "note": null
       }
     ],
+    "sections": [
+      "Produce",
+      "Dairy"
+    ],
     "canonical": "---\ntype: list\ntitle: Groceries\n---\n- [ ] Paper towels ^k3m9qa\n## Produce\n- [ ] Bananas ^a1b2c3\n- [x] Spinach ^c3d4e5\n## Dairy\n- [ ] Milk ^e5f6g7\n"
   },
   {
@@ -69,6 +73,10 @@
         "note": null
       }
     ],
+    "sections": [
+      "Produce",
+      "Dairy"
+    ],
     "canonical": "---\ntype: list\ntitle: Groceries\n---\n- [ ] Paper towels ^k3m9qa\n## Produce\n- [ ] Bananas ^a1b2c3\n- [x] Spinach ^c3d4e5\n## Dairy\n- [ ] Milk ^e5f6g7\n"
   },
   {
@@ -76,6 +84,7 @@
     "valid": true,
     "title": "T",
     "items": [],
+    "sections": [],
     "canonical": "---\ntype: list\ntitle: T\ncreated: 2026-11-05\ntags:\n---\n"
   },
   {
@@ -91,6 +100,7 @@
         "note": null
       }
     ],
+    "sections": [],
     "canonical": "---\ntype: list\ntitle: \"It's a list\"\n---\n- [x] One ^a\n"
   },
   {
@@ -106,6 +116,7 @@
         "note": "Trips/Plan"
       }
     ],
+    "sections": [],
     "canonical": "---\ntype: list\ntitle: T\n---\n- [ ] Tent [[Trips/Plan]] ^longexistingid123\n"
   },
   {
@@ -121,6 +132,7 @@
         "note": null
       }
     ],
+    "sections": [],
     "canonical": "---\ntype: list\ntitle: T\n---\n- [ ] Item ^abc\n"
   },
   {
@@ -143,7 +155,11 @@
         "note": null
       }
     ],
-    "canonical": "---\ntype: list\ntitle: B\n---\n## A\n- [ ] A ^a\n- [ ] B ^b\n"
+    "sections": [
+      "Empty",
+      "A"
+    ],
+    "canonical": "---\ntype: list\ntitle: B\n---\n## Empty\n## A\n- [ ] A ^a\n- [ ] B ^b\n"
   },
   {
     "source": "---\ntype: list\ntitle: \"Costco: \\\"the big one\\\"\"\n---\n- [ ] One [[Trips/Note]] ^abc\n",
@@ -158,6 +174,7 @@
         "note": "Trips/Note"
       }
     ],
+    "sections": [],
     "canonical": "---\ntype: list\ntitle: \"Costco: \\\"the big one\\\"\"\n---\n- [ ] One [[Trips/Note]] ^abc\n"
   },
   {
@@ -173,6 +190,7 @@
         "note": "Trips/Note"
       }
     ],
+    "sections": [],
     "canonical": "---\ntype: list\ntitle: true\n---\n- [ ] One [[Trips/Note]] ^abc\n"
   },
   {
@@ -188,6 +206,7 @@
         "note": "Trips/Note"
       }
     ],
+    "sections": [],
     "canonical": "---\ntype: list\ntitle: 123\n---\n- [ ] One [[Trips/Note]] ^abc\n"
   },
   {
@@ -203,6 +222,7 @@
         "note": "Trips/Note"
       }
     ],
+    "sections": [],
     "canonical": "---\ntype: list\ntitle: \"--- tricky: title #1\"\n---\n- [ ] One [[Trips/Note]] ^abc\n"
   },
   {
@@ -218,6 +238,7 @@
         "note": "Trips/Note"
       }
     ],
+    "sections": [],
     "canonical": "---\ntype: list\ntitle: emoji 🏕️\n---\n- [ ] One [[Trips/Note]] ^abc\n"
   },
   {
@@ -233,6 +254,7 @@
         "note": "Trips/Note"
       }
     ],
+    "sections": [],
     "canonical": "---\ntype: list\ntitle: back\\slash\n---\n- [ ] One [[Trips/Note]] ^abc\n"
   },
   {
@@ -248,6 +270,7 @@
         "note": "Trips/Note"
       }
     ],
+    "sections": [],
     "canonical": "---\ntype: list\ntitle: \"a|b\"\n---\n- [ ] One [[Trips/Note]] ^abc\n"
   },
   {
@@ -263,6 +286,7 @@
         "note": null
       }
     ],
+    "sections": [],
     "canonical": "---\ntype: list\ntitle: T\n---\n- [ ] xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx ^a\n"
   },
   {

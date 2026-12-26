@@ -1,7 +1,9 @@
 // A list on screen, the same in the web app and the native app: sections of
 // items, each with a round box to tick, its text to tap and change in place,
 // a press-and-hold to drag it somewhere else, and a sheet of the rest (its
-// note, its section, removing it). The add box goes under the items.
+// note, its section, removing it). A section's name is tapped to change it
+// too, and its ⋯ moves or removes it. "Add a section" is under the items, and
+// the add box under that.
 //
 // The view changes its own copy of the list straight away (format.ts, so as
 // the server would) and tells the host what it did. The host keeps it: the
@@ -62,6 +64,8 @@ export interface ListView {
 // can't be mistaken for one.
 const TEMP = '~';
 const isTemp = (id: string) => id.startsWith(TEMP);
+// "New section…" in a list of sections. A name can't have a line break.
+const NEW = '\n';
 const HOLD_MS = 420;
 const SLOP_PX = 8;
 
@@ -80,6 +84,10 @@ export function mountList(
   let incoming: ListDoc | null = null;
   let pending = 0;
   let editing: string | null = null;
+  // The section whose name is being typed: null for one being made.
+  let naming: { section: string | null } | null = null;
+  /** Keep the name being typed, as leaving its box does. */
+  let keepName: (() => void) | null = null;
   let dragging = false;
   let sheet: HTMLDialogElement | null = null;
   let addSection = '';
@@ -114,7 +122,7 @@ export function mountList(
   }
 
   const busy = () =>
-    Boolean(editing || dragging || sheet || pending || holdTimer);
+    Boolean(editing || naming || dragging || sheet || pending || holdTimer);
 
   function adopt() {
     if (!incoming || busy()) return;
@@ -170,6 +178,8 @@ export function mountList(
   function show(text: string) {
     problem.textContent = text;
     problem.hidden = !text;
+    // It's above the items, which may be a long way up.
+    if (text) problem.scrollIntoView({ block: 'center' });
   }
 
   // --- drawing ----------------------------------------------------------
@@ -189,22 +199,14 @@ export function mountList(
         working.items.filter((i) => i.section === name),
       ]),
     ];
-    const shown = groups.filter(([, items]) => items.length);
+    const shown = groups.filter(
+      ([name, items]) => name !== null || items.length,
+    );
     const out: Node[] = [];
-    shown.forEach(([name, items], index) => {
+    shown.forEach(([name, items]) => {
       const group = el('div', 'group');
       group.dataset.section = name ?? '';
-      if (name !== null) {
-        const head = el('div', 'group-head');
-        head.append(el('span', 'label', name));
-        if (!readonly) {
-          const add = icon('button', 'add-here', 'plus');
-          add.setAttribute('aria-label', `Add to ${name}`);
-          add.dataset.addTo = name;
-          head.append(add);
-        }
-        group.append(head);
-      } else if (index > 0) group.append(el('span', 'label', 'Other'));
+      if (name !== null) group.append(sectionHead(name));
       const ul = el('ul', 'plain card items');
       for (const item of items) ul.append(row(item));
       group.append(ul);
@@ -220,9 +222,22 @@ export function mountList(
             : 'Nothing on this list yet. Add the first item below.',
         ),
       );
+    if (naming && naming.section === null) {
+      const group = el('div', 'group');
+      const head = el('div', 'group-head');
+      head.append(nameBox(null));
+      group.append(head);
+      out.push(group);
+    }
     const done = working.items.filter((i) => i.checked).length;
+    const foot = el('div', 'list-foot');
+    if (!readonly) {
+      const fresh = icon('button', 'btn quiet', 'plus', 'Add a section');
+      fresh.dataset.action = 'new-section';
+      foot.append(fresh);
+      out.push(foot);
+    }
     if (!readonly && done) {
-      const foot = el('div', 'list-foot');
       const clear = icon(
         'button',
         'btn quiet',
@@ -231,7 +246,6 @@ export function mountList(
       );
       clear.dataset.action = 'clear';
       foot.append(clear);
-      out.push(foot);
     }
     body.replaceChildren(...out);
     drawBar(sections, inBar ? active : null);
@@ -242,6 +256,121 @@ export function mountList(
       );
       again?.focus({ preventScroll: true });
     }
+  }
+
+  const sectionKey = (name: string) => `section:${name}`;
+
+  function sectionHead(name: string): HTMLElement {
+    const head = el('div', 'group-head');
+    head.dataset.key = sectionKey(name);
+    if (naming?.section === name) {
+      head.append(nameBox(name));
+      return head;
+    }
+    const label = el('span', 'label', name);
+    head.append(label);
+    if (readonly) return head;
+    label.dataset.role = 'text';
+    label.tabIndex = 0;
+    label.setAttribute('role', 'button');
+    label.setAttribute('aria-label', `Rename section ${name}`);
+    label.title = 'Rename';
+    const add = icon('button', 'add-here', 'plus');
+    add.setAttribute('aria-label', `Add to ${name}`);
+    add.title = `Add to ${name}`;
+    add.dataset.addTo = name;
+    const more = icon('button', 'add-here section-more', 'more-h');
+    more.dataset.role = 'more';
+    more.setAttribute('aria-label', `More for section ${name}`);
+    more.setAttribute('aria-haspopup', 'dialog');
+    head.append(add, more);
+    return head;
+  }
+
+  /** The box a section's name is typed in, in its heading's place. */
+  function nameBox(section: string | null): HTMLInputElement {
+    const box = el('input', 'section-edit');
+    box.type = 'text';
+    box.value = section ?? '';
+    box.maxLength = 100;
+    box.placeholder = 'Section name, like Produce';
+    box.autocomplete = 'off';
+    box.enterKeyHint = 'done';
+    box.setAttribute(
+      'aria-label',
+      section === null ? 'New section' : 'Section name',
+    );
+    let done = false;
+    const finish = (keep: boolean, entered = false) => {
+      if (done) return;
+      done = true;
+      naming = null;
+      keepName = null;
+      const name = box.value.split(/\s+/).filter(Boolean).join(' ');
+      const change = keep && name && name !== section;
+      if (section === null && change) {
+        // Made, or there already: either way it's where items go next.
+        addSection = name;
+        if (sectionsOf(working).includes(name)) {
+          render();
+          adopt();
+        } else commit([{ op: 'add_section', section: name }]);
+        // On to its first item, unless they tapped somewhere else.
+        if (entered) addTo(name);
+      } else if (section !== null && change) {
+        const taken = sectionsOf(working).includes(name);
+        if (addSection === section && !taken) addSection = name;
+        commit([{ op: 'rename_section', section, name }]);
+        if (entered) focusIn(sectionKey(taken ? section : name), 'text');
+      } else {
+        render();
+        adopt();
+        if (section !== null) focusIn(sectionKey(section), 'text');
+      }
+    };
+    box.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' && !event.isComposing) {
+        event.preventDefault();
+        finish(true, true);
+      } else if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        finish(false);
+      }
+    });
+    box.addEventListener('blur', () => finish(true));
+    keepName = () => finish(true);
+    return box;
+  }
+
+  function startNaming(section: string | null) {
+    if (readonly) return;
+    keepName?.();
+    naming = { section };
+    render();
+    const box = body.querySelector<HTMLInputElement>('.section-edit');
+    box?.focus({ preventScroll: true });
+    box?.select();
+    box?.scrollIntoView({ block: 'center' });
+  }
+
+  function focusIn(key: string, role: string) {
+    body
+      .querySelector<HTMLElement>(
+        `[data-key="${CSS.escape(key)}"] [data-role="${role}"]`,
+      )
+      ?.focus({ preventScroll: true });
+  }
+
+  /** What's typed next goes in this section. */
+  function addTo(name: string) {
+    addSection = name;
+    const picker = bar.querySelector<HTMLLabelElement>('.add-to');
+    const select = picker?.querySelector('select');
+    if (select) select.value = name;
+    picker?.classList.add('picked');
+    setTimeout(() => picker?.classList.remove('picked'), 900);
+    bar.querySelector<HTMLTextAreaElement>('textarea[name=text]')?.focus();
   }
 
   function row(item: Item): HTMLLIElement {
@@ -429,17 +558,25 @@ export function mountList(
         picker.append(el('span', '', 'Add to'), el('select'));
         const select = picker.querySelector('select')!;
         select.setAttribute('aria-label', 'Section');
-        select.addEventListener('change', () => (addSection = select.value));
+        select.addEventListener('change', () => {
+          if (select.value !== NEW) {
+            addSection = select.value;
+            return;
+          }
+          select.value = addSection;
+          startNaming(null);
+        });
         form.prepend(picker);
       }
       const select = picker.querySelector('select')!;
       if (!sections.includes(addSection)) addSection = '';
-      const wanted = ['', ...sections];
+      const wanted = ['', ...sections, NEW];
       const have = [...select.options].map((o) => o.value);
       if (wanted.join('\n') !== have.join('\n'))
         select.replaceChildren(
           new Option('No section', ''),
           ...sections.map((name) => new Option(name, name)),
+          new Option('New section…', NEW),
         );
       select.value = addSection;
     }
@@ -466,7 +603,6 @@ export function mountList(
     const dialog = el('dialog', 'sheet item-sheet');
     dialog.setAttribute('aria-label', item.text);
     dialog.append(el('p', 'sheet-title', item.text));
-    sheet = dialog;
 
     if (host.openNote) {
       const noteRow = el('div', 'item-sheet-row');
@@ -525,19 +661,30 @@ export function mountList(
     select.append(new Option('No section', ''));
     for (const name of sectionsOf(working))
       select.append(new Option(name, name));
+    select.append(new Option('New section…', NEW));
     select.value = item.section ?? '';
     const fresh = el('input');
     fresh.type = 'text';
-    fresh.placeholder = 'or a new one';
+    fresh.placeholder = 'Section name';
     fresh.maxLength = 100;
+    fresh.hidden = true;
     fresh.setAttribute('aria-label', 'New section');
-    line.append(select, fresh);
+    select.addEventListener('change', () => {
+      fresh.hidden = select.value !== NEW;
+      if (!fresh.hidden) fresh.focus();
+    });
+    line.append(select);
     const go = icon('button', 'btn quiet', 'move', 'Move');
     go.type = 'submit';
-    move.append(line, go);
+    move.append(line, fresh, go);
     move.addEventListener('submit', (event) => {
       event.preventDefault();
-      const section = fresh.value.trim() || select.value || null;
+      const isNew = select.value === NEW;
+      const section = (isNew ? fresh.value.trim() : select.value) || null;
+      if (isNew && !section) {
+        fresh.focus();
+        return;
+      }
       close();
       if (section !== item.section)
         commit([{ op: 'move', id: item.id, section }]);
@@ -551,6 +698,68 @@ export function mountList(
     });
     dialog.append(remove);
 
+    present(dialog, item.id);
+
+    function close() {
+      if (dialog.open) dialog.close();
+    }
+  }
+
+  function openSectionSheet(name: string) {
+    const all = sectionsOf(working);
+    const at = all.indexOf(name);
+    const count = working.items.filter((i) => i.section === name).length;
+    const dialog = el('dialog', 'sheet item-sheet');
+    dialog.setAttribute('aria-label', name);
+    dialog.append(el('p', 'sheet-title', name));
+    const act = (button: HTMLButtonElement, then: () => void) => {
+      button.addEventListener('click', () => {
+        dialog.close();
+        then();
+      });
+      return button;
+    };
+    dialog.append(
+      act(icon('button', 'btn quiet', 'edit', 'Rename'), () =>
+        startNaming(name),
+      ),
+    );
+    if (all.length > 1) {
+      const order = el('div', 'item-sheet-row');
+      const to = (position: number) => () =>
+        commit([{ op: 'move_section', section: name, position }]);
+      const up = act(icon('button', 'btn quiet', 'up', 'Move up'), to(at - 1));
+      up.disabled = at <= 0;
+      const down = act(
+        icon('button', 'btn quiet', 'down', 'Move down'),
+        to(at + 1),
+      );
+      down.disabled = at >= all.length - 1;
+      order.append(up, down);
+      dialog.append(order);
+    }
+    dialog.append(
+      act(icon('button', 'btn danger', 'trash', 'Remove section'), () => {
+        if (addSection === name) addSection = '';
+        commit([{ op: 'remove_section', section: name }]);
+      }),
+    );
+    if (count)
+      dialog.append(
+        el(
+          'p',
+          'muted sheet-hint',
+          count === 1
+            ? 'Its item stays on the list, in no section.'
+            : `Its ${count} items stay on the list, in no section.`,
+        ),
+      );
+    present(dialog, sectionKey(name));
+  }
+
+  /** Show a sheet. When it closes, the focus goes back to the ⋯ it's from. */
+  function present(dialog: HTMLDialogElement, key: string) {
+    sheet = dialog;
     // A tap on the backdrop closes it, as the sheets elsewhere do.
     dialog.addEventListener('click', (event) => {
       if (event.target !== dialog) return;
@@ -560,26 +769,19 @@ export function mountList(
         event.clientX <= box.right &&
         event.clientY >= box.top &&
         event.clientY <= box.bottom;
-      if (!inside) close();
+      if (!inside) dialog.close();
     });
     dialog.addEventListener('close', () => {
       dialog.remove();
       if (sheet === dialog) sheet = null;
-      body
-        .querySelector<HTMLElement>(
-          `[data-key="${CSS.escape(item.id)}"] [data-role="more"]`,
-        )
-        ?.focus({ preventScroll: true });
+      // Unless what it did has put it somewhere, like a name to type.
+      if (!naming) focusIn(key, 'more');
       adopt();
     });
     document.body.append(dialog);
     dialog.showModal();
     // Not the first field: on a phone that would bring up the keyboard.
-    (dialog.querySelector('button') as HTMLElement | null)?.focus();
-
-    function close() {
-      if (dialog.open) dialog.close();
-    }
+    dialog.querySelector('button')?.focus();
   }
 
   function openNote(item: Item) {
@@ -753,7 +955,17 @@ export function mountList(
       if (y - above < below - y) before = null;
       else after = null;
     }
-    if (before && before.previousElementSibling !== li)
+    // A section with nothing in it has no items to go among.
+    const empty = [...body.querySelectorAll<HTMLElement>('ul.items')].find(
+      (ul) => {
+        if (ul.querySelector('li.item:not(.dragging)')) return false;
+        const box = ul.getBoundingClientRect();
+        return y >= box.top - 24 && y <= box.bottom;
+      },
+    );
+    if (empty) {
+      if (li.parentElement !== empty) empty.append(li);
+    } else if (before && before.previousElementSibling !== li)
       before.parentElement!.insertBefore(li, before);
     else if (!before && after && after.nextElementSibling !== li)
       after.parentElement!.insertBefore(li, after.nextElementSibling);
@@ -800,6 +1012,8 @@ export function mountList(
     const item = li
       ? working.items.find((i) => i.id === li.dataset.key)
       : undefined;
+    const section =
+      target.closest<HTMLElement>('.group')?.dataset.section || undefined;
     if (target.closest('button.item-check') && item && !readonly) {
       navigator.vibrate?.(8);
       commit([{ op: item.checked ? 'uncheck' : 'check', id: item.id }]);
@@ -807,16 +1021,16 @@ export function mountList(
     else if (target.closest('.item-note') && item) openNote(item);
     else if (target.closest('[data-action="clear"]'))
       commit([{ op: 'clear_checked' }]);
-    else if (target.closest<HTMLElement>('[data-add-to]')) {
-      const name = target.closest<HTMLElement>('[data-add-to]')!.dataset.addTo!;
-      addSection = name;
-      const picker = bar.querySelector<HTMLLabelElement>('.add-to');
-      const select = picker?.querySelector('select');
-      if (select) select.value = name;
-      picker?.classList.add('picked');
-      setTimeout(() => picker?.classList.remove('picked'), 900);
-      bar.querySelector<HTMLTextAreaElement>('textarea[name=text]')?.focus();
-    }
+    else if (target.closest<HTMLElement>('[data-add-to]'))
+      addTo(target.closest<HTMLElement>('[data-add-to]')!.dataset.addTo!);
+    else if (target.closest('[data-action="new-section"]')) startNaming(null);
+    else if (section !== undefined && target.closest('.section-more'))
+      openSectionSheet(section);
+    else if (section !== undefined && target.closest('.group-head .label'))
+      startNaming(section);
+    // Nothing in it yet: a tap where the items would be is to add one.
+    else if (section !== undefined && !readonly && target.matches('ul:empty'))
+      addTo(section);
   }
 
   function onKeyDown(event: KeyboardEvent) {
@@ -828,9 +1042,23 @@ export function mountList(
       event.preventDefault();
       const key = target.closest<HTMLElement>('[data-key]')?.dataset.key;
       if (key) startEdit(key);
+    } else if (
+      (event.key === 'Enter' || event.key === ' ') &&
+      target.matches('.group-head .label')
+    ) {
+      event.preventDefault();
+      startNaming(target.closest<HTMLElement>('.group')!.dataset.section!);
     }
   }
 
+  // Leaving a name's box redraws the list, which would take the button away
+  // from under the tap: the button keeps the name itself (startNaming).
+  function onMouseDown(event: MouseEvent) {
+    if ((event.target as HTMLElement).closest('[data-action="new-section"]'))
+      event.preventDefault();
+  }
+
+  body.addEventListener('mousedown', onMouseDown);
   body.addEventListener('pointerdown', onPointerDown);
   body.addEventListener('pointermove', onPointerMove);
   body.addEventListener('pointerup', onPointerUp);
@@ -844,7 +1072,7 @@ export function mountList(
   render();
   // An empty list (one just made, most often) is opened to add to it, so
   // start in the add box instead of making the person find it first.
-  if (!readonly && !working.items.length) {
+  if (!readonly && !working.items.length && !working.sections.length) {
     bar
       .querySelector<HTMLTextAreaElement>('textarea[name=text]')
       ?.focus({ preventScroll: true });
@@ -854,7 +1082,7 @@ export function mountList(
     update(doc, next) {
       if (next && next.readonly !== undefined && next.readonly !== readonly) {
         readonly = next.readonly;
-        if (readonly) editing = null;
+        if (readonly) editing = naming = null;
         incoming = null;
         working = withTempIds(clone(doc), working);
         render();
@@ -867,6 +1095,7 @@ export function mountList(
       cancelPress();
       if (drag) cancelAnimationFrame(drag.frame);
       sheet?.close();
+      body.removeEventListener('mousedown', onMouseDown);
       body.removeEventListener('pointerdown', onPointerDown);
       body.removeEventListener('pointermove', onPointerMove);
       body.removeEventListener('pointerup', onPointerUp);

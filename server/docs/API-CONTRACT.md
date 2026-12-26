@@ -178,12 +178,15 @@ real OAuth or production multi-user isolation. It must only listen on loopback.
   `[a-z0-9]+`, newly generated IDs have six characters; duplicate IDs rejected.
   Trailing `[[path|alias]]` is a separate note reference when preceded by item text.
   Parsing preserves raw bytes; explicit canonical serialization matches Python, including
-  title quoting, extra-key order, empty-section removal and unsectioned items first.
+  title quoting, extra-key order, sections in the order their headings first appear (those
+  with no items are kept) and unsectioned items first.
   Parser limits differ from edit-helper limits: a parsed item may be longer than the
   editing helpers (`clean_text`, `clean_note` in `listfmt.py`) let one be made.
 - Draft uploads may omit IDs; server assigns permanent IDs and returns the normalized file.
   Existing clean revisions are written byte-for-byte. Newly merged/draft revisions are
   serialized once; this is not a promise that edited lists preserve all whitespace.
+- A section only one side removed stays removed unless the other put items in it; one only
+  one side added is kept.
 - Lists merge fields by stable item ID; delete-vs-edit preserves the edit, section moves
   combine with text/check edits, independent reorders combine adjacency constraints. Cycles
   use deterministic timestamp preference and preserve a full local conflict copy.

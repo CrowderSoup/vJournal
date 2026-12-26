@@ -259,8 +259,8 @@ def list_files(user) -> dict:
 
 @tool(READ_ONLY)
 def get_list(user, list: str) -> dict:
-    """Read a list: its title, current revision, and items (id, text, checked,
-    section, note). `note` is the path of the item's note, for read_note, or
+    """Read a list: its title, current revision, items (id, text, checked,
+    section, note) and its `sections` in order, empty ones too. `note` is the path of the item's note, for read_note, or
     null. `list` is a path such as "Groceries" or
     "Shared/aaron/Household/Groceries", or a list id."""
     file = resolve_file(user, list)
@@ -638,6 +638,40 @@ def update_item(
         ops.append({"op": "move", "id": item_id, "section": section, "position": position})
     if not ops:
         raise ToolError("give new text, or move=true with a section, or both")
+    return _edit(user, list, ops, base_revision)
+
+
+@tool(EDIT)
+def add_sections(user, list: str, sections: list[str], base_revision: int | None = None) -> dict:
+    """Add empty sections to the end of a list, to fill later (add_items makes
+    the section it's given by itself). One that's there already is left alone."""
+    return _edit(user, list, [{"op": "add_section", "section": name} for name in sections], base_revision)
+
+
+@tool(EDIT)
+def update_section(
+    user,
+    list: str,
+    section: str,
+    name: str | None = None,
+    position: int | None = None,
+    remove: bool = False,
+    base_revision: int | None = None,
+) -> dict:
+    """Change one of a list's sections, its items along with it: rename it
+    (`name`) and/or move it to a 0-based `position` among the sections. Or
+    `remove` it: its items stay on the list, in no section."""
+    if remove:
+        if name is not None or position is not None:
+            raise ToolError("remove a section, or rename or move it, not both")
+        return _edit(user, list, [{"op": "remove_section", "section": section}], base_revision)
+    ops = []
+    if position is not None:
+        ops.append({"op": "move_section", "section": section, "position": position})
+    if name is not None:
+        ops.append({"op": "rename_section", "section": section, "name": name})
+    if not ops:
+        raise ToolError("give a new name, a position, or remove=true")
     return _edit(user, list, ops, base_revision)
 
 
