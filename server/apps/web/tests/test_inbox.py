@@ -67,7 +67,7 @@ def test_note_page_files_singly_and_shared_collection_confirms(me, aaron, avery)
     sharing.share(aaron, vfit, "avery", "read")
     note = editing.create_note(aaron, "Plan", "Body\n").file
     page = me.get(f"/n/{note.id}/").content.decode()
-    assert "Add to collection" in page and 'action="/collections/file"' in page
+    assert "Collections…" in page and 'action="/collections/file"' in page
 
     asked = me.post("/collections/file", {"action": "add", "collection": str(vfit.id), "files": [str(note.id)], "next": f"/n/{note.id}/"})
     assert asked.status_code == 200

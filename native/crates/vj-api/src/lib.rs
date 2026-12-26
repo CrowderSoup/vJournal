@@ -21,6 +21,15 @@ pub struct RelatedFile {
     pub path: String,
     pub title: String,
 }
+/// `api/files/{id}/shares`: who a list of yours is shared with.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct FileShares {
+    /// Shared with on its own: these can be changed and removed.
+    pub shares: Vec<vj_model::collections::CollectionShare>,
+    /// Everyone who has it, through a folder it's in too.
+    #[serde(default)]
+    pub people: Vec<String>,
+}
 use vj_model::{
     collections::{Collection, CollectionList, CreateCollection, UpdateCollection},
     pins::HomePins,
@@ -383,6 +392,38 @@ impl Client {
     pub async fn related(&self, id: &str) -> Result<Related, ApiError> {
         Self::decode(
             self.send(self.request(Method::GET, &format!("api/files/{id}/related"))?)
+                .await?,
+        )
+        .await
+    }
+    /// Who a list of yours is shared with.
+    pub async fn file_shares(&self, id: &str) -> Result<FileShares, ApiError> {
+        Self::decode(
+            self.send(self.request(Method::GET, &format!("api/files/{id}/shares"))?)
+                .await?,
+        )
+        .await
+    }
+    /// Share a list, or change the access someone has.
+    pub async fn share_file(
+        &self,
+        id: &str,
+        username: &str,
+        role: &str,
+    ) -> Result<FileShares, ApiError> {
+        Self::decode(
+            self.send(
+                self.request(Method::POST, &format!("api/files/{id}/shares"))?
+                    .json(&serde_json::json!({"username": username, "role": role})),
+            )
+            .await?,
+        )
+        .await
+    }
+    /// Take someone's access to a list away.
+    pub async fn unshare_file(&self, id: &str, username: &str) -> Result<FileShares, ApiError> {
+        Self::decode(
+            self.send(self.request(Method::DELETE, &format!("api/files/{id}/shares/{username}"))?)
                 .await?,
         )
         .await

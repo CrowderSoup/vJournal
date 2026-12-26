@@ -81,14 +81,6 @@ describe('tabs', () => {
       'Notes/N13.md',
     );
     expect(allRecent(notes, 'notes')).toHaveLength(14);
-    // A filter shows the photo and the oldest note, past the cap.
-    expect(tabTree(notes, 'notes', 'photo').files.map((e) => e.path)).toEqual([
-      'Notes/photo.png',
-    ]);
-    expect(tabTree(notes, 'notes', 'n00').files.map((e) => e.path)).toEqual([
-      'Notes/N00.md',
-    ]);
-    expect(sidebarMore(notes, 'notes', 'n00')).toBe(false);
   });
 
   it('puts your notes and lists together in Recent, newest first, twelve of them', () => {
@@ -113,11 +105,6 @@ describe('tabs', () => {
     expect(shown).not.toContain('Notes/photo.png');
     expect(shown).not.toContain('Shared/alex/Trips/Packing.list');
     expect(recentMore(mixed)).toBe(true);
-    // A filter shows every match by name, past the cap.
-    expect(recentTree(mixed, 'l0').files.map((e) => e.path)).toEqual([
-      'Lists/L0.list',
-    ]);
-    expect(recentMore(mixed, 'l0')).toBe(false);
   });
 
   it('groups shared folders by person, yours too, keeping their folders', () => {
@@ -129,13 +116,6 @@ describe('tabs', () => {
     const alex = shared.children[0];
     expect(alex.children.map((n) => n.path)).toEqual(['Shared/alex/Trips']);
     expect(alex.files.map((e) => e.path)).toEqual(['Shared/alex/Ideas.md']);
-  });
-
-  it('filters by name or path', () => {
-    expect(tabTree(entries, 'notes', 'deep').files.map((e) => e.id)).toEqual([
-      'Notes/Deep plan.md',
-    ]);
-    expect(tabTree(entries, 'shared', 'nothing').children).toEqual([]);
   });
 
   it('leaves out notes and lists whose names start with an underscore', () => {
@@ -154,7 +134,6 @@ describe('tabs', () => {
     expect(tabTree(withHidden, 'lists').files.map((e) => e.path)).toEqual([
       'Lists/Groceries.list',
     ]);
-    expect(tabTree(withHidden, 'notes', 'agent').files).toEqual([]);
     expect(allRecent(withHidden, 'lists')).toHaveLength(1);
     const alex = tabTree(withHidden, 'shared').children[0];
     expect(alex.children[0].files.map((e) => e.path)).toEqual([

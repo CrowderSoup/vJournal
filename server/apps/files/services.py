@@ -198,19 +198,42 @@ def edit_list(user, file_id, ops: list[dict], *, base_revision: int | None = Non
         # a revision for it, or every retry would look like a conflict.
         if after == listfmt.serialize(listfmt.parse(before.decode())).encode():
             return EditResult(file=file, doc=doc, results=results, changed=False)
-
-        number = file.revision + 1
-        get_store().put(revision_key(file.id, number), after)
-        Revision.objects.create(
-            file=file, number=number, author=user, ops=ops, size=len(after), sha256=sha256(after)
-        )
-        file.revision = number
-        file.save(update_fields=["revision", "updated_at"])
-        # Tell open pages once it's committed. robust: a failed announcement
-        # is logged and never fails the edit.
-        file_id = file.id
-        transaction.on_commit(lambda: events.publish(file_id, number), robust=True)
+        _put(file, after, author=user, ops=ops)
     return EditResult(file=file, doc=doc, results=results, changed=True)
+
+
+def write_list(user, file_id, text: str, *, base_revision: int) -> ListState:
+    """Replace a list with its whole text, edited as Markdown. Raises
+    Conflict if it moved past base_revision, ListFormatError if the text
+    isn't a list."""
+    with sync_atomic():
+        file = _get_list_file(file_id, lock=True)
+        if not can_read(user, file):
+            raise File.DoesNotExist
+        if not can_edit(user, file):
+            raise PermissionDenied("you can read this list but not edit it")
+        if base_revision != file.revision:
+            raise Conflict(file.revision)
+        before = get_store().get(file.storage_key)
+        doc = listfmt.parse_edited(text, listfmt.parse(before.decode()))
+        doc.normalize()
+        after = listfmt.serialize(doc).encode()
+        if after != before:
+            _put(file, after, author=user, ops=[{"op": "write"}])
+    return ListState(file=file, doc=doc)
+
+
+def _put(file: File, data: bytes, *, author, ops: list[dict]) -> None:
+    """The list's next revision. Call it holding the file's lock."""
+    number = file.revision + 1
+    get_store().put(revision_key(file.id, number), data)
+    Revision.objects.create(file=file, number=number, author=author, ops=ops, size=len(data), sha256=sha256(data))
+    file.revision = number
+    file.save(update_fields=["revision", "updated_at"])
+    # Tell open pages once it's committed. robust: a failed announcement
+    # is logged and never fails the edit.
+    file_id = file.id
+    transaction.on_commit(lambda: events.publish(file_id, number), robust=True)
 
 
 def sha256(data: bytes) -> str:

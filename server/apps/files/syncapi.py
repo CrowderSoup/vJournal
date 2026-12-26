@@ -522,6 +522,67 @@ def related(request, user, file_id):
     )
 
 
+def _shares(user, file):
+    return JsonResponse(
+        {
+            "shares": [
+                {
+                    "username": s.user.username,
+                    "display_name": s.user.get_full_name() or s.user.username,
+                    "role": s.role,
+                }
+                for s in sharing.shares_of(user, file)
+            ],
+            "people": sharing.people_with(user, file),
+        }
+    )
+
+
+def _shareable(user, file_id):
+    """A list the caller owns, as the web's Share page takes one."""
+    file = _visible(user, file_id)
+    if file.deleted_at is not None:
+        raise File.DoesNotExist
+    if file.owner_id != user.pk:
+        raise PermissionDenied
+    if file.kind != File.Kind.LIST:
+        raise ApiProblem(422, "only lists are shared on their own")
+    return file
+
+
+@api
+def file_shares(request, user, file_id):
+    """GET: who a list of yours is shared with. POST {"username": "...",
+    "role": "edit"|"read"}: share it, or change their access. Both answer
+    {"shares": [...], "people": [...]}: `people` counts its folders' too."""
+    if request.method not in ("GET", "POST"):
+        return HttpResponseNotAllowed(["GET", "POST"])
+    file = _shareable(user, file_id)
+    if request.method == "POST":
+        body = _json(request)
+        username = body.get("username")
+        if not isinstance(username, str) or not username.strip():
+            raise ApiProblem(422, "username is required")
+        try:
+            sharing.share(user, file, username, body.get("role", "edit"))
+        except (ValidationError, UnknownUser) as exc:
+            raise ApiProblem(422, exc.messages[0] if isinstance(exc, ValidationError) else str(exc)) from None
+    return _shares(user, file)
+
+
+@api
+def file_share_remove(request, user, file_id, username):
+    """DELETE: take someone's access to a list away."""
+    if request.method != "DELETE":
+        return HttpResponseNotAllowed(["DELETE"])
+    file = _shareable(user, file_id)
+    try:
+        sharing.unshare(user, file, username)
+    except (ValidationError, UnknownUser) as exc:
+        raise ApiProblem(422, exc.messages[0] if isinstance(exc, ValidationError) else str(exc)) from None
+    return _shares(user, file)
+
+
 @api
 def revision(request, user, file_id, number):
     if request.method != "GET":

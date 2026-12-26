@@ -1,0 +1,52 @@
+{# Links and details: beside the page once asked for (app.js), under it without JavaScript. #}
+<aside class="side-panel" id="side-panel" aria-label="About this {{ kind }}" data-side-panel{% if related_url %} data-related-url="{{ related_url }}"{% endif %}>
+  <div class="side-panel-head">
+    <h2>About this {{ kind }}</h2>
+    <button class="round" type="button" data-panel-close aria-label="Close"><svg class="i"><use href="#i-close"/></svg></button>
+  </div>
+  <section class="side-block">
+    <h2 class="label">Linked from {% if backlinks.backlinks %}{{ backlinks.backlinks|length }}{% if backlinks.more %}+{% endif %} note{{ backlinks.backlinks|length|pluralize }}{% endif %}</h2>
+    {% if backlinks.backlinks %}
+      <div class="card">{% for source in backlinks.backlinks %}
+        <a class="row-link backlink" href="{% url 'note' source.id %}">
+          <span class="text">
+            <span class="title">{{ source.title }}</span>
+            {% for link in source.links|slice:":2" %}<span class="snippet">{{ link.context }}</span>{% endfor %}
+          </span>
+        </a>
+      {% endfor %}</div>
+    {% else %}
+      <p class="muted" style="margin:0 4px">No other notes link here.</p>
+    {% endif %}
+  </section>
+  {% if links_out %}
+    <section class="side-block">
+      <h2 class="label">Links to</h2>
+      <div class="tags">{% for link in links_out %}<a class="chip plain" href="{% url 'note' link.id %}">{{ link.title }}</a>{% endfor %}</div>
+    </section>
+  {% endif %}
+  {% if shared_with %}
+    <section class="side-block">
+      <h2 class="label">Shared with</h2>
+      <p style="margin:0 4px">{{ shared_with }}</p>
+    </section>
+  {% endif %}
+  {% if related_url %}
+    <section class="side-block" data-related hidden>
+      <h2 class="label">Like this</h2>
+      <div class="card" data-related-list></div>
+    </section>
+  {% endif %}
+  {% if tags %}
+    <section class="side-block">
+      <h2 class="label">Tags</h2>
+      <div class="tags">{% for name in tags %}<a class="tag" href="{% url 'search' %}?tag={{ name|urlencode }}">#{{ name }}</a>{% endfor %}</div>
+    </section>
+  {% endif %}
+  {% if properties %}
+    <section class="side-block">
+      <h2 class="label">Properties</h2>
+      <dl class="props card">{% for key, value in properties %}<dt>{{ key }}</dt><dd>{{ value|default:"—" }}</dd>{% endfor %}</dl>
+    </section>
+  {% endif %}
+</aside>

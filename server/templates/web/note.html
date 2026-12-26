@@ -1,111 +1,58 @@
 {% extends "base.html" %}
 {% load names %}
 {% block title %}{{ title }} · vJournal{% endblock %}
-{% block topbar %}
-  <div class="topbar">
-    <a class="round" href="{{ back_url }}" data-back aria-label="Back"><svg class="i"><use href="#i-back"/></svg></a>
-    <span class="title muted" style="font-weight:600">{% if crumbs %}{{ crumbs|last|first }}{% else %}Notes{% endif %}</span>
-    {% if can_edit %}<a class="round" href="{% url 'note-edit' entry.file.id %}" data-edit aria-label="Edit" accesskey="e"><svg class="i"><use href="#i-edit"/></svg></a><button class="save-state" type="button" data-save disabled hidden aria-live="polite">Saved</button>{% endif %}
-    <button class="round" type="button" data-panel-toggle aria-controls="side-panel" aria-expanded="false" aria-label="Links, properties and notes like this" hidden><svg class="i"><use href="#i-panel"/></svg></button>
-    <details class="sheet">
-      <summary class="round" aria-label="About this note"><svg class="i"><use href="#i-more"/></svg></summary>
-      <div class="sheet-panel" role="dialog" aria-label="About this note">
-        {% if outline %}
-          <p class="sheet-title">On this page</p>
-          <nav class="outline">{% for h in outline %}<a class="depth-{{ h.depth }}" href="#{{ h.id }}" data-close-sheet>{{ h.text }}</a>{% endfor %}</nav>
-        {% endif %}
-        <div class="sheet-actions">
-          <form method="post" action="{% url 'toggle-pin' entry.file.id %}">{% csrf_token %}<button class="btn quiet{% if pinned %} pinned{% endif %}" type="submit"><svg class="i"><use href="#i-pin"/></svg>{% if pinned %}Unpin from home{% else %}Pin to home{% endif %}</button></form>
-        </div>
-        {% if is_owner %}
-          <p class="sheet-title">Rename or move</p>
-          <form class="row" method="post" action="{% url 'note-move' entry.file.id %}">
-            {% csrf_token %}
-            <input type="text" name="path" value="{{ path_without_md }}" required maxlength="1000" autocomplete="off" aria-label="Folder and name" spellcheck="false">
-            <button class="btn" type="submit">Move</button>
-          </form>
-          <p class="muted" style="margin:-4px 4px 0">Folder/Name. Links that use just the note's name keep working.</p>
-          <div class="sheet-actions">
-            <details class="confirm">
-              <summary class="btn danger"><svg class="i"><use href="#i-trash"/></svg>Delete note…</summary>
-              <form method="post" action="{% url 'note-delete' entry.file.id %}">
-                {% csrf_token %}
-                <p class="muted" style="margin:8px 4px">It goes to Recently deleted. You can bring it back.</p>
-                <button class="btn solid-danger" type="submit">Delete “{{ title }}”</button>
-              </form>
-            </details>
-          </div>
-        {% endif %}
-      </div>
-    </details>
-  </div>
-{% endblock %}
-{% block content %}
-  <div class="note-layout">
-    <article class="paper">
-      <header class="note-head">
-        {% if collection_crumbs or filing %}
-          <nav class="coll-crumbs" aria-label="Collections">
-            {% for cc in collection_crumbs %}
-              <a class="coll-crumb" href="{% url 'collection' cc.id %}{% if cc.section_key %}#section-{{ cc.section_key }}{% endif %}">
-                <span class="coll-dot" data-colour="{{ cc.colour }}" aria-hidden="true"></span>
-                <span>{{ cc.name }}</span>
-                {% if cc.section %}<span class="coll-crumb-sep">&rsaquo;</span><span>{{ cc.section }}</span>{% endif %}
-              </a>
-            {% endfor %}
-            {% include "web/_filing.html" %}
-          </nav>
-        {% endif %}
-        {% if from_list %}<a class="from-list" href="{% url 'list' from_list.id %}"><svg class="i"><use href="#i-list"/></svg><span>{{ from_list.title }}{% if from_list.item %} · {{ from_list.item }}{% endif %}</span></a>{% endif %}
-        {% if crumbs %}<p class="crumbs" style="padding:0">{% for crumb, url in crumbs %}{% if not forloop.first %} / {% endif %}<a href="{{ url }}">{{ crumb }}</a>{% endfor %}</p>{% endif %}
-        <h1{% if title_in_text %} data-title-in-text{% endif %}>{{ title }}</h1>
-        <div class="tags">
-          {% for name in tags %}<a class="tag" href="{% url 'search' %}?tag={{ name|urlencode }}">#{{ name }}</a>{% endfor %}
-          <span class="chip plain"><time datetime="{{ entry.file.updated_at|date:'c' }}">Edited {{ entry.file.updated_at|changed:"mid" }}</time></span>
-          {% if entry.role == "read" %}<span class="chip copper">Read-only · {{ entry.file.owner.username }}'s</span>{% elif entry.role == "edit" %}<span class="chip copper">{{ entry.file.owner.username }}'s</span>{% endif %}
-        </div>
-      </header>
-      <div class="note" data-rendered>{{ html|safe }}</div>
-      {% include "web/_note_editor.html" %}
-    </article>
+{% block body_class %}open-page{% endblock %}
+{% block stage %}
+<div class="stage frame-main writing" id="main">
+  <header class="notebar">
+    {% include "web/_notebar_back.html" %}
+    <span class="notebar-title" aria-hidden="true">{{ title }}</span>
+    <div class="notebar-end">
+      {% if can_edit %}
+        <span class="save-state" role="status" data-saving></span>
+        <button class="chip danger" type="button" data-save hidden>Not saved · Retry</button>
+        {# Only without JavaScript, or if the editor didn't load: the page is the editor. #}
+        <a class="bar-button nojs-only" href="{% url 'note-edit' entry.file.id %}" data-edit aria-label="Edit" accesskey="e"><svg class="i"><use href="#i-edit"/></svg></a>
+      {% else %}<span class="chip plain"><svg class="i sm"><use href="#i-lock"/></svg>Read-only</span>{% endif %}
+      {% include "web/_bar_buttons.html" %}
+    </div>
+  </header>
+  <main class="main note-page">
+    {% include "web/_messages.html" %}
+    <header class="note-head">
+      {% include "web/_coll_crumbs.html" %}
+      {% if from_list %}<a class="from-list" href="{% url 'list' from_list.id %}"><svg class="i"><use href="#i-list"/></svg><span>{{ from_list.title }}{% if from_list.item %} · {{ from_list.item }}{% endif %}</span></a>{% endif %}
+      <h1{% if title_in_text %} data-title-in-text{% endif %}>{{ title }}</h1>
+      {% if not is_owner %}<div class="tags"><span class="chip plain"><svg class="i sm"><use href="#i-people"/></svg>{{ entry.file.owner.username }}'s note</span></div>{% endif %}
+    </header>
+    <div class="note" data-rendered>{{ html|safe }}</div>
+    {% include "web/_note_editor.html" %}
+    {% url 'note-related' entry.file.id as related_url %}
+    {% include "web/_side_panel.html" with kind="note" %}
+  </main>
 
-    <aside class="rail side-panel" id="side-panel" aria-label="About this note" data-side-panel data-related-url="{% url 'note-related' entry.file.id %}">
-      <div class="side-panel-head">
-        <h2>About this note</h2>
-        <button class="round" type="button" data-panel-close aria-label="Close"><svg class="i"><use href="#i-close"/></svg></button>
-      </div>
-      <section class="side-block">
-        <h2 class="label">Linked from {% if backlinks.backlinks %}{{ backlinks.backlinks|length }}{% if backlinks.more %}+{% endif %} note{{ backlinks.backlinks|length|pluralize }}{% endif %}</h2>
-        {% if backlinks.backlinks %}
-          <div class="card">{% for source in backlinks.backlinks %}
-            <a class="row-link backlink" href="{% url 'note' source.id %}">
-              <span class="text">
-                <span class="title">{{ source.title }}</span>
-                {% for link in source.links|slice:":2" %}<span class="snippet">{{ link.context }}</span>{% endfor %}
-              </span>
-            </a>
-          {% endfor %}</div>
-        {% else %}
-          <p class="muted" style="margin:0 4px">No other notes link here.</p>
-        {% endif %}
-      </section>
-      {% if links_out %}
-        <section class="side-block">
-          <h2 class="label">Links to</h2>
-          <div class="tags">{% for link in links_out %}<a class="chip plain" href="{% url 'note' link.id %}">{{ link.title }}</a>{% endfor %}</div>
-        </section>
-      {% endif %}
-      <section class="side-block" data-related hidden>
-        <h2 class="label">Like this</h2>
-        <div class="card" data-related-list></div>
-      </section>
-      {% if properties %}
-        <section class="side-block">
-          <h2 class="label">Properties</h2>
-          <dl class="props card">{% for key, value in properties %}<dt>{{ key }}</dt><dd>{{ value|default:"—" }}</dd>{% endfor %}</dl>
-        </section>
-      {% endif %}
-    </aside>
-  </div>
+  <dialog class="sheet action-menu" id="page-menu" popover aria-label="More">
+    {% include "web/_menu_top.html" with file=entry.file %}
+    {% if is_owner %}<button class="frame-popover-item" type="button" popovertarget="rename"><svg class="i sm"><use href="#i-edit"/></svg>Rename…</button>{% endif %}
+    <button class="frame-popover-item" type="button" data-panel-open hidden><svg class="i sm"><use href="#i-panel"/></svg>Links and details</button>
+    <div class="frame-popover-divider"></div>
+    {% if is_owner %}
+      <form method="post" action="{% url 'note-delete' entry.file.id %}" data-delete-note data-name="{{ title }}">{% csrf_token %}<input type="hidden" name="base_revision" value="{{ revision }}"><input type="hidden" name="next" value="{{ back.url }}"><button class="frame-popover-item menu-delete" type="submit"><svg class="i sm"><use href="#i-trash"/></svg>Delete note</button></form>
+    {% else %}<p class="menu-foot">Only {{ entry.file.owner.username }} can delete this note.</p>{% endif %}
+    <p class="menu-foot"><span{% if can_edit %} data-save-state{% endif %}>{% if can_edit %}Saved{% else %}Read-only{% endif %}</span> · <time datetime="{{ entry.file.updated_at|date:'c' }}">Edited {{ entry.file.updated_at|changed:"mid" }}</time></p>
+  </dialog>
+  {% include "web/_filing.html" %}
+  {% if is_owner %}
+    <dialog class="sheet" id="rename" popover aria-label="Rename">
+      <p class="sheet-title">Rename</p>
+      <form class="row" method="post" action="{% url 'note-move' entry.file.id %}">
+        {% csrf_token %}
+        <input type="text" name="path" value="{{ name }}" required maxlength="1000" autocomplete="off" aria-label="Name" spellcheck="false" enterkeyhint="done" autofocus>
+        <button class="btn" type="submit">Rename</button>
+      </form>
+      <p class="muted" style="margin:0 4px">Links written with its old name won't find it.</p>
+    </dialog>
+  {% endif %}
   {% include "web/_share_warning_modal.html" %}
+</div>
 {% endblock %}

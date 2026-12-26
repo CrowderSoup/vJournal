@@ -47,7 +47,7 @@
         <div class="card">{% for entry in lists %}
           <button class="row-link" type="submit" name="where" value="list:{{ entry.file.id }}">
             <span class="badge list"><svg class="i sm"><use href="#i-list"/></svg></span>
-            <span class="text"><span class="title">{{ entry.file.name|stripsuffix:".list" }}</span>{% if entry.role != "owner" %}<span class="meta">{{ entry.file.owner.username }}</span>{% endif %}</span>
+            <span class="text"><span class="title">{{ entry.file|list_title }}</span>{% if entry.role != "owner" %}<span class="meta">{{ entry.file.owner.username }}</span>{% endif %}</span>
             <svg class="i sm end"><use href="#i-plus"/></svg>
           </button>
         {% endfor %}</div>

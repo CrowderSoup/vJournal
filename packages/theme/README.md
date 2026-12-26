@@ -10,6 +10,9 @@ What every vJournal app looks like, in one place:
 - `components.css`: what both apps draw with the same markup: cards of rows
   (`.card`, `.row-link`), `.section` labels, `.empty`, chips, and the search
   filters (`.filters`, `.chip.pick`).
+- `page.css` and `page.ts`: the page of an open note, list or file: its bar, its
+  ⋯ menu, the writing surface and the Undo after a delete. The markup is at the
+  top of `page.css`.
 - `icons.svg`: the icon set, one `<symbol id="i-name">` each.
 - `logo.svg`.
 - `frame.css`: the frame around both apps (vSuite Frame Design). A sidebar
@@ -26,7 +29,7 @@ vTodo uses the same tokens, so its own colours (marigold) live here too.
 `npm -w @vjournal/theme test` checks what CSS can't: the two dark blocks
 match, and `frame.css` only uses `frame-` classes and defined variables.
 
-`theme.css` is the four stylesheets together. Each app adds only its own layout
+`theme.css` is all the stylesheets together. Each app adds only its own layout
 on top. When both apps show the same thing, give them the same markup and put
 its styles here, so they can't drift apart.
 

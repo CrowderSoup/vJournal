@@ -86,7 +86,7 @@ def test_list_page_says_who_its_shared_with(me, aaron, avery):
     household = sharing.create_folder(aaron, "Household", usernames=["avery"])
     state = services.create_list(aaron, "Groceries", folder=household)
     page = me.get(f"/l/{state.file.id}/").content.decode()
-    assert "Household · shared with avery" in page
+    assert 'Shared with</h2>' in page and ">avery</p>" in page and 'aria-label="Back to Household"' in page
 
 
 def test_lists_index_and_new(me, aaron, avery):
@@ -291,10 +291,10 @@ def test_someone_with_only_lists_gets_home_and_lists(me, aaron):
 
 def test_a_list_page_has_no_bar_to_clear(me, aaron):
     """A list's add box takes the bar's place on a phone (one +, Back to
-    leave); the bar is still in the page, hidden by .has-add-bar."""
+    leave); the bar is still in the page, hidden by .open-page."""
     state = services.create_list(aaron, "Groceries")
     page = me.get(f"/l/{state.file.id}/").content.decode()
-    assert 'class="has-add-bar"' in page and "data-add-bar" in page and "data-back" in page
+    assert 'class="open-page"' in page and "data-add-bar" in page and "data-back" in page
 
 
 def test_tab_pages_have_no_back(me):
@@ -364,12 +364,6 @@ def test_the_notes_tab_is_flat_newest_first(me, aaron):
     main = me.get("/notes/").content.decode().split('id="main"')[1]
     assert main.index("Inbox") < main.index("Plan") and "Projects" not in main and "Gerald" not in main
     assert me.get("/notes/?path=Projects")["Location"] == "/shared/?path=Projects"
-
-
-def test_note_page_has_an_outline(me, aaron):
-    doc = note(aaron, "Spec.md", "# Spec\n## Goals\ntext\n## Plan\n### Week 1\n")
-    page = me.get(f"/n/{doc.id}/").content.decode()
-    assert 'href="#goals"' in page and 'href="#week-1"' in page and "On this page" in page
 
 
 @pytest.mark.parametrize(

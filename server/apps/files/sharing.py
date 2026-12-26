@@ -98,6 +98,17 @@ def shares_of(user, target: File | Folder | Collection) -> list[Share]:
     return list(Share.objects.filter(**{field: target}).select_related("user").order_by("user__username"))
 
 
+def people_with(user, file: File) -> list[str]:
+    """Usernames of everyone the owner shares this file with, on its own or
+    through a folder it's in."""
+    found = {s.user.username for s in shares_of(user, file)}
+    folder = file.folder
+    while folder is not None:
+        found |= {s.user.username for s in shares_of(user, folder)}
+        folder = folder.parent
+    return sorted(found)
+
+
 @dataclass
 class Entry:
     file: File

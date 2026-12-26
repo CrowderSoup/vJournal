@@ -39,6 +39,12 @@ private endpoint capability or OAuth credentials to JavaScript.
   Adding an item appends an ID-less line to its section; the server assigns the ID.
   Source validation remains exclusively `vj-model`; the UI helper is not a second formatter.
 - Cmd-K / Ctrl-K search/switcher; Cmd-S / Ctrl-S explicit save; source/list switch.
+- An open note fills the window beside the sidebar, with one bar over it: Back, links and
+  details, and ⋯ (pin, collections, rename, a list's sharing and Markdown, delete). Formatting tools show only
+  while you type. Android's Back closes one layer at a time (`src/lib/back.ts`).
+- Renaming: a note by its file name (`rename_note`, offline too), a list by its title.
+  Sharing a list needs a connection. An open note follows a rename from another device.
+- Deleting your own notes and lists, with Undo for a few seconds (`src/lib/undo.ts`).
 - Metadata-only titles/lazy open; selective-folder choices; conflicts tree filter.
 - Read-only editing guard; hash-CAS saves; stale/failed saves retain the editor buffer.
 - Unsaved buffers survive switching notes within the open window. Events never replace
@@ -49,8 +55,8 @@ private endpoint capability or OAuth credentials to JavaScript.
 
 The native shell builds and runs on Linux (see src-tauri/README); one manual native run
 connected, opened a note and saved an edit to the server. No automated UI browser/native
-E2E, IME or mixed-newline testing yet. No creation,
-rename/delete, attachment preview, conflict-resolution UI, settings persistence or native
+E2E, IME or mixed-newline testing yet. No
+attachment delete or preview, conflict-resolution UI, settings persistence or native
 login UX. On daemon restart click Reconnect; save buffers elsewhere first if needed.
 The CodeMirror bundle is ~590kB minified; split it before production packaging.
 

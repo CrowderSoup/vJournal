@@ -279,33 +279,36 @@ def test_read_only_viewers_see_no_controls_and_cant_post(client, aaron, avery, g
     sharing.share(aaron, groceries.file, "avery", "read")
     client.force_login(avery)
     page = client.get(f"/l/{groceries.file.id}/").content.decode()
-    assert "read-only" in page and "data-add-bar" not in page and 'name="op"' not in page
+    assert "Read-only" in page and "data-add-bar" not in page and 'name="op"' not in page
     assert not list_data(page)["can_edit"]
     resp = client.post(op_url(groceries), {"op": "add", "text": "Sneaky"}, **FETCH)
     assert resp.status_code == 400
 
 
-def test_delete_asks_before_it_removes_the_list(me, groceries):
+def test_delete_is_one_tap_and_an_undo(me, groceries):
     page = me.get(f"/l/{groceries.file.id}/").content.decode()
-    assert "Delete list" in page and "Delete this list" not in page
+    assert "Delete list" in page and "data-toast" not in page
 
-    asked = me.post(f"/l/{groceries.file.id}/delete")
-    assert asked.status_code == 200
-    assert "Delete Groceries?" in asked.content.decode() and "Delete this list" in asked.content.decode()
-    assert File.objects.filter(pk=groceries.file.id).exists()
-
-    gone = me.post(f"/l/{groceries.file.id}/delete", {"confirm": "yes"}, follow=True)
-    assert "List deleted." in gone.content.decode()
-    assert f"/l/{groceries.file.id}/" not in gone.content.decode()
+    gone = me.post(f"/l/{groceries.file.id}/delete", follow=True)
+    assert gone.redirect_chain[-1][0] == "/lists/"
+    landed = gone.content.decode()
+    assert "“Groceries” deleted" in landed and f'action="/l/{groceries.file.id}/restore"' in landed
+    assert f'href="/l/{groceries.file.id}/"' not in landed
+    assert "data-toast" not in me.get("/lists/").content.decode()  # said once
     assert File.objects.get(pk=groceries.file.id).deleted_at is not None
     assert me.get(f"/l/{groceries.file.id}/").status_code == 404
     assert me.get(f"/l/{groceries.file.id}/items").status_code == 404
     assert me.get(f"/share/list/{groceries.file.id}/").status_code == 404
 
+    back = me.post(f"/l/{groceries.file.id}/restore", {"undo": "1"}, follow=True).content.decode()
+    assert "Bananas" in back and "List restored." not in back
+    assert File.objects.get(pk=groceries.file.id).deleted_at is None
+
 
 def test_recently_deleted_lets_the_owner_restore(me, client, aaron, avery, groceries):
     sharing.share(aaron, groceries.file, "avery", "edit")
-    me.post(f"/l/{groceries.file.id}/delete", {"confirm": "yes"})
+    me.post(f"/l/{groceries.file.id}/delete")
+    me.get("/lists/")  # which offers its Undo
     assert f'/l/{groceries.file.id}/' not in me.get("/").content.decode()
 
     client.force_login(avery)
@@ -334,7 +337,7 @@ def test_an_editor_sees_no_delete_and_cant_delete(client, aaron, avery, grocerie
     client.force_login(avery)
     page = client.get(f"/l/{groceries.file.id}/").content.decode()
     assert "Delete list" not in page and "data-add-bar" in page
-    resp = client.post(f"/l/{groceries.file.id}/delete", {"confirm": "yes"}, follow=True)
+    resp = client.post(f"/l/{groceries.file.id}/delete", follow=True)
     assert "only the owner" in resp.content.decode()
     assert File.objects.filter(pk=groceries.file.id).exists()
 
@@ -343,7 +346,7 @@ def test_strangers_get_404s(client, avery, groceries):
     client.force_login(avery)
     assert client.get(f"/l/{groceries.file.id}/").status_code == 404
     assert client.post(op_url(groceries), {"op": "clear_checked"}).status_code == 404
-    assert client.post(f"/l/{groceries.file.id}/delete", {"confirm": "yes"}).status_code == 404
+    assert client.post(f"/l/{groceries.file.id}/delete").status_code == 404
     assert client.get(f"/l/{groceries.file.id}/items").status_code == 404
 
 
@@ -404,3 +407,57 @@ def test_the_shared_tab_lists_what_you_share(me, aaron, avery):
     assert f'href="/l/{groceries.file.id}/"' in you_share and "With avery (read-only)" in you_share
     # Your own shared list stays on the Lists tab too.
     assert "Groceries" in me.get("/lists/").content.decode()
+
+
+def test_a_list_edited_as_markdown(me, avery, aaron, groceries, client):
+    lst = groceries.file
+    url = f"/l/{lst.id}/markdown"
+    assert f'href="{url}"' in me.get(f"/l/{lst.id}/").content.decode()
+    page = me.get(url).content.decode()
+    assert "Editing as Markdown" in page and "title: Groceries" in page and 'id="items"' not in page
+
+    text = "---\ntype: list\ntitle: Food\n---\n- [ ] Tea\n"
+    saved = me.post(url, {"text": text, "base_revision": groceries.revision}, **FETCH)
+    assert (saved.status_code, saved["X-Revision"]) == (204, str(groceries.revision + 1))
+    now = services.get_list(aaron, lst.id)
+    assert (now.doc.title, [i.text for i in now.doc.items]) == ("Food", ["Tea"])
+
+    # A stale save and one that isn't a list change nothing, and say why.
+    stale = me.post(url, {"text": text, "base_revision": groceries.revision}, **FETCH)
+    assert stale.status_code == 409 and stale.json()["changed"]
+    bad = me.post(url, {"text": text + "prose\n", "base_revision": now.revision}, **FETCH)
+    assert bad.status_code == 400 and "a list can only hold" in bad.json()["error"]
+    assert services.get_list(aaron, lst.id).revision == now.revision
+
+    sharing.share(aaron, lst, "avery", "read")
+    client.force_login(avery)
+    reader = client.get(url).content.decode()
+    assert "data-readonly" in reader and "base_revision" not in reader
+    assert client.post(url, {"text": text, "base_revision": now.revision}).status_code == 403
+
+
+def test_someone_elses_list_has_no_markdown_page(client, avery, groceries):
+    client.force_login(avery)
+    assert client.get(f"/l/{groceries.file.id}/markdown").status_code == 404
+
+
+def test_a_renamed_list_goes_by_its_title_everywhere(me, aaron, groceries):
+    file = groceries.file
+    text = "---\ntype: list\ntitle: Weekly shop\n---\n\n- [ ] Eggs\n"
+    services.write_list(aaron, file.id, text, base_revision=file.revision)
+    for url in ("/", "/lists/", "/search/?q=weekly"):
+        page = me.get(url, follow=True).content.decode()
+        assert "Weekly shop" in page, url
+
+
+def test_list_titles_fall_back_to_file_names(aaron, groceries, monkeypatch):
+    from apps.files import syncjournal
+
+    file = groceries.file
+
+    def down(keys):
+        raise OSError("storage is down")
+
+    monkeypatch.setattr(syncjournal, "_LIST_TITLES", {})
+    monkeypatch.setattr("apps.files.storage.LocalFileStore.get_many", lambda self, keys: down(keys))
+    assert syncjournal.list_titles([file]) == {file.pk: "Groceries"}

@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { linksOut, properties } from './panel';
+import { LinkResolver } from './links';
+import { linkContexts, linksOut, properties } from './panel';
 
 describe('properties', () => {
   it('reads the frontmatter people write, leaving out what shows elsewhere', () => {
@@ -29,5 +30,24 @@ describe('linksOut', () => {
       'Notes/Plan.md',
       'Notes/Run.md',
     ]);
+  });
+});
+
+describe('linkContexts', () => {
+  const resolver = new LinkResolver(['Notes/Plan.md', 'Notes/Run.md']);
+  const lines = (text: string) =>
+    linkContexts(text, 'Notes/Run.md', 'Notes/Plan.md', resolver);
+  it('gives the first two lines that link here, as they read', () => {
+    expect(
+      lines(
+        '# Run\n- [ ] **Read** [[plan#Week|the plan]] first\n[[Run]] only\n> See [[Plan]]\nand [[Plan]]\n',
+      ),
+    ).toEqual(['Read the plan first', 'See Plan']);
+    expect(lines('Nothing here')).toEqual([]);
+  });
+  it('trims a long line around the link', () => {
+    const [line] = lines(`${'a '.repeat(200)}[[Plan]]${' b'.repeat(200)}`);
+    expect(line).toMatch(/^…a .* Plan b .*…$/);
+    expect(line.length).toBeLessThan(203);
   });
 });

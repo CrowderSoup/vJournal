@@ -23,6 +23,7 @@ from django.db import transaction
 from . import permissions
 from .models import File, NoteMeta
 from .notes import note_title
+from .syncjournal import list_titles
 
 TODAY = "today"
 MAX_PINS = 50
@@ -53,6 +54,7 @@ def resolve(user) -> list[Pin]:
         )
     }
     titles = dict(NoteMeta.objects.filter(file_id__in=files.keys()).values_list("file_id", "frontmatter"))
+    lists = list_titles(f for f in files.values() if f.kind == File.Kind.LIST)
     pins = []
     for key in stored:
         if key == TODAY:
@@ -62,7 +64,7 @@ def resolve(user) -> list[Pin]:
         if file is None or not permissions.can_read(user, file):
             continue
         if file.kind == File.Kind.LIST:
-            title = file.name.removesuffix(".list")
+            title = lists[file.pk]
         else:
             title = note_title(file, titles.get(file.pk) or {})
         pins.append(Pin(key, file.kind, title, file))

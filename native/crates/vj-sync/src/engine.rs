@@ -578,6 +578,50 @@ impl Engine {
         }
         Ok(file.meta)
     }
+    /// Delete a file this person asked to delete (the caller has scanned, so
+    /// every file on disk is indexed). It's pushed by the next sync.
+    ///
+    /// Unlike a file that merely went missing, this one can't have been
+    /// renamed: its hash is cleared so the next scan never takes a new file
+    /// with the same bytes (two empty notes) for it, which would hand that
+    /// file this one's ID and the people it's shared with.
+    pub fn delete(&mut self, path: &str) -> Result<()> {
+        let file = self.index.by_path(path)?.context("unknown file")?;
+        let id = file.meta.id.to_string();
+        self.vault.remove(&file.meta.path)?;
+        self.index.forget_conflict(&file.meta.path)?;
+        self.scan()?;
+        if let Some(mut gone) = self.index.get(&id)? {
+            if gone.state == State::PendingDelete {
+                gone.local_hash.clear();
+                self.index.save(&gone)?;
+            }
+        }
+        Ok(())
+    }
+    /// Rename a file in the folder it's in (the caller has scanned, and
+    /// checked the name is free). The next sync moves the server's, which
+    /// keeps its ID, history and shares.
+    ///
+    /// The index is told here, not left to the scan: that goes by the text,
+    /// so it can't tell which of two empty notes was renamed, and it keeps
+    /// the old spelling when only the case changed.
+    pub fn rename(&mut self, path: &str, new: &str) -> Result<()> {
+        let mut file = self.index.by_path(path)?.context("unknown file")?;
+        let old = file.meta.path.clone();
+        let bytes = self.vault.read(&old)?.context("file disappeared; retry")?;
+        self.vault.rename(&old, new)?;
+        self.stamps.remove(&old);
+        file.meta.path = new.into();
+        if file.meta.revision == 0 {
+            file.base_path = new.into();
+        }
+        file.local_hash = hash(&bytes);
+        file.state = State::scanned(&file.meta, &file.base_path, &file.local_hash);
+        self.index.save_with_working(&file, &bytes)?;
+        self.index.move_conflict(&old, new)?;
+        self.scan()
+    }
     /// Never evict dirty/renamed bytes or selected folders. Recovery backups remain.
     pub fn evict(&mut self, path: &str) -> Result<()> {
         self.scan()?;

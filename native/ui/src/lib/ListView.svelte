@@ -4,6 +4,7 @@
   // a change is the new text, saved like any note. Items added here have no
   // ID until the server gives them one.
   import { onMount } from 'svelte';
+  import { pinAddBar } from '@vjournal/theme/page.ts';
   import {
     mountList,
     parse,
@@ -28,6 +29,7 @@
   } = $props();
 
   let element: HTMLDivElement;
+  let addBar: HTMLDivElement;
   let view: ListView | null = null;
   let problem = $state('');
   // The text the view last made, so its own echo isn't drawn twice.
@@ -60,9 +62,13 @@
         noteInfo: noteInfo ? (item) => noteInfo(item) : undefined,
         openNote: openNote ? (item, link) => openNote(item, link) : undefined,
       },
-      { readonly: readonly || problem !== '', localIds: true },
+      { readonly: readonly || problem !== '', addBar, localIds: true },
     );
-    return () => view?.destroy();
+    const unpin = pinAddBar(addBar);
+    return () => {
+      unpin();
+      view?.destroy();
+    };
   });
 
   $effect(() => {
@@ -77,6 +83,8 @@
 </script>
 
 {#if problem}<p class="error" role="alert">
-    This list has a line it can't show: {problem}. Fix it under Markdown.
+    This list has a line it can't show: {problem}. Fix it with Edit as Markdown,
+    in the ⋯ menu.
   </p>{/if}
 <div bind:this={element}></div>
+<div class="add-bar" bind:this={addBar}></div>

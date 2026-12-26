@@ -11,7 +11,7 @@ const data = document.getElementById("list-data");
 
 if (root && data) {
   let state = JSON.parse(data.textContent);
-  const title = document.querySelector("[data-title]");
+  const titles = document.querySelectorAll("[data-title]");
   const asDoc = (s) => ({ title: s.title, items: s.items, extra: [] });
 
   // Ops go one request at a time, in order, so answers can't cross.
@@ -37,13 +37,12 @@ if (root && data) {
     state = next;
     root.dataset.revision = String(next.revision);
     if (next.title) {
-      if (title) title.textContent = next.title;
+      titles.forEach((el) => (el.textContent = next.title));
       document.title = `${next.title} · vJournal`;
       document.querySelectorAll("form[data-autosave] input[name=title]").forEach((field) => {
         field.defaultValue = next.title;
         field.value = next.title;
       });
-      document.querySelectorAll(".topbar .sheet-title").forEach((el) => (el.textContent = next.title));
     }
     view.update(asDoc(next), { readonly: !next.can_edit });
   }
@@ -108,7 +107,7 @@ if (root && data) {
     return resp.status;
   };
 
-  // The list's name, in the ⋯ sheet: saved in the background, and when the
+  // The list's name, in its Rename sheet: saved in the background, and when the
   // sheet closes, as Enter does.
   document.addEventListener("submit", async (event) => {
     const form = event.target;
@@ -116,6 +115,7 @@ if (root && data) {
     event.preventDefault();
     if (form.classList.contains("busy")) return;
     form.classList.add("busy");
+    form.closest("[popover]")?.hidePopover();
     try {
       show(await post(new FormData(form)));
     } catch {
@@ -133,11 +133,11 @@ if (root && data) {
   document.addEventListener(
     "toggle",
     (event) => {
-      if (event.target.matches?.("details.sheet") && !event.target.open) saveName(event.target);
+      if (event.target.matches?.("dialog.sheet") && event.newState === "closed") saveName(event.target);
     },
     true,
   );
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "hidden") document.querySelectorAll("details.sheet[open]").forEach(saveName);
+    if (document.visibilityState === "hidden") document.querySelectorAll("dialog.sheet:popover-open").forEach(saveName);
   });
 }

@@ -1,11 +1,18 @@
-// The formatting toolbar, the same in both apps: along the top of the note
-// while you scroll it, and on a phone just above the keyboard while you
-// type. Its icons are the shared theme's (#i-bold and so on), which both
-// apps put on the page. Attach shows when the app can keep files
-// (host.upload).
+// The formatting toolbar, the same tools in both apps: along the top of the
+// note while you scroll it or, for a host that asks (`float`), over the foot
+// of the page only while you type. On a phone it's always just above the
+// keyboard while you type. Its icons are the shared theme's (#i-bold and so
+// on), which both apps put on the page. Attach shows when the app can keep
+// files (host.upload).
 
 import { type StateCommand } from '@codemirror/state';
-import { EditorView, showPanel, type Panel } from '@codemirror/view';
+import {
+  EditorView,
+  showPanel,
+  ViewPlugin,
+  type Panel,
+  type ViewUpdate,
+} from '@codemirror/view';
 
 import { noteHost } from './host';
 import { insertFiles } from './uploads';
@@ -90,6 +97,9 @@ export interface ToolbarOptions {
   /** What Link inserts: a [[note]] link (vJournal, the default) or a web
    * link, [text](address), for a host with no notes (vTodo). */
   links?: 'notes' | 'urls';
+  /** Float over the foot of the page while you type, rather than take a row
+   * at the top of the note. */
+  float?: boolean;
 }
 
 const WEB_LINK: Tool = { icon: 'link', label: 'Link', run: insertUrlLink };
@@ -99,10 +109,11 @@ function tools(options: ToolbarOptions): Tool[] {
   return TOOLS.map((tool) => (tool.run === insertLink ? WEB_LINK : tool));
 }
 
-const panelFor = (options: ToolbarOptions) => (view: EditorView) =>
-  panel(view, tools(options));
+const panelFor =
+  (options: ToolbarOptions) =>
+  (view: EditorView): Panel => ({ dom: bar(view, tools(options)), top: true });
 
-function panel(view: EditorView, list: Tool[]): Panel {
+function bar(view: EditorView, list: Tool[]): HTMLElement {
   const dom = document.createElement('div');
   dom.className = 'cm-toolbar';
   dom.setAttribute('role', 'toolbar');
@@ -130,17 +141,68 @@ function panel(view: EditorView, list: Tool[]): Panel {
       picker,
     );
   }
-  const stop = followKeyboard(view.dom);
-  return { dom, top: true, destroy: stop };
+  return dom;
 }
+
+/** The space kept between the line you're on and a floating toolbar. */
+const CLEAR = 16;
+
+// Over the foot of the page, not a CodeMirror panel: a panel's scroll margin
+// is measured from the editor's own edge, so one fixed to the bottom of the
+// screen counted nearly the whole screen as covered, and typing scrolled the
+// page about. This one covers its own height. (CodeMirror measures from the
+// visual viewport, so the keyboard is already allowed for.)
+const floating = (options: ToolbarOptions) =>
+  ViewPlugin.fromClass(
+    class {
+      dom: HTMLElement;
+      stop: () => void;
+      constructor(readonly view: EditorView) {
+        this.dom = document.createElement('div');
+        this.dom.className = 'cm-float';
+        this.dom.append(bar(view, tools(options)));
+        this.show();
+        view.dom.append(this.dom);
+        this.stop = followKeyboard(view.dom);
+      }
+      show() {
+        this.dom.hidden = !this.view.state.facet(EditorView.editable);
+      }
+      update(update: ViewUpdate) {
+        if (
+          update.startState.facet(EditorView.editable) !==
+          update.state.facet(EditorView.editable)
+        )
+          this.show();
+      }
+      destroy() {
+        this.stop();
+        this.dom.remove();
+      }
+    },
+    {
+      provide: (plugin) =>
+        EditorView.scrollMargins.of((view) => {
+          const dom = view.plugin(plugin)?.dom;
+          return dom && !dom.hidden
+            ? { bottom: dom.offsetHeight + CLEAR }
+            : null;
+        }),
+    },
+  );
+
+const touch = () =>
+  typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches;
 
 // The toolbar, for an editable note. A read-only note has none.
 export function toolbar(options: ToolbarOptions = {}) {
   const make = panelFor(options);
   return [
-    showPanel.compute([EditorView.editable], (state) =>
-      state.facet(EditorView.editable) ? make : null,
-    ),
+    options.float || touch()
+      ? floating(options)
+      : showPanel.compute([EditorView.editable], (state) =>
+          state.facet(EditorView.editable) ? make : null,
+        ),
 
     EditorView.updateListener.of((update) => {
       if (update.focusChanged)

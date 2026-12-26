@@ -16,6 +16,7 @@ replace the clock with a DB sequence.
 
 from __future__ import annotations
 
+import logging
 import unicodedata
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -209,6 +210,8 @@ class SyncTrackedModel(models.Model):
             return super().delete(*args, **kwargs)
 
 
+logger = logging.getLogger(__name__)
+
 # A revision's bytes never change, so a list's title per revision is cached
 # rather than read back from storage for every person it's reconciled for.
 _LIST_TITLES: dict[tuple, str] = {}
@@ -220,11 +223,39 @@ def _list_title(file, number):
 
     key = (file.id, number)
     if key not in _LIST_TITLES:
-        if len(_LIST_TITLES) >= 4096:
-            _LIST_TITLES.clear()
         raw = get_store().get(revision_key(file.id, number)).decode("utf-8")
-        _LIST_TITLES[key] = listfmt.parse(raw).title
+        _keep_list_title(key, listfmt.parse(raw).title)
     return _LIST_TITLES[key]
+
+
+def _keep_list_title(key, title):
+    if len(_LIST_TITLES) >= 4096:
+        _LIST_TITLES.clear()
+    _LIST_TITLES[key] = title
+
+
+def list_titles(files) -> dict:
+    """What each of these lists is called: the title in its text, which
+    Rename changes, as the native app shows it. Not its file name, which is
+    only what it was first called. {file id: title}"""
+    from . import listfmt
+    from .storage import get_store
+
+    files = list(files)
+    found = {f.pk: _LIST_TITLES.get((f.pk, f.revision)) for f in files}
+    unread = [f for f in files if found[f.pk] is None and f.revision and f.kind == "list"]
+    try:
+        texts = get_store().get_many([f.storage_key for f in unread])
+    except Exception:  # The sidebar is on every page: storage being down mustn't take them all.
+        logger.exception("Couldn't read list titles; showing file names")
+        texts = []
+    for f, raw in zip(unread, texts):
+        try:
+            found[f.pk] = listfmt.parse(raw.decode("utf-8")).title
+        except (UnicodeError, listfmt.ListFormatError):
+            continue  # Legacy invalid text: its file name, below.
+        _keep_list_title((f.pk, f.revision), found[f.pk])
+    return {f.pk: found[f.pk] or f.name.removesuffix(".list") for f in files}
 
 
 _UNKNOWN = object()

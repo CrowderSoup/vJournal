@@ -1,0 +1,11 @@
+{# The collections it's in. A file page adds the button to file it; a note's or a list's is in its menu. #}
+{% if collection_crumbs or with_add and filing %}<nav class="coll-crumbs" aria-label="Collections">
+  {% for cc in collection_crumbs %}
+    <a class="coll-crumb" href="{% url 'collection' cc.id %}{% if cc.section_key %}#section-{{ cc.section_key }}{% endif %}">
+      <span class="coll-dot" data-colour="{{ cc.colour }}" aria-hidden="true"></span>
+      <span>{{ cc.name }}</span>
+      {% if cc.section %}<span class="coll-crumb-sep">&rsaquo;</span><span>{{ cc.section }}</span>{% endif %}
+    </a>
+  {% endfor %}
+  {% if with_add and filing %}<button class="coll-crumb" type="button" popovertarget="filing"><svg class="i sm"><use href="#i-plus"/></svg><span>{% if filing.in %}Collections{% else %}Add to collection{% endif %}</span></button>{% endif %}
+</nav>{% endif %}

@@ -1,5 +1,4 @@
 {% extends "base.html" %}
 {% block title %}Editing {{ title }} · vJournal{% endblock %}
 {% block body_class %}editing{% endblock %}
-{% block topbar %}{% include "web/_editor_bar.html" %}{% endblock %}
-{% block content %}{% include "web/_editor_body.html" %}{% endblock %}
+{% block stage %}<div class="stage frame-main writing" id="main">{% include "web/_editor.html" %}</div>{% endblock %}

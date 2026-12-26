@@ -69,3 +69,24 @@ def test_another_devices_edits_show_up_live(open_as, aaron, groceries):
     expect(phone.get_by_role("checkbox", name="Bread")).to_be_visible()
     expect(laptop.get_by_role("checkbox", name="Bread")).to_be_visible()
     assert phone.js_errors == laptop.js_errors == []
+
+
+def test_editing_a_list_as_markdown_and_back(open_as, aaron, groceries):
+    page = open_list(open_as, aaron, groceries)
+    page.locator("[data-menu-button]").click()
+    page.get_by_role("link", name="Edit as Markdown").click()
+    page.locator(".cm-content").click()
+    page.keyboard.press("Control+End")
+    page.keyboard.type("not an item")
+    expect(page.locator("[data-save-problem]")).to_contain_text("It isn't a list as it stands")
+    # Going back would lose it: it stays, saying why.
+    page.locator(".as-markdown [data-back-to-list]").click()
+    expect(page.locator("[data-save-problem]")).to_be_visible()
+
+    page.locator(".cm-content").click()
+    page.keyboard.press("Control+a")
+    page.keyboard.insert_text("---\ntype: list\ntitle: Food\n---\n- [ ] Tea\n")
+    page.locator(".as-markdown [data-back-to-list]").click()
+    expect(page.get_by_role("checkbox", name="Tea")).to_be_visible()
+    assert items(aaron, groceries) == [("Tea", False)]
+    assert page.js_errors == []

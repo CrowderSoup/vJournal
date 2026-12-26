@@ -65,6 +65,9 @@ exercises this envelope.
 | `DELETE api/files/{uuid}` | `If-Match: "N"`, `X-VJ-Version: V` | 200 Document with `deleted:true`, unchanged content revision | same 409 Document; 403; 404; 428; 401 |
 | `PATCH api/files/{uuid}/tags` | `{"add":["Trip"],"remove":["beach"]}`, each at most 100 names | 200 FileMeta with the attachment or list's tags as stored. Adds and removes rather than a whole list, so two devices tagging at once both land; no precondition | 400 not lists of strings; 403 read-only; 404 unknown; 405 not PATCH; 410 deleted; 422 not an attachment or list, or not a tag; 401 |
 | `GET api/files/{uuid}/related` | none | 200 `{"files":[{"id":"uuid","path":"Notes/Run.md","title":"Run"}]}`: up to 5 notes close in meaning to this note, closest first, among those the caller can open, paths as synced. Empty when the server has no embedding model | 404 unknown or not a note; 403 access removed; 405 not GET; 401 |
+| `GET api/files/{uuid}/shares` | none | 200 `{"shares":[{"username":"avery","display_name":"Avery","role":"edit"}],"people":["avery"]}`: who a list of the caller's is shared with on its own, and everyone who has it, through its folders too | 403 not owner; 404 unknown or deleted; 422 not a list; 401 |
+| `POST api/files/{uuid}/shares` | `{"username":"avery","role":"edit"}` | 200 as GET. Sharing again changes the role | 403 not owner; 404; 422 not a list, unknown user/role; 401 |
+| `DELETE api/files/{uuid}/shares/{username}` | none | 200 as GET | 403 not owner; 404; 422 unknown user; 401 |
 | `GET api/files/{uuid}/revisions/{revision}` | none | Document with immutable raw revision bytes | 404 pruned/unknown revision; 403 currently revoked; 401 |
 | `POST api/devices` | `{"name":"laptop"}` | 200 Device `{"id":"uuid","name":"laptop"}` | 401; 422 invalid name |
 | `GET api/devices/{uuid}` | none | DeviceState (RETENTION.md) | 404 non-owned/unknown; 401 |

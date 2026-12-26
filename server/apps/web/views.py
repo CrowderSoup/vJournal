@@ -25,7 +25,7 @@ from django.db.models import Q
 from django.http import FileResponse, Http404, HttpResponse, JsonResponse
 from django.shortcuts import redirect, render
 from django.template.loader import render_to_string
-from django.urls import reverse
+from django.urls import Resolver404, resolve, reverse
 from django.utils import timezone
 from django.utils.html import escape, strip_tags
 from django.utils.safestring import mark_safe
@@ -39,9 +39,10 @@ from apps.files.models import Collection, File, Folder, Link, NoteMeta, Share, T
 from apps.files.notes import content_type_for, note_title
 from apps.files.paths import PathNotFound, display_path, folder_tag, in_share, resolve_folder, shared_folder_paths
 from apps.files.storage import get_store, revision_key
+from apps.files.syncjournal import list_titles
 
 from . import markdown, pwa
-from .context_processors import Shell
+from .context_processors import JUST_DELETED, Shell
 from .titles import DATED as _DATED
 from .titles import display_title, is_hidden
 
@@ -146,6 +147,7 @@ def lists_index(request):
     visible = [e for e in sharing.visible_files(request.user) if not is_hidden(e.path)]
     own = [e for e in visible if e.role == permissions.OWNER]
     shared = [e for e in visible if e.role != permissions.OWNER]
+    list_titles(e.file for e in visible)  # read together, for the template's list_title
     own.sort(key=lambda e: e.file.updated_at, reverse=True)
     shared.sort(key=lambda e: e.file.updated_at, reverse=True)
     return render(request, "web/lists.html", {"own": own, "shared": shared})
@@ -216,7 +218,41 @@ def create_folder(request):
 @login_required
 def list_detail(request, file_id):
     state = _get_list(request, file_id)
-    return render(request, "web/list.html", _list_context(request, state))
+    context = _list_context(request, state)
+    context["backlinks"] = _list_backlinks(request.user, state.file, context["path"])
+    context["back"] = _back(request, *_home_of(context["path"], "lists", "Lists"))
+    return render(request, "web/list.html", context)
+
+
+@login_required
+def list_markdown(request, file_id):
+    """A list as the text it's kept in: "Edit as Markdown", or for a reader
+    "Show the Markdown". The same page and editor as a note's, and it saves
+    itself the same way (static/web/app.js). Text that isn't a list yet, or a
+    list that changed meanwhile, is refused with why, and stays in the editor."""
+    state = _get_list(request, file_id)
+    if request.method == "POST":
+        try:
+            base = int(request.POST.get("base_revision", ""))
+        except ValueError:
+            base = -1
+        try:
+            saved = services.write_list(request.user, file_id, request.POST.get("text", ""), base_revision=base)
+        except services.Conflict:
+            return JsonResponse(
+                {"error": "This list changed somewhere else while you were editing it.", "changed": True}, status=409
+            )
+        except listfmt.ListFormatError as exc:
+            return JsonResponse({"error": f"It isn't a list as it stands: {exc}."}, status=400)
+        answer = HttpResponse(status=204)
+        answer["X-Revision"] = str(saved.revision)
+        return answer
+    context = _list_context(request, state)
+    context["backlinks"] = _list_backlinks(request.user, state.file, context["path"])
+    context["back"] = _back(request, *_home_of(context["path"], "lists", "Lists"))
+    context["markdown"] = True
+    context["text"] = get_store().get(state.file.storage_key).decode("utf-8", errors="replace")
+    return render(request, "web/list.html", context)
 
 
 @login_required
@@ -283,13 +319,9 @@ def _item_note(request, file_id):
 @login_required
 @require_POST
 def delete_list(request, file_id):
-    """Two posts: the first asks, the second (confirm=yes) deletes."""
+    """One tap, and an Undo on the page you land on: nothing is lost, it's
+    in Recently deleted too."""
     state = _get_list(request, file_id)
-    if state.file.owner_id != request.user.pk:
-        messages.error(request, "only the owner can delete a list")
-        return redirect("list", file_id=file_id)
-    if request.POST.get("confirm") != "yes":
-        return render(request, "web/delete.html", _list_context(request, state))
     try:
         services.delete_list(request.user, file_id)
     except File.DoesNotExist:
@@ -297,8 +329,13 @@ def delete_list(request, file_id):
     except PermissionDenied as exc:
         messages.error(request, _message(exc))
         return redirect("list", file_id=file_id)
-    messages.success(request, "List deleted.")
-    return redirect("lists")
+    _offer_undo(request, state.doc.title, "restore-list", file_id)
+    return redirect(_local_next(request, request.POST.get("next"), reverse("lists")))
+
+
+def _offer_undo(request, name: str, restore: str, file_id) -> None:
+    """The next page says it's deleted, with Undo (templates/web/_undo.html)."""
+    request.session[JUST_DELETED] = {"name": name, "restore_url": reverse(restore, args=[file_id])}
 
 
 @login_required
@@ -421,7 +458,8 @@ def restore_list(request, file_id):
     except ValidationError as exc:
         messages.error(request, _message(exc))
         return redirect("deleted")
-    messages.success(request, "List restored.")
+    if not request.POST.get("undo"):
+        messages.success(request, "List restored.")
     return redirect("list", file_id=state.file.id)
 
 
@@ -497,7 +535,7 @@ def share_page(request, kind, target_id):
         shown_path = target.name
         back_url = reverse("collection", args=[target.id])
     elif kind == "list":
-        shown_path = display_path(request.user, target)
+        shown_path = list_titles([target])[target.pk]
         back_url = reverse("list", args=[target.id])
     else:
         shown_path = display_path(request.user, target)
@@ -598,8 +636,10 @@ def _search_results(user, *, query: str, tag: str, folder: str, kind: str, chang
     if kind not in ("notes", "files") and not tag:  # lists have no tags
         words = query.casefold().split()
         prefix = folder.casefold()
-        for entry in sharing.visible_files(user):
-            name = entry.file.name.removesuffix(".list")
+        visible = sharing.visible_files(user)
+        names = list_titles(e.file for e in visible)
+        for entry in visible:
+            name = names[entry.file.id]
             if is_hidden(entry.path) or not all(w in name.casefold() for w in words):
                 continue
             if prefix and not entry.path.casefold().startswith(prefix + "/"):
@@ -612,7 +652,7 @@ def _search_results(user, *, query: str, tag: str, folder: str, kind: str, chang
             {
                 "kind": "list",
                 "url": reverse("list", args=[e.file.id]),
-                "title": e.file.name.removesuffix(".list"),
+                "title": names[e.file.id],
                 "owner": _owner_of(e),
                 "updated_at": e.file.updated_at,
                 "counts": counts.get(e.file.id),
@@ -1144,15 +1184,15 @@ def _file_label(file: File) -> str:
     if file.kind == File.Kind.NOTE:
         meta = NoteMeta.objects.filter(file=file).values_list("frontmatter", flat=True).first() or {}
         return note_title(file, meta)
-    return file.name.removesuffix(".list")
+    return list_titles([file])[file.pk]
 
 
-def _local_next(request, raw: str | None) -> str:
+def _local_next(request, raw: str | None, default: str = "") -> str:
     from django.utils.http import url_has_allowed_host_and_scheme
 
     if raw and url_has_allowed_host_and_scheme(raw, allowed_hosts={request.get_host()}, require_https=request.is_secure()):
         return raw
-    return reverse("inbox")
+    return default or reverse("inbox")
 
 
 @login_required
@@ -1303,13 +1343,14 @@ def shared(request):
     )
     # Every shared folder's path at once, not two queries a folder.
     folder_paths = shared_folder_paths(user, [s.folder for s in shares if s.folder_id])
+    lists = list_titles(s.file for s in shares if s.file_id and s.file.kind == File.Kind.LIST)
     for share in shares:
         target = share.target
         row = by_target.get(target.pk)
         if row is None:
             if share.file_id:
                 kind = target.kind
-                name = target.name.removesuffix(".list") if kind == File.Kind.LIST else target.name.removesuffix(".md")
+                name = lists[target.pk] if kind == File.Kind.LIST else target.name.removesuffix(".md")
                 url = reverse("list" if kind == File.Kind.LIST else "note", args=[target.id])
             else:
                 path = folder_paths.get(target.pk) or display_path(user, target)
@@ -1438,12 +1479,7 @@ def note_detail(request, file_id):
     frontmatter = meta.frontmatter if meta else {}
     title = display_title(entry.path, note_title(file, frontmatter))
     html = _render_note(vault, entry, text, title)
-    folder = entry.path.rpartition("/")[0]
-    backlinks = reading.backlinks_in(vault, entry)
-    for source in backlinks["backlinks"]:
-        source["title"] = display_title(source["path"], source["title"])
-        for link in source["links"]:
-            link["context"] = " ".join(note_search.plain_text(link["context"]).split())
+    backlinks = _backlinks(vault, entry)
     seen: set = set()
     targets = []
     for link in file.links_out.all():
@@ -1473,18 +1509,16 @@ def note_detail(request, file_id):
             "entry": entry,
             "title": title,
             "html": html,
-            "outline": _outline(html),
             "properties": [(k, _property(v)) for k, v in frontmatter.items() if k not in ("title", "tags", "tag", "aliases")],
             "tags": [n for n, _ in note_tags],
             "collection_crumbs": collection_crumbs,
             "filing": _filing(request, file, collection_crumbs),
             "backlinks": backlinks,
             "links_out": links_out,
-            "back_url": _shared_url(folder) if _in_shared(entry.path) else reverse("notes"),
-            "crumbs": [(name, _shared_url(path)) for name, path in _crumbs(folder)] if _in_shared(entry.path) else [],
+            "back": _back(request, *_home_of(entry.path, "notes", "Notes")),
             "can_edit": entry.role in (permissions.OWNER, permissions.EDIT),
             "is_owner": entry.role == permissions.OWNER,
-            "path_without_md": entry.path.removesuffix(".md"),
+            "name": entry.file.name.removesuffix(".md"),
             "from_list": _from_list(request.user, file),
             "pinned": pins.is_pinned(request.user, file.id),
             # The page is the editor (app.js mounts it over the rendered
@@ -1494,6 +1528,70 @@ def note_detail(request, file_id):
             "title_in_text": _opens_with_title(text, title),
         },
     )
+
+
+def _backlinks(vault, entry) -> dict:
+    """The notes that link here, for "Linked from" in Links and details."""
+    backlinks = reading.backlinks_in(vault, entry)
+    for source in backlinks["backlinks"]:
+        source["title"] = display_title(source["path"], source["title"])
+        for link in source["links"]:
+            link["context"] = " ".join(note_search.plain_text(link["context"]).split())
+    return backlinks
+
+
+def _list_backlinks(user, file, path: str) -> dict:
+    """The same for a list. Reads only the notes that link to it, not the
+    vault: the list page is opened often, and quickly."""
+    sources = File.objects.filter(links_out__target=file, deleted_at__isnull=True).distinct()
+    entries = {
+        source.id: sharing.Entry(file=source, path=display_path(user, source), role=permissions.file_role(user, source))
+        for source in sources
+        if permissions.can_read(user, source)
+    }
+    here = sharing.Entry(file=file, path=path, role=permissions.file_role(user, file))
+    return _backlinks(reading.Vault(entries), here)
+
+
+def _home_of(path: str, page: str, label: str) -> tuple[str, str]:
+    """Where a file is found when nothing says where you came from: its
+    shared folder, or your notes or lists."""
+    if not _in_shared(path):
+        return reverse(page), label
+    folder = path.rpartition("/")[0]
+    return _shared_url(folder), folder.rpartition("/")[2]
+
+
+_BACK_LABELS = {"home": "Home", "inbox": "Inbox", "notes": "Notes", "lists": "Lists", "shared": "Shared", "tags": "Tags"}
+
+
+def _back(request, url: str, label: str) -> dict:
+    """Back, by name, as in the native app: the page of ours this one was
+    opened from, or else `url`. app.js goes back in history when it's that
+    page, so it's left where it was."""
+    default = {"url": url, "label": label}
+    came_from = urllib.parse.urlsplit(request.headers.get("Referer", ""))
+    if came_from.netloc != request.get_host() or came_from.path == request.path:
+        return default
+    try:
+        match = resolve(came_from.path)
+    except Resolver404:
+        return default
+    query = urllib.parse.parse_qs(came_from.query)
+    name = _BACK_LABELS.get(match.url_name)
+    if match.url_name == "search":
+        name = f"#{query['tag'][0]}" if query.get("tag") else "Search"
+    elif match.url_name == "shared" and query.get("path"):
+        name = query["path"][0].rpartition("/")[2]
+    elif match.url_name == "collection":
+        coll = Collection.objects.filter(pk=match.kwargs["collection_id"]).first()
+        name = coll.name if coll and permissions.collection_role(request.user, coll) else None
+    elif match.url_name in ("note", "list", "file"):
+        file = File.objects.filter(pk=match.kwargs["file_id"], deleted_at__isnull=True).first()
+        name = _file_label(file) if file and permissions.can_read(request.user, file) else None
+    if not name:
+        return default
+    return {"url": came_from.path + (f"?{came_from.query}" if came_from.query else ""), "label": name}
 
 
 def _from_list(user, note):
@@ -1667,13 +1765,19 @@ def create_note(request):
 @login_required
 @require_POST
 def note_move(request, file_id):
+    """Rename: a name keeps the note where it is; a path moves it."""
     entry = _editable_note(request, file_id)
+    path = request.POST.get("path", "").strip()
+    if path and "/" not in path and _in_shared(entry.path):
+        path = f"{entry.path.rpartition('/')[0]}/{path}"
     try:
-        state = editing.move_note(request.user, entry.file.id, request.POST.get("path", ""))
+        state = editing.move_note(request.user, entry.file.id, path)
     except (ValidationError, PermissionDenied) as exc:
         messages.error(request, _message(exc))
     else:
-        messages.success(request, f"Moved to {state.path.removesuffix('.md')}.")
+        moved = state.path.rpartition("/")[0] != entry.path.rpartition("/")[0]
+        now = (state.path if moved else state.file.name).removesuffix(".md")
+        messages.success(request, f"{'Moved' if moved else 'Renamed'} to {now}.")
     return redirect("note", file_id=entry.file.id)
 
 
@@ -1681,14 +1785,20 @@ def note_move(request, file_id):
 @require_POST
 def note_delete(request, file_id):
     entry = _editable_note(request, file_id)
-    folder = entry.path.rpartition("/")[0]
+    meta = NoteMeta.objects.filter(file=entry.file).first()
+    name = display_title(entry.path, note_title(entry.file, meta.frontmatter if meta else {}))
+    base = request.POST.get("base_revision")
+    if base and base != str(entry.file.revision):
+        # The page hadn't seen the latest: never delete words unseen.
+        messages.error(request, f"“{name}” changed somewhere else, so it was kept.")
+        return redirect("note", file_id=entry.file.id)
     try:
         editing.delete_note(request.user, entry.file.id)
     except PermissionDenied as exc:
         messages.error(request, _message(exc))
         return redirect("note", file_id=entry.file.id)
-    messages.success(request, "Note deleted. Find it in Recently deleted to bring it back.")
-    return redirect(_shared_url(folder) if _in_shared(entry.path) else reverse("notes"))
+    _offer_undo(request, name, "restore-note", entry.file.id)
+    return redirect(_local_next(request, request.POST.get("next"), _home_of(entry.path, "notes", "Notes")[0]))
 
 
 @login_required
@@ -1701,7 +1811,8 @@ def restore_note(request, file_id):
     except ValidationError as exc:
         messages.error(request, _message(exc))
         return redirect("deleted")
-    messages.success(request, "Note restored.")
+    if not request.POST.get("undo"):
+        messages.success(request, "Note restored.")
     return redirect("note", file_id=state.file.id)
 
 
@@ -1853,7 +1964,7 @@ def file_page(request, file_id):
             if entry.role == permissions.OWNER
             else [],
             "existing_tag_keys": sorted(stored_keys),
-            "back_url": _shared_url(entry.path.rpartition("/")[0]) if _in_shared(entry.path) else reverse("notes"),
+            "back": _back(request, *_home_of(entry.path, "notes", "Notes")),
         },
     )
 
@@ -1878,7 +1989,6 @@ def attachment(request, file_id):
     return response
 
 
-_HEADING = re.compile(r'<h([1-4]) id="([^"]+)">(.*?)</h\1>', re.S)
 
 
 _LEADING_H1 = re.compile(r'^\s*<h1 id="[^"]*">(.*?)</h1>\n?', re.S)
@@ -1932,21 +2042,6 @@ def _without_title_heading(html: str, title: str):
     if m and unescape(strip_tags(m.group(1))).strip().casefold() == title.strip().casefold():
         return html[m.end() :]
     return html
-
-
-def _outline(html: str) -> list[dict]:
-    """The note's headings, for "On this page"."""
-    items = []
-    for level, anchor, inner in _HEADING.findall(html):
-        text = strip_tags(inner).strip()
-        if text:
-            items.append({"level": int(level), "id": anchor, "text": unescape(text)})
-    if len(items) < 2:
-        return []
-    top = min(i["level"] for i in items)
-    for i in items:
-        i["depth"] = min(i["level"] - top, 2)
-    return items
 
 
 def _crumbs(folder: str) -> list[tuple[str, str]]:
@@ -2020,12 +2115,7 @@ def _shared_with(user, file) -> str:
     """Who else has this list, for the line under its title (owner only)."""
     if file.owner_id != user.pk:
         return ""
-    names = {s.user.username for s in sharing.shares_of(user, file)}
-    folder = file.folder
-    while folder is not None:
-        names |= {s.user.username for s in sharing.shares_of(user, folder)}
-        folder = folder.parent
-    return ", ".join(sorted(names))
+    return ", ".join(sharing.people_with(user, file))
 
 
 # A pasted list: "- milk", "* [ ] eggs", "1. bread". The marker isn't the item.

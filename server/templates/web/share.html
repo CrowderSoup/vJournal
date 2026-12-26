@@ -10,7 +10,7 @@
 {% endblock %}
 {% block content %}
   <div class="page-head">
-    <h1>{{ path|stripsuffix:".list" }}</h1>
+    <h1>{{ path }}</h1>
     <p class="muted">{% if kind == "collection" %}A collection (#{{ target.tag }}). Every note, list and file with this tag is shared, including ones tagged later.{% elif kind == "folder" %}A folder. Everything in it is shared, including lists added later.{% else %}A list.{% endif %}</p>
   </div>
 

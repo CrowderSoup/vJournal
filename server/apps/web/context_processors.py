@@ -12,12 +12,17 @@ from apps.files import collections, permissions, pins, sharing
 from apps.files.models import File, NoteMeta
 from apps.files.notes import note_title
 from apps.files.paths import SHARED_ROOT
+from apps.files.syncjournal import list_titles
 from apps.web.titles import display_title, is_hidden
 
 # Recent notes and lists, and what's shared, in the sidebar. Twelve rows a
 # section is as much as a phone's Browse sheet shows without becoming a long
 # list.
 SIDEBAR_CAP = 12
+
+
+# In the session after a delete, until the next page shows its Undo.
+JUST_DELETED = "just_deleted"
 
 
 @dataclass
@@ -45,6 +50,11 @@ class Shell:
     def __init__(self, request):
         self.request = request
         self.user = request.user
+
+    @cached_property
+    def just_deleted(self) -> dict | None:
+        """The note or list just deleted, once, for its Undo."""
+        return self.request.session.pop(JUST_DELETED, None)
 
     @cached_property
     def _shared_visible(self) -> list[sharing.Entry]:
@@ -76,11 +86,12 @@ class Shell:
         titles = {}
         if note_ids:
             titles = dict(NoteMeta.objects.filter(file_id__in=note_ids).values_list("file_id", "frontmatter"))
+        lists = list_titles(e.file for e in shown if e.file.kind == File.Kind.LIST)
         items = []
         for entry in shown:
             url = _url(entry)
             if entry.file.kind == File.Kind.LIST:
-                name = entry.file.name.removesuffix(".list")
+                name = lists[entry.file.id]
             else:
                 name = display_title(entry.path, note_title(entry.file, titles.get(entry.file.id) or {}))
             theirs = entry.file.owner_id != self.user.pk
@@ -89,7 +100,7 @@ class Shell:
                     name=name,
                     url=url,
                     meta=entry.file.owner.username if theirs else "",
-                    current=self.request.path == url,
+                    current=self.request.path in (url, url + "markdown"),
                     kind=entry.file.kind,
                 )
             )
@@ -163,7 +174,7 @@ class Shell:
                 continue
             url = f"/l/{pin.file.id}/" if pin.kind == File.Kind.LIST else f"/n/{pin.file.id}/"
             name = pin.title if pin.kind == File.Kind.LIST else display_title(pin.file.name, pin.title)
-            items.append(NavItem(name=name, url=url, kind=pin.kind, current=self.request.path == url))
+            items.append(NavItem(name=name, url=url, kind=pin.kind, current=self.request.path in (url, url + "markdown")))
         return items
 
     @cached_property

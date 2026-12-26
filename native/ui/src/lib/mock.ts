@@ -2,6 +2,7 @@ import { extractNoteTagNames } from './collections';
 import type {
   Call,
   Collection,
+  CollectionShare,
   DaemonEvent,
   Entry,
   Note,
@@ -10,7 +11,11 @@ import type {
   Status,
 } from './types';
 // tags: an attachment's stored tags (FileTags).
-type Demo = Entry & { content: string; tags?: string[] };
+type Demo = Entry & {
+  content: string;
+  tags?: string[];
+  shares?: CollectionShare[];
+};
 const seeds: Demo[] = [
   {
     id: '00000000-0000-4000-8000-000000000001',
@@ -235,7 +240,7 @@ export function createMock() {
           break;
         case 'files':
           result = [...files.values()].map(
-            ({ content: _, tags: __, ...entry }) => entry,
+            ({ content: _, tags: __, shares: ___, ...entry }) => entry,
           );
           break;
         case 'conflicts':
@@ -485,6 +490,64 @@ export function createMock() {
           cursor++;
           emit({ type: 'file_changed', path: file.path });
           result = await open(file.path);
+          break;
+        }
+        case 'delete_note': {
+          const { path, if_hash } = call.params;
+          const file = get(path);
+          if (file.role !== 'owner')
+            throw new Error('403: only its owner can delete it');
+          if (!file.local || if_hash !== (await hash(file.content)))
+            throw new Error('409: note changed; re-read before deleting');
+          files.delete(path);
+          cursor++;
+          emit({ type: 'file_changed', path });
+          result = { deleted: true };
+          break;
+        }
+        case 'rename_note': {
+          const file = get(call.params.path);
+          if (file.role !== 'owner')
+            throw new Error('403: only its owner can rename it');
+          const stem = call.params.name.trim().replace(/\.md$/i, '');
+          if (!stem || /[/\\:*?"<>|]/.test(stem) || stem.startsWith('.'))
+            throw new Error("422: that name can't be used");
+          const folder = file.path.split('/').slice(0, -1).join('/');
+          let path = `${folder}/${stem}.md`;
+          for (let n = 2; files.has(path) && path !== file.path; n++)
+            path = `${folder}/${stem} ${n}.md`;
+          const old = file.path;
+          files.delete(old);
+          file.path = path;
+          if (!/^title:/m.test(file.content)) file.title = stem;
+          files.set(path, file);
+          cursor++;
+          emit({ type: 'file_changed', path: old });
+          result = await open(path);
+          break;
+        }
+        case 'file_shares':
+        case 'share_file':
+        case 'unshare_file': {
+          const file = get(call.params.path);
+          if (file.kind !== 'list' || file.role !== 'owner')
+            throw new Error('403: only its owner can share it');
+          let shares = file.shares ?? [];
+          if (call.method !== 'file_shares') {
+            const username = call.params.username.trim();
+            shares = shares.filter((s) => s.username !== username);
+            if (call.method === 'share_file')
+              shares = [
+                ...shares,
+                {
+                  username,
+                  display_name: username,
+                  role: call.params.role as Role,
+                },
+              ];
+          }
+          file.shares = shares;
+          result = { shares, people: shares.map((s) => s.username) };
           break;
         }
         case 'write_note': {

@@ -132,6 +132,11 @@
   cursor: pointer;
 }
 
+/* The native app's are buttons, which would only be as wide as their name. */
+button.frame-link {
+  width: 100%;
+}
+
 .frame-link .i {
   flex: none;
   color: var(--ink-soft);

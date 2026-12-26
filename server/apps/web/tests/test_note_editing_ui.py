@@ -2,7 +2,7 @@
 
 import pytest
 
-from apps.files import editing, notes, sharing
+from apps.files import editing, notes, services, sharing
 from apps.files.models import File, Folder
 from apps.files.storage import get_store
 from apps.users.models import User
@@ -38,7 +38,7 @@ def text(file):
 
 def test_the_note_page_offers_edit_to_editors_only(me, client, aaron, avery, plan):
     page = me.get(f"/n/{plan.id}/").content.decode()
-    assert f"/n/{plan.id}/edit" in page and "Delete note" in page and "Rename or move" in page
+    assert f"/n/{plan.id}/edit" in page and "Delete note" in page and "Rename…" in page
     sharing.share(aaron, plan.folder, "avery", "read")
     client.force_login(avery)
     page = client.get(f"/n/{plan.id}/").content.decode()
@@ -156,7 +156,7 @@ def test_move_and_delete_and_restore(me, plan):
     resp = me.post(f"/n/{plan.id}/move", {"path": "Archive/Old plan"}, follow=True)
     assert "Folders are only for sharing" in resp.content.decode()
     resp = me.post(f"/n/{plan.id}/move", {"path": "Old plan"}, follow=True)
-    assert "Moved to Old plan" in resp.content.decode()
+    assert "Renamed to Old plan" in resp.content.decode()
     plan.refresh_from_db()
     assert plan.path == "Old plan.md"
 
@@ -167,11 +167,49 @@ def test_move_and_delete_and_restore(me, plan):
     assert me.post(f"/n/{plan.id}/restore")["Location"] == f"/n/{plan.id}/"
 
 
+def test_a_deleted_note_offers_undo_where_you_came_from(me, plan):
+    page = me.get(f"/n/{plan.id}/", HTTP_REFERER="http://testserver/search/?tag=garden").content.decode()
+    assert 'aria-label="Back to #garden"' in page and 'name="next" value="/search/?tag=garden"' in page
+    gone = me.post(f"/n/{plan.id}/delete", {"base_revision": "1", "next": "/search/?tag=garden"}, follow=True)
+    assert gone.redirect_chain[-1][0] == "/search/?tag=garden"
+    assert "“Plan” deleted" in gone.content.decode()
+    me.post(f"/n/{plan.id}/restore", {"undo": "1"})
+    plan.refresh_from_db()
+    assert plan.deleted_at is None
+    # Never off this site.
+    assert me.post(f"/n/{plan.id}/delete", {"next": "https://evil.example/"})["Location"].startswith("/")
+
+
+def test_a_note_that_changed_since_is_not_deleted_unseen(me, aaron, plan):
+    editing.append_to_note(aaron, plan.id, "- added by an agent")
+    page = me.post(f"/n/{plan.id}/delete", {"base_revision": "1"}, follow=True).content.decode()
+    assert "changed somewhere else, so it was kept" in page
+    plan.refresh_from_db()
+    assert plan.deleted_at is None
+
+
+def test_back_says_where_it_goes(me, aaron, avery, plan):
+    def back(referer):
+        page = me.get(f"/n/{plan.id}/", HTTP_REFERER=referer).content.decode()
+        return page.split('class="notebar-back" href="')[1].split('"')[0], page.split('Back to ')[1].split('"')[0]
+
+    lst = services.create_list(aaron, "Seeds").file
+    secret = services.create_list(avery, "Surprise party").file
+    assert back("http://testserver/") == ("/", "Home")
+    assert back("http://testserver/inbox/") == ("/inbox/", "Inbox")
+    assert back(f"http://testserver/l/{lst.id}/") == (f"/l/{lst.id}/", "Seeds")
+    default = back("")
+    assert default[1] == "Notes"
+    # Another site, this page itself, or something that isn't yours to name.
+    for other in ("https://evil.example/inbox/", f"http://testserver/n/{plan.id}/", f"http://testserver/l/{secret.id}/"):
+        assert back(other) == default
+
+
 def test_only_owners_move_or_delete(client, aaron, avery, plan):
     sharing.share(aaron, plan.folder, "avery", "edit")
     client.force_login(avery)
     page = client.get(f"/n/{plan.id}/").content.decode()
-    assert "Delete note" not in page and "Rename or move" not in page
+    assert "Delete note" not in page and "Rename…" not in page
     client.post(f"/n/{plan.id}/delete")
     plan.refresh_from_db()
     assert plan.deleted_at is None
@@ -188,3 +226,16 @@ def test_the_editor_uses_the_notes_title(me, aaron):
     assert "Editing The garden" in page and "my.md.notes" not in page.split("<textarea", 1)[0]
     me.post(f"/n/{made.file.id}/delete")
     assert "my.md.notes" in me.get("/deleted").content.decode()
+
+
+def test_renaming_a_note_in_a_shared_folder_leaves_it_there(me, aaron, avery):
+    sharing.create_folder(aaron, "Trips", usernames=["avery"])
+    note = editing.create_note(aaron, "Shared/aaron/Trips/Plan", "").file
+    assert 'name="path" value="Plan"' in me.get(f"/n/{note.id}/").content.decode()
+    me.post(f"/n/{note.id}/move", {"path": "Route"})
+    note.refresh_from_db()
+    assert (note.name, note.folder.name) == ("Route.md", "Trips")
+    # A path still moves it.
+    me.post(f"/n/{note.id}/move", {"path": "Notes/Route"})
+    note.refresh_from_db()
+    assert note.folder is None

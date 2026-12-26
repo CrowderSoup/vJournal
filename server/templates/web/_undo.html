@@ -1,0 +1,5 @@
+{# A note or list just deleted, and its Undo, as in the native app. sheet.js takes it away after a few seconds. #}
+{% with gone=shell.just_deleted %}{% if gone %}<div class="toast" role="status" data-toast>
+  <span>“{{ gone.name }}” deleted</span>
+  <form method="post" action="{{ gone.restore_url }}">{% csrf_token %}<input type="hidden" name="undo" value="1"><button type="submit">Undo</button></form>
+</div>{% endif %}{% endwith %}

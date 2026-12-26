@@ -37,7 +37,7 @@
         <div class="frame-settings-row-copy">
           <div class="frame-settings-row-label">
             <svg class="i sm" aria-hidden="true"><use href="#i-list"/></svg>
-            <span>{{ file.name|stripsuffix:".list" }}</span>
+            <span>{{ file|list_title }}</span>
             <span class="frame-settings-pill frame-settings-pill-teal">List</span>
           </div>
           <p class="frame-settings-row-desc">{% if file.folder %}{{ file.folder.path }} · {% endif %}Deleted {{ file.deleted_at|changed:"mid" }}</p>

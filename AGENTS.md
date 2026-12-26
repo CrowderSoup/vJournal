@@ -12,7 +12,9 @@
   an edit is kept (the web posts ops, native saves the text). Never draw or
   edit a list in one app's own code.
 - `packages/theme/`: the fonts, colours, editor styling, icons and logo both
-  apps share. A colour, a font or an icon changes there, never in one app.
+  apps share, and the page of an open note, list or file (`page.css`, `page.ts`:
+  its bar, ⋯ menu, writing surface, Undo). A colour, a font, an icon or that
+  page changes there, never in one app.
 
 JavaScript is one npm workspace: `npm ci` at the root, then
 `npm -w @vjournal/editor test`, `npm -w @vjournal/list test`, `npm -w vj-ui test`.

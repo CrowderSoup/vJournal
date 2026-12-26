@@ -32,8 +32,6 @@ const theme = EditorView.theme({
   },
   ".cm-content": {
     caretColor: "var(--teal)",
-    padding: "22px 20px 48px",
-    minHeight: "calc(100dvh - 150px)",
   },
   ".cm-line": { padding: "0" },
   ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--teal)" },
@@ -115,20 +113,14 @@ function host(textarea) {
   };
 }
 
-// On the note page the editor sits in the paper, which has its own padding.
-const bare = EditorView.theme({
-  ".cm-content": { padding: "4px 0 48px", minHeight: "40vh" },
-});
-
-function extensions(textarea, { readonly = false, inline = false } = {}) {
+function extensions(textarea, { readonly = false } = {}) {
   return [
-    ...(inline ? [bare] : []),
     EditorState.readOnly.of(readonly),
     EditorView.editable.of(!readonly),
     journalMarkdown(),
     livePreview({ remoteImages: true }),
     hostedEditor(host(textarea)),
-    toolbar(),
+    toolbar({ float: true }),
     history(),
     drawSelection(),
     dropCursor(),
@@ -162,7 +154,6 @@ function extensions(textarea, { readonly = false, inline = false } = {}) {
 }
 
 // options.readonly: someone who can only read the note (links still open).
-// options.inline: on the note page, inside its paper.
 export function mount(textarea, options = {}) {
   const host = document.createElement("div");
   host.className = "editor-live";

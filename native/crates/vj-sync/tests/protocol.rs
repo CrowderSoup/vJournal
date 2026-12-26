@@ -159,6 +159,41 @@ async fn local_delete_pushes_tombstone() {
     assert!(h.server.document(doc.meta.id).meta.deleted);
 }
 #[tokio::test]
+async fn a_deleted_note_is_not_mistaken_for_a_new_one_with_the_same_text() {
+    let h = Harness::new().await;
+    let doc = h.server.seed("Notes/Old.md", Kind::Note, b"");
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    e.sync_once().await.unwrap();
+    e.delete("Notes/Old.md").unwrap();
+    // Another blank note, before the delete has reached the server.
+    fs::write(d.path().join("Notes/New.md"), b"").unwrap();
+    e.sync_once().await.unwrap();
+    let old = h.server.document(doc.meta.id);
+    assert!(old.meta.deleted);
+    assert_eq!(old.meta.path, "Notes/Old.md");
+    assert_ne!(
+        e.index.by_path("Notes/New.md").unwrap().unwrap().meta.id,
+        doc.meta.id
+    );
+}
+#[tokio::test]
+async fn a_deleted_conflict_copy_is_no_longer_a_conflict() {
+    let h = Harness::new().await;
+    h.server.seed("Notes/Copy.md", Kind::Note, b"mine\n");
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    e.sync_once().await.unwrap();
+    e.index
+        .record_conflict("Notes/Copy.md", "original")
+        .unwrap();
+    assert_eq!(e.index.conflicts().unwrap().len(), 1);
+    e.delete("Notes/Copy.md").unwrap();
+    assert!(e.index.conflicts().unwrap().is_empty());
+    e.sync_once().await.unwrap();
+    assert!(e.index.conflicts().unwrap().is_empty());
+}
+#[tokio::test]
 async fn read_only_delete_recreate_is_preserved_and_reverted() {
     let h = Harness::new().await;
     let doc = h
@@ -222,6 +257,30 @@ async fn local_move_uses_same_id() {
     e.sync_once().await.unwrap();
     assert_eq!(h.server.document(doc.meta.id).meta.path, "Notes/Renamed.md");
     assert_eq!(h.server.documents().len(), 1);
+}
+#[tokio::test]
+async fn a_rename_keeps_the_id_even_when_only_the_case_changes() {
+    let h = Harness::new().await;
+    let doc = h.server.seed("Notes/Note.md", Kind::Note, b"");
+    h.server.seed("Notes/Other.md", Kind::Note, b"");
+    let d = TempDir::new().unwrap();
+    let mut e = h.engine(&d);
+    e.sync_once().await.unwrap();
+    for (old, new) in [
+        ("Notes/Note.md", "Notes/NOTE.md"),
+        ("Notes/NOTE.md", "Notes/Renamed.md"),
+    ] {
+        e.rename(old, new).unwrap();
+        e.sync_once().await.unwrap();
+        assert_eq!(h.server.document(doc.meta.id).meta.path, new);
+        let row = e.index.by_path(new).unwrap().unwrap();
+        assert_eq!(
+            (row.meta.id, row.state),
+            (doc.meta.id, vj_index::State::Clean)
+        );
+    }
+    assert_eq!(h.server.documents().len(), 2);
+    assert!(!d.path().join("Notes/Note.md").exists());
 }
 #[tokio::test]
 async fn optimistic_conflict_and_revision_history() {

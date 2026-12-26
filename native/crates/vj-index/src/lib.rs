@@ -618,6 +618,20 @@ impl Index {
         )?;
         Ok(())
     }
+    /// A conflict copy the person deleted is dealt with.
+    pub fn forget_conflict(&self, path: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM conflicts WHERE path=?", [path])?;
+        Ok(())
+    }
+    /// A renamed conflict copy is still one.
+    pub fn move_conflict(&self, path: &str, new: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE OR REPLACE conflicts SET path=? WHERE path=?",
+            [new, path],
+        )?;
+        Ok(())
+    }
     pub fn conflicts(&self) -> Result<Vec<(String, String)>> {
         let mut s = self
             .conn

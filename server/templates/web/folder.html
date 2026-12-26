@@ -39,7 +39,7 @@
       <div class="card">{% for entry in lists %}
         <a class="row-link" href="{% url 'list' entry.file.id %}">
           <span class="badge list"><svg class="i sm"><use href="#i-list"/></svg></span>
-          <span class="text"><span class="title">{{ entry.file.name|stripsuffix:".list" }}</span>{% if entry.role != "owner" %}<span class="meta">{{ entry.file.owner.username }}'s{% if entry.role == "read" %} · read-only{% endif %}</span>{% endif %}</span>
+          <span class="text"><span class="title">{{ entry.file|list_title }}</span>{% if entry.role != "owner" %}<span class="meta">{{ entry.file.owner.username }}'s{% if entry.role == "read" %} · read-only{% endif %}</span>{% endif %}</span>
           <svg class="i sm end"><use href="#i-chevron"/></svg>
         </a>
       {% endfor %}</div>
