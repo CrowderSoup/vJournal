@@ -36,10 +36,10 @@ interface Tool {
   run: StateCommand;
 }
 
-const mod =
-  typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
-    ? '⌘'
-    : 'Ctrl+';
+export const isMac =
+  typeof navigator !== 'undefined' &&
+  /Mac|iPhone|iPad/.test(navigator.platform);
+export const mod = isMac ? '⌘' : 'Ctrl+';
 
 export const TOOLS: Tool[] = [
   { icon: 'bold', label: `Bold (${mod}B)`, run: toggleBold },
@@ -51,7 +51,7 @@ export const TOOLS: Tool[] = [
   { icon: 'code', label: `Code (${mod}E)`, run: toggleCode },
 ];
 
-function icon(name: string) {
+export function icon(name: string) {
   const ns = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(ns, 'svg');
   svg.setAttribute('class', 'i');

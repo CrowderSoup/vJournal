@@ -21,6 +21,7 @@ export {
   type NoteHost,
   type OpenLink,
 } from './host';
+export { closeFind, findReplace, openFind, type FindOptions } from './find';
 export { TOOLS, toolbar, type ToolbarOptions } from './toolbar';
 export { insertFiles, pendingUploads, type Pending } from './uploads';
 export {
