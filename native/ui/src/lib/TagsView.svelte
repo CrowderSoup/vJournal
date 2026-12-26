@@ -66,7 +66,7 @@
           <button
             type="button"
             class="tag-list-main"
-            style="background:none;border:0;padding:0;text-align:left;cursor:pointer;font:inherit"
+            style="background:none;border:0;padding:0;text-align:left;cursor:pointer"
             onclick={() => onsearchtag(row.name)}
           >
             {#if row.collection}

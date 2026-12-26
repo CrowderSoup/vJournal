@@ -159,3 +159,21 @@ def test_whatever_the_edits_do_the_result_still_parses():
     again = listfmt.parse(text)
     assert [i.as_dict() for i in again.items] == [i.as_dict() for i in doc.items]
     assert again.title == doc.title
+
+
+def test_a_list_edited_as_text_keeps_the_ids_its_new_items_were_given():
+    head = "---\ntype: list\ntitle: Hand\n---\n- [ ] One ^aaaaaa\n"
+    before = listfmt.parse(head)
+    # Saved halfway through a word, and again when it's done.
+    half = listfmt.parse_edited(head + "- [ ] Mi\n", before)
+    done = listfmt.parse_edited(head + "- [ ] Milk\n", half)
+    assert [i.id for i in done.items] == ["aaaaaa", half.items[1].id]
+    # Something put above it: found by its text.
+    above = listfmt.parse_edited(head + "- [ ] Tea\n- [ ] Milk\n", done)
+    assert above.items[2].id == half.items[1].id
+    assert len({i.id for i in above.items}) == 3
+    # An id the text names is never given to another item.
+    moved = listfmt.parse_edited(
+        "---\ntype: list\ntitle: Hand\n---\n- [ ] New\n- [ ] One ^aaaaaa\n", before
+    )
+    assert moved.items[1].id == "aaaaaa" != moved.items[0].id

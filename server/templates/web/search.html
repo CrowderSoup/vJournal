@@ -6,6 +6,7 @@
     <form class="searchbox" style="flex:1" id="search-form" action="{% url 'search' %}" method="get" role="search" data-live-search>
       <svg class="i"><use href="#i-search"/></svg>
       <input type="search" name="q" value="{{ query }}" placeholder="{% if shell.has_notes %}Search notes and lists{% else %}Search lists{% endif %}" aria-label="Search" autocomplete="off" enterkeyhint="search"{% if not filtered %} autofocus{% endif %}>
+        <kbd class="wide-only">Ctrl K</kbd>
       {% if folder %}<input type="hidden" name="path" value="{{ folder }}">{% endif %}
     </form>
   </div>

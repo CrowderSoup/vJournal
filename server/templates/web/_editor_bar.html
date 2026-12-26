@@ -1,5 +1,5 @@
-<div class="topbar sticky" data-editor-title="Editing {{ title }} · vJournal">
-  <a class="round" href="{% url 'note' entry.file.id %}" aria-label="Cancel" data-cancel><svg class="i"><use href="#i-close"/></svg></a>
-  <span class="title"><span class="muted" style="font-weight:600">Editing</span> {{ title }}</span>
-  <button class="btn" type="submit" form="editor" data-save>Save</button>
-</div>
+<header class="notebar" data-editor-title="Editing {{ title }} · vJournal">
+  <a class="notebar-back" href="{% url 'note' entry.file.id %}" data-cancel><svg class="i"><use href="#i-close"/></svg><span>Cancel</span></a>
+  <span class="notebar-title" aria-hidden="true">{{ title }}</span>
+  <div class="notebar-end"><button class="btn" type="submit" form="editor" data-save>Save</button></div>
+</header>

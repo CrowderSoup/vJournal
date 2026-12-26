@@ -22,12 +22,6 @@ const label = (entry: Entry) =>
     .at(-1)!
     .replace(/\.(md|list)$/, '');
 
-const matches = (entry: Entry, filter: string) =>
-  !filter ||
-  (label(entry) + ' ' + entry.path)
-    .toLowerCase()
-    .includes(filter.toLowerCase());
-
 /** A note or list whose name starts with "_" isn't listed: no tab, Show
  * more or search shows it. Tools keep such files for themselves. It still
  * opens by its link and syncs. The web app has the same rule. */
@@ -43,8 +37,7 @@ export function tabOf(entry: Entry): Tab {
 }
 
 /** Recent notes and lists in the sidebar. Twelve rows fit a phone's Browse
- * sheet; the rest open from Show more. A filter shows every match instead
- * of the cap. */
+ * sheet; the rest open from Show more. */
 export const SIDEBAR_CAP = 12;
 
 const byName = (a: Entry, b: Entry) => label(a).localeCompare(label(b));
@@ -54,68 +47,55 @@ const byName = (a: Entry, b: Entry) => label(a).localeCompare(label(b));
 const byRecent = (a: Entry, b: Entry) =>
   (b.modified_at ?? 0) - (a.modified_at ?? 0) || byName(a, b);
 
-/** What a tab lists. Attachments stay on Notes only while a filter is
- * typed, so a photo doesn't take a recent-note row. */
-function listed(entries: Entry[], tab: Tab, filter: string): Entry[] {
-  const filtering = filter.trim().length > 0;
-  return entries.filter((entry) => {
-    if (isHidden(entry) || tabOf(entry) !== tab || !matches(entry, filter))
-      return false;
-    return tab !== 'notes' || filtering || entry.kind !== 'attachment';
-  });
+/** What a tab lists. A photo doesn't take a recent-note row. */
+function listed(entries: Entry[], tab: Tab): Entry[] {
+  return entries.filter(
+    (entry) =>
+      !isHidden(entry) &&
+      tabOf(entry) === tab &&
+      (tab !== 'notes' || entry.kind !== 'attachment'),
+  );
 }
 
 /** What a tab shows. Notes and Lists are flat. Shared is a tree whose top
  * level is the people sharing with you. */
-export function tabTree(entries: Entry[], tab: Tab, filter = ''): Tree {
-  const picked = listed(entries, tab, filter);
+export function tabTree(entries: Entry[], tab: Tab): Tree {
+  const picked = listed(entries, tab);
   if (tab === 'shared') {
     const shared = buildTree(picked).children.find(
       (node) => node.path === SHARED,
     );
     return shared ?? { label: SHARED, path: SHARED, children: [], files: [] };
   }
-  const filtering = filter.trim().length > 0;
-  picked.sort(filtering ? byName : byRecent);
-  const files =
-    filtering || picked.length <= SIDEBAR_CAP
-      ? picked
-      : picked.slice(0, SIDEBAR_CAP);
+  picked.sort(byRecent);
+  const files = picked.slice(0, SIDEBAR_CAP);
   return { label: '', path: '', children: [], files };
 }
 
 /** Whether Show more should open the rest of this tab. */
-export function sidebarMore(entries: Entry[], tab: Tab, filter = ''): boolean {
-  if (filter.trim() || tab === 'shared') return false;
-  return listed(entries, tab, '').length > SIDEBAR_CAP;
+export function sidebarMore(entries: Entry[], tab: Tab): boolean {
+  if (tab === 'shared') return false;
+  return listed(entries, tab).length > SIDEBAR_CAP;
 }
 
 /** Every note or list on a tab, newest edit first. Show more opens this. */
 export function allRecent(entries: Entry[], tab: Tab): Entry[] {
-  return listed(entries, tab, '').sort(byRecent);
+  return listed(entries, tab).sort(byRecent);
 }
 
 /** The sidebar's Recent: your notes and lists together, newest edit first,
- * the twelve newest. A filter shows every match, by name. */
-export function recentTree(entries: Entry[], filter = ''): Tree {
-  const filtering = filter.trim().length > 0;
-  const picked = [
-    ...listed(entries, 'notes', filter),
-    ...listed(entries, 'lists', filter),
-  ];
-  picked.sort(filtering ? byName : byRecent);
-  const files =
-    filtering || picked.length <= SIDEBAR_CAP
-      ? picked
-      : picked.slice(0, SIDEBAR_CAP);
+ * the twelve newest. */
+export function recentTree(entries: Entry[]): Tree {
+  const picked = [...listed(entries, 'notes'), ...listed(entries, 'lists')];
+  picked.sort(byRecent);
+  const files = picked.slice(0, SIDEBAR_CAP);
   return { label: '', path: '', children: [], files };
 }
 
 /** Whether Recent has more than it shows. */
-export function recentMore(entries: Entry[], filter = ''): boolean {
-  if (filter.trim()) return false;
+export function recentMore(entries: Entry[]): boolean {
   return (
-    listed(entries, 'notes', '').length + listed(entries, 'lists', '').length >
+    listed(entries, 'notes').length + listed(entries, 'lists').length >
     SIDEBAR_CAP
   );
 }

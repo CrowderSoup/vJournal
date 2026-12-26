@@ -58,15 +58,44 @@
   border: 0; border-radius: 10px; background: transparent; color: var(--ink-soft); cursor: pointer;
 }
 .editor-live .cm-tool:hover, .editor-live .cm-tool:focus-visible { background: var(--line-soft); color: var(--ink); outline: 0; }
-/* A phone: just above the keyboard, and only while typing. */
-@media (pointer: coarse) {
-  .editor-live .cm-panels-top {
-    position: fixed !important; top: auto !important; left: 0; right: 0; bottom: var(--keyboard, 0px);
-    display: none; z-index: 30;
-  }
-  .editor-live .cm-editor.cm-typing .cm-panels-top { display: block; }
-  .editor-live .cm-toolbar { justify-content: space-between; border-top: 1px solid var(--line); border-bottom: 0; padding: 4px 8px; }
+/* Completions, for a host that offers them. */
+.editor-live .cm-tooltip {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: var(--shadow-md);
+  overflow: hidden;
+  font-family: var(--font-ui);
+  font-size: 0.92rem;
 }
+.editor-live .cm-tooltip-autocomplete > ul > li[aria-selected] {
+  background: var(--teal-soft);
+  color: var(--ink);
+}
+/* Floating (toolbar({ float: true }), and every phone): over the foot of the
+   page, only while you type. It keeps its size while hidden, since the editor
+   scrolls the line you're on clear of it. --toolbar-shift centres it on a
+   page that sits beside something, like the sidebar. */
+.editor-live .cm-float {
+  position: fixed; z-index: 30; bottom: 20px; left: calc(50% + var(--toolbar-shift, 0px));
+  transform: translate(-50%, 10px); opacity: 0; visibility: hidden;
+  transition: opacity 0.16s ease, transform 0.16s ease, visibility 0.16s;
+}
+.editor-live .cm-float[hidden] { display: none; }
+.editor-live .cm-typing .cm-float { transform: translate(-50%, 0); opacity: 1; visibility: visible; }
+.editor-live .cm-float .cm-toolbar {
+  padding: 5px; border: 1px solid var(--line); border-radius: 16px;
+  background: var(--glass); box-shadow: var(--shadow-md);
+}
+/* A phone: edge to edge, on top of the keyboard. */
+@media (pointer: coarse) {
+  .editor-live .cm-float, .editor-live .cm-typing .cm-float { left: 0; right: 0; bottom: var(--keyboard, 0px); transform: none; transition: none; }
+  .editor-live .cm-float .cm-toolbar {
+    justify-content: space-between; padding: 4px 8px;
+    border-width: 1px 0 0; border-radius: 0; box-shadow: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) { .editor-live .cm-float { transition: none; } }
 /* A photo or a file on its way into the note (editor/uploads.ts): the
    device's own copy at once, with how far the upload has got over it. */
 .editor-live .cm-upload { position: relative; margin: 6px 0; border-radius: 12px; overflow: hidden; background: var(--paper-2); font-family: var(--font-ui); max-width: 100%; display: block; width: fit-content; min-width: min(260px, 100%); }

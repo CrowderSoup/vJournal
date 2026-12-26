@@ -1,0 +1,370 @@
+/* The page of an open note, list or file, and what's over it: the bar, its
+   menu, the Undo after a delete. Both apps use this markup:
+
+     <div class="stage frame-main [writing]">       writing: a note, on white
+       <header class="notebar">
+         <button|a class="notebar-back"> <svg> <span>Notes</span>
+         <span class="notebar-title">
+         <div class="notebar-end"> <button class="bar-button"> ...
+       <main class="main note-page">
+         <header class="note-head"> <h1> ...
+         <div class="editor-live"> or the list
+         <aside class="side-panel">
+       <dialog class="sheet action-menu">
+         <button class="frame-popover-item"> ... <p class="menu-foot">
+     <div class="toast"> <span>"Plan" deleted</span> <button>Undo</button>
+
+   What moves (the bar as you scroll, where the menu opens, how long Undo
+   stays) is page.ts, shared too. */
+
+/* Only on a phone-sized window, or only on a wide one: the frame's
+   breakpoint (packages/theme/frame.css). */
+.wide-only {
+  display: none !important;
+}
+@media (min-width: 900px) {
+  .narrow-only {
+    display: none !important;
+  }
+  .wide-only {
+    display: revert !important;
+  }
+}
+
+/* It fills the window beside the sidebar, as an editor does: no column down
+   the middle. The gutter is the text's own, so a click there is a click in
+   the note. */
+.main.note-page {
+  --page-x: var(--gutter);
+  max-width: none;
+  padding-inline: var(--page-x);
+  padding-top: 10px;
+  animation: page-in 0.16s ease;
+}
+.writing .main.note-page {
+  padding-bottom: 0;
+}
+/* The page is the paper: the text sits straight on it, with no box, border or
+   focus ring, and lines up with the title above it. */
+.writing {
+  min-height: 100dvh;
+  background: var(--card);
+}
+.note-page .editor-live {
+  margin-inline: calc(-1 * var(--page-x));
+  min-height: 0;
+  overflow: visible;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  font-size: 1.125rem;
+}
+/* Room under the last line, so you never write along the bottom edge, and
+   anywhere below the text is a place to click and carry on. */
+.note-page .editor-live .cm-content {
+  min-height: calc(100dvh - 180px);
+  padding: 4px var(--page-x) 38vh;
+}
+.note-page .editor-live .cm-props {
+  font-size: 0.7rem;
+  opacity: 0.75;
+}
+.note-head {
+  display: grid;
+  gap: 12px;
+  margin: 6px 0 22px;
+}
+.note-head h1 {
+  margin: 0;
+  font-size: clamp(1.9rem, 6.5vw, 2.7rem);
+  font-weight: 800;
+  letter-spacing: -0.035em;
+  line-height: 1.06;
+  overflow-wrap: anywhere;
+}
+.note-head:not(:has(> :not([hidden]))) {
+  display: none;
+}
+/* Only a fade: a transform here would move what's fixed to the window. */
+@keyframes page-in {
+  from {
+    opacity: 0;
+  }
+}
+@media (min-width: 900px) {
+  .bar-button.wide-only:not([hidden]) {
+    display: inline-grid !important;
+  }
+  .main.note-page {
+    --page-x: 32px;
+    --toolbar-shift: calc(var(--sidebar-w) / 2);
+    padding-top: 16px;
+  }
+  /* The bar's Back and buttons line up with the text. */
+  .notebar {
+    padding-inline: 24px 22px;
+  }
+}
+/* Links and details: beside the text where there's room, not over it. */
+@media (min-width: 1200px) {
+  .main.note-page:has(> .side-panel.open) {
+    --toolbar-shift: calc((var(--sidebar-w) - 360px) / 2);
+    padding-right: calc(360px + var(--page-x));
+  }
+  .panelled .note-page > .side-panel {
+    top: 52px;
+    width: 360px;
+    background: transparent;
+    box-shadow: none;
+    border-left-color: var(--line-soft);
+    transition: none;
+  }
+}
+
+/* The bar over it: part of the page until you scroll (page.ts). */
+.notebar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto) minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  min-height: calc(52px + env(safe-area-inset-top, 0px));
+  padding: env(safe-area-inset-top, 0px) 8px 0;
+  border-bottom: 1px solid transparent;
+  background: var(--paper);
+  transition: border-color 0.16s ease;
+}
+.writing .notebar {
+  background: var(--card);
+}
+.notebar.scrolled {
+  border-color: var(--line-soft);
+}
+.notebar-back {
+  justify-self: start;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+  min-height: 44px;
+  padding: 0 12px 0 4px;
+  border: 0;
+  border-radius: 12px;
+  background: none;
+  color: var(--teal);
+  font-weight: 600;
+  text-decoration: none;
+}
+.notebar-back span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.notebar-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 700;
+  opacity: 0;
+  transform: translateY(6px);
+  transition:
+    opacity 0.16s ease,
+    transform 0.16s ease;
+}
+.notebar.titled .notebar-title {
+  opacity: 1;
+  transform: none;
+}
+.notebar-end {
+  justify-self: end;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.bar-button {
+  display: inline-grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  background: none;
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+.notebar .btn {
+  min-height: 40px;
+  padding: 0 16px;
+}
+.notebar-back:hover,
+.bar-button:hover,
+.bar-button[aria-expanded='true'] {
+  background: var(--line-soft);
+}
+.notebar-back:active,
+.bar-button:active {
+  opacity: 0.6;
+}
+/* Saving is quick and says nothing; only a slow one shows. */
+.save-slow {
+  animation: page-in 0.2s ease 1.5s backwards;
+}
+/* A list's add box, at the foot of the window however long the list is, and
+   above the keyboard while you type (page.ts). --add-h is its height, so the
+   last item scrolls clear of it. */
+.add-bar {
+  position: fixed;
+  left: var(--page-x);
+  right: var(--page-x);
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  z-index: 25;
+}
+.add-bar:empty {
+  display: none;
+}
+.add-bar.keyboard {
+  bottom: 8px;
+}
+.main.note-page:has(> .add-bar:not(:empty)) {
+  padding-bottom: calc(var(--add-h, 58px) + 48px);
+}
+@media (min-width: 900px) {
+  .add-bar {
+    left: calc(var(--sidebar-w) + var(--page-x));
+    bottom: 24px;
+  }
+}
+@media (min-width: 1200px) {
+  .note-page:has(> .side-panel.open) > .add-bar {
+    right: calc(360px + var(--page-x));
+  }
+}
+/* "Linked from": the note, and the lines in it that link here. */
+.side-block .backlink {
+  align-items: flex-start;
+  min-height: 0;
+  padding: 12px 14px;
+}
+.backlink .snippet {
+  -webkit-line-clamp: 2;
+}
+/* The native app's tags are buttons, the web's are links. */
+.side-block button.tag {
+  border: 0;
+  cursor: pointer;
+}
+.tag-add {
+  max-width: 340px;
+}
+.as-markdown {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 0.9rem;
+}
+
+/* The other pages' bars, to match: no floating discs. */
+.topbar .round {
+  background: none;
+  box-shadow: none;
+}
+
+/* What you can do with it: a sheet on a phone, a menu under its button on
+   anything wider (page.ts puts it there). */
+dialog.action-menu {
+  gap: 2px;
+}
+.action-menu .frame-popover-item {
+  min-height: 50px;
+  gap: 14px;
+  font-size: 1rem;
+}
+/* The web's items are links, and forms of one button. */
+.action-menu form {
+  display: grid;
+  margin: 0;
+}
+.action-menu .menu-delete,
+.action-menu .menu-delete .i {
+  color: var(--danger);
+}
+.action-menu .menu-delete:hover {
+  background: var(--danger-soft);
+}
+.menu-foot {
+  margin: 0;
+  padding: 8px 10px 4px;
+  color: var(--ink-subtle);
+  font-size: 0.8rem;
+}
+@media (min-width: 640px) {
+  dialog.action-menu {
+    inset: var(--menu-top, 56px) var(--menu-right, 8px) auto auto;
+    width: 248px;
+    margin: 0;
+    padding: 6px;
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    animation: page-in 0.1s ease;
+  }
+  dialog.action-menu::backdrop {
+    background: none;
+  }
+  .action-menu .frame-popover-item {
+    min-height: 38px;
+    gap: 10px;
+    font-size: 0.9rem;
+  }
+}
+
+/* A note just deleted, and its Undo. */
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+  z-index: 60;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(100vw - 2 * var(--gutter));
+  padding: 4px 6px 4px 18px;
+  border-radius: 16px;
+  background: var(--ink);
+  color: var(--paper);
+  box-shadow: var(--shadow-lg);
+  font-weight: 600;
+  animation: page-in 0.16s ease;
+}
+.toast form {
+  display: contents;
+}
+.toast span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.toast button {
+  min-height: 44px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 12px;
+  background: none;
+  color: inherit;
+  font-weight: 800;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+@media (max-width: 899.98px) {
+  body:has(.bottombar) .toast {
+    bottom: calc(var(--bar-gap) + var(--bar-h) + 12px);
+  }
+}

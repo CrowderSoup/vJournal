@@ -29,7 +29,7 @@
       <summary class="frame-link"
         ><Icon name="folder" size="sm" tone="copper" /><span class="name"
           >{child.label}</span
-        ><span class="count">{child.files.length || ''}</span></summary
+        ><span class="frame-count">{child.files.length || ''}</span></summary
       >
       <div class="children">{@render branch(child)}</div>
     </details>
@@ -50,10 +50,11 @@
         size="sm"
         tone={entry.kind === 'list' ? 'teal' : ''}
       /><span class="name">{name(entry)}</span>{#if !entry.local}<span
-          class="count"
+          class="frame-count"
           title="Downloads when opened"><Icon name="cloud" size="sm" /></span
-        >{/if}{#if entry.role === 'read'}<span class="count" title="Read-only"
-          ><Icon name="lock" size="sm" /></span
+        >{/if}{#if entry.role === 'read'}<span
+          class="frame-count"
+          title="Read-only"><Icon name="lock" size="sm" /></span
         >{/if}</button
     >
   {/each}

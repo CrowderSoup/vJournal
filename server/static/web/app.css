@@ -45,9 +45,6 @@ html.js .frame-theme-switch.frame-theme-inline.js-only { display: inline-grid; }
 .settings-row-actions { display: flex; align-items: center; gap: 6px; margin: 0; }
 
 /* top bar: round buttons either side of a title */
-.topbar { display: flex; align-items: center; gap: 12px; min-height: 56px; margin-bottom: 8px; }
-.topbar .title { flex: 1; min-width: 0; text-align: center; font-weight: 700; font-size: 1.05rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.topbar .spacer { flex: 1; }
 
 /* the floating bar */
 /* .bottombar is shared: packages/theme/components.css. */
@@ -183,34 +180,13 @@ body.scene { background: linear-gradient(180deg, var(--sky-top) 0%, var(--paper)
 .hero { display: grid; gap: 20px; justify-items: center; margin-top: clamp(40px, 16vh, 170px); }
 .wordmark { display: flex; align-items: center; gap: 12px; margin: 0; font-size: clamp(2.3rem, 9vw, 2.75rem); font-weight: 800; letter-spacing: -0.035em; line-height: 1; }
 .wordmark img { width: 40px; height: 44px; }
-/* What Home's shortcuts are, said, not only drawn: chips that wrap. */
-.shortcuts { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; width: 100%; }
-.shortcuts a { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 14px; border-radius: 14px; border: 1px solid var(--line); background: var(--glass); color: var(--ink); text-decoration: none; font-size: 0.92rem; font-weight: 650; }
-.shortcuts a .i { width: 18px; height: 18px; color: var(--teal); }
-.shortcuts a:hover { border-color: var(--teal); color: var(--teal); }
 .quick { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: auto; padding-top: 40px; }
 .greeting { margin: -6px 0 0; color: var(--ink-soft); font-weight: 600; }
 
 /* --- a list ------------------------------------------------------------------- */
 
-.page-head { display: grid; gap: 4px; padding: 0 4px; margin-bottom: 14px; }
-.page-head h1 { margin: 0; font-size: clamp(1.8rem, 6vw, 2.2rem); font-weight: 800; letter-spacing: -0.025em; line-height: 1.1; }
-.page-head .muted { margin: 0; }
 /* The list itself (items, add box, item sheet) is @vjournal/list's view,
    styled in the shared theme (components.css). Here, only where it sits. */
-/* A list's add box takes the floating bar's place: one + on the screen, and
-   Back (top left) to leave. */
-.add-bar {
-  position: fixed; left: var(--gutter); right: var(--gutter); bottom: var(--bar-gap); z-index: 25;
-  max-width: var(--content); margin: 0 auto;
-}
-.has-add-bar .bottombar { display: none; }
-/* --add-h follows the box as it grows (app.js), so the last item clears it. */
-.has-add-bar .main { padding-bottom: calc(var(--bar-gap) + var(--add-h, 58px) + 32px); }
-html.kb .add-bar { bottom: 8px; }
-@media (min-width: 900px) {
-  .add-bar { left: calc(var(--sidebar-w) + var(--gutter)); bottom: 24px; }
-}
 .busy { opacity: 0.6; pointer-events: none; }
 
 /* --- notes (search results, folders, a rendered note) ------------------------ */
@@ -257,37 +233,31 @@ html.kb .add-bar { bottom: 8px; }
 
 /* --- a note ------------------------------------------------------------------- */
 
-.note-layout { display: grid; gap: 22px; }
-.note-head { display: grid; gap: 12px; margin-bottom: 26px; }
+/* The page itself (bar, menu, writing surface) is packages/theme/page.css.
+   Its note, as the server renders it until the editor is up, looks the same. */
+.note-page .note { max-width: none; font-size: 1.125rem; padding: 4px 0 38vh; }
+/* One bar, at the top: Back leaves, as in the native app. */
+.open-page .bottombar { display: none; }
+html.js .tag-add:not(.open) { display: none; }
 .from-list { justify-self: start; display: inline-flex; align-items: center; gap: 8px; max-width: 100%; padding: 6px 12px 6px 10px; border-radius: 999px; background: var(--teal-soft); color: var(--teal-strong); font-size: 0.88rem; font-weight: 650; text-decoration: none; }
 .from-list .i { flex: none; width: 16px; height: 16px; }
 .from-list span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .from-list:hover { background: var(--teal); color: var(--on-teal); }
-.note-head h1 { margin: 0; font-size: clamp(1.9rem, 6.5vw, 2.7rem); font-weight: 800; letter-spacing: -0.035em; line-height: 1.06; }
 .note { max-width: 66ch; }
 
 
 
-.backlink { align-items: flex-start; min-height: 0; padding: 12px 14px; }
-.backlink .snippet { -webkit-line-clamp: 2; }
-.outline { display: grid; gap: 2px; }
-.outline a { display: block; padding: 6px 10px; border-radius: 10px; color: var(--ink-soft); text-decoration: none; font-size: 0.93rem; line-height: 1.35; }
-.outline a:hover { background: var(--line-soft); color: var(--ink); }
-.outline a.depth-1 { padding-left: 24px; } .outline a.depth-2 { padding-left: 38px; font-size: 0.88rem; }
 .quick .pill:last-child:nth-child(odd) { grid-column: 1 / -1; justify-self: center; padding: 0 28px; }
 
 /* --- editing a note ------------------------------------------------------------ */
 
 .editing .bottombar { display: none; }
-.editing .main { padding-bottom: 24px; }
-.topbar.sticky { position: sticky; top: 0; z-index: 20; margin: -12px calc(-1 * var(--gutter)) 8px; padding: 6px var(--gutter); background: var(--paper); }
-.topbar .btn { min-height: 44px; padding: 0 18px; }
+/* The textarea, without JavaScript: the same bare page as the editor's. */
 .editor {
-  display: block; width: 100%; min-height: calc(100dvh - 150px); padding: 22px 20px 40px; resize: none; field-sizing: content;
-  border: 1px solid var(--line); border-radius: 26px; background: var(--card); color: var(--ink); box-shadow: var(--shadow-sm);
-  font: 1.06rem/1.65 var(--font-ui); tab-size: 4; caret-color: var(--teal);
+  display: block; width: 100%; min-height: calc(100dvh - 180px); padding: 4px 0 38vh; resize: none; field-sizing: content;
+  border: 0; background: none; color: var(--ink); font: 1.125rem/1.68 var(--font-read); tab-size: 4; caret-color: var(--teal);
 }
-.editor:focus { outline: 0; border-color: var(--teal); }
+.editor:focus, .editor:focus-visible { outline: 0; }
 form[data-editor] { position: relative; }
 /* The textarea stays in the form, for saving without JavaScript. The live
    editor is the thing you actually write in. */
@@ -295,15 +265,9 @@ textarea.editor.editor-source {
   position: absolute; width: 1px; height: 1px; min-height: 0; margin: -1px; padding: 0; overflow: hidden;
   clip: rect(0 0 0 0); white-space: nowrap; border: 0; box-shadow: none;
 }
-/* The editor's own look is the shared theme's (packages/theme/editor.css). */
-.editor-live { min-height: calc(100dvh - 150px); }
-/* On the note page the editor is the note: it fills the paper rather than
-   drawing a card inside it. */
-.paper .note-editor .editor-live { min-height: 40vh; border: 0; border-radius: 0; background: transparent; box-shadow: none; overflow: visible; }
 .tabs { display: inline-flex; gap: 4px; margin: 0 0 12px 4px; padding: 4px; border-radius: 14px; background: var(--line-soft); }
 .tabs button { min-height: 36px; padding: 0 16px; border: 0; border-radius: 10px; background: transparent; color: var(--ink-soft); font: inherit; font-weight: 650; cursor: pointer; }
 .tabs button[aria-selected=true] { background: var(--card); color: var(--ink); box-shadow: var(--shadow-sm); }
-.preview { min-height: calc(100dvh - 150px); }
 .notice { display: grid; gap: 10px; margin: 0 0 14px; padding: 14px 16px; border-radius: var(--radius); background: var(--copper-soft); border: 1px solid var(--copper); }
 .notice p { margin: 0; }
 .notice summary { cursor: pointer; font-weight: 650; color: var(--copper); }
@@ -335,4 +299,3 @@ html.js .nojs-only { display: none; }
 
 /* Tab pages (Notes, Lists, Shared) are reached from the bar: no Back, the
    title where Back was. */
-.topbar .title.tab { text-align: left; font-size: 1.45rem; font-weight: 800; letter-spacing: -0.02em; }

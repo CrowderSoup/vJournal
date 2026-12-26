@@ -1,3 +1,6 @@
 {% include "web/_editor_bar.html" %}
-{% if messages %}<div class="messages" role="status">{% for message in messages %}<p class="{{ message.tags }}">{{ message }}</p>{% endfor %}</div>{% endif %}
-{% include "web/_editor_body.html" %}
+<main class="main note-page">
+  {% include "web/_messages.html" %}
+  <header class="note-head"><h1>Editing {{ title }}</h1></header>
+  {% include "web/_editor_body.html" %}
+</main>

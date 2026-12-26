@@ -1,27 +1,18 @@
 {% extends "base.html" %}
 {% load names %}
 {% block title %}{{ entry.file.name }} · vJournal{% endblock %}
-{% block topbar %}
-  <div class="topbar">
-    <a class="round" href="{{ back_url }}" data-back aria-label="Back"><svg class="i"><use href="#i-back"/></svg></a>
-    <span class="title muted" style="font-weight:600">{% if image %}Image{% else %}File{% endif %}</span>
-    <a class="round" href="{% url 'attachment' entry.file.id %}" aria-label="Open the original" download><svg class="i"><use href="#i-download"/></svg></a>
-  </div>
-{% endblock %}
-{% block content %}
+{% block stage %}
+<div class="stage frame-main" id="main">
+  <header class="notebar">
+    {% include "web/_notebar_back.html" %}
+    <span class="notebar-title" aria-hidden="true">{{ entry.file.name }}</span>
+    <div class="notebar-end"><a class="bar-button" href="{% url 'attachment' entry.file.id %}" aria-label="Open the original" title="Open the original" download><svg class="i"><use href="#i-download"/></svg></a></div>
+  </header>
+  <main class="main">
+  {% include "web/_messages.html" %}
   <article class="paper file-page">
     <header class="note-head">
-      {% if collection_crumbs or filing %}
-        <nav class="coll-crumbs" aria-label="Collections">
-          {% for cc in collection_crumbs %}
-            <a class="coll-crumb" href="{% url 'collection' cc.id %}">
-              <span class="coll-dot" data-colour="{{ cc.colour }}" aria-hidden="true"></span>
-              <span>{{ cc.name }}</span>
-            </a>
-          {% endfor %}
-          {% include "web/_filing.html" %}
-          </nav>
-      {% endif %}
+      {% include "web/_coll_crumbs.html" with with_add=True %}
       <h1>{{ entry.file.name }}</h1>
       <div class="tags">
         <span class="chip plain"><time datetime="{{ entry.file.updated_at|date:'c' }}">Added {{ entry.file.updated_at|changed:"mid" }}</time></span>
@@ -72,5 +63,8 @@
   </div>
   {{ shared_collections|json_script:"shared-collections-data" }}
   {{ existing_tag_keys|json_script:"existing-tags-data" }}
+  </main>
+  {% include "web/_filing.html" %}
   {% include "web/_share_warning_modal.html" %}
+</div>
 {% endblock %}

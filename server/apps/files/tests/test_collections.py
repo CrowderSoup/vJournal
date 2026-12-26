@@ -5,7 +5,7 @@ import pytest
 from django.core.exceptions import PermissionDenied, ValidationError
 
 from apps.files import collections, editing, notes, permissions, services, sharing, tags
-from apps.files.models import ChangeLog, Collection, SyncClock
+from apps.files.models import ChangeLog, Collection, File, SyncClock
 from apps.files.syncjournal import sync_atomic
 from apps.files.tests.test_syncapi import authenticated
 from apps.users.models import User
@@ -195,6 +195,39 @@ def test_collections_sync_api_crud_and_shares(aaron, avery):
     assert r_del.json() == {"deleted": True}
     assert not Collection.objects.filter(pk=cid).exists()
     assert not note.is_deleted
+
+
+def test_sharing_a_list_via_sync_api(aaron, avery):
+    a_client, z_client = authenticated(aaron), authenticated(avery)
+    lst = services.create_list(aaron, "Groceries").file
+    note = editing.create_note(aaron, "Plan", "").file
+    url = f"/api/files/{lst.id}/shares"
+    send = {"content_type": "application/json"}
+
+    assert a_client.get(url).json() == {"shares": [], "people": []}
+    # Not theirs to see or share until it's shared, nor after.
+    assert z_client.get(url).status_code in (403, 404)
+
+    shared = a_client.post(url, data=json.dumps({"username": "avery", "role": "read"}), **send)
+    assert shared.status_code == 200
+    assert shared.json() == {
+        "shares": [{"username": "avery", "display_name": "avery", "role": "read"}],
+        "people": ["avery"],
+    }
+    assert services.get_list(avery, lst.id)
+    assert z_client.get(url).status_code == 403
+    assert z_client.post(url, data=json.dumps({"username": "avery"}), **send).status_code == 403
+
+    again = a_client.post(url, data=json.dumps({"username": "avery", "role": "edit"}), **send)
+    assert [s["role"] for s in again.json()["shares"]] == ["edit"]
+    assert a_client.post(url, data=json.dumps({"username": "nobody"}), **send).status_code == 422
+    assert a_client.post(url, data=json.dumps({"username": "avery", "role": "boss"}), **send).status_code == 422
+    assert a_client.get(f"/api/files/{note.id}/shares").status_code == 422
+
+    assert z_client.delete(f"{url}/avery").status_code == 403
+    assert a_client.delete(f"{url}/avery").json() == {"shares": [], "people": []}
+    with pytest.raises(File.DoesNotExist):
+        services.get_list(avery, lst.id)
 
 
 def test_list_stored_tags_via_sync_api(aaron):

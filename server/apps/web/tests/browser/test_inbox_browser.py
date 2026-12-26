@@ -55,11 +55,13 @@ def test_select_all_and_file_from_the_inbox(open_as, aaron):
     if SHOTS:
         page.screenshot(path=f"{SHOTS}/web-collection.png", full_page=True)
     page.goto(f"/n/{b.id}/")
-    page.locator("summary.coll-crumb", has_text="Collections").click()
+    page.get_by_role("button", name="More").click()
+    page.get_by_role("button", name="Collections…").click()
+    expect(page.locator("#page-menu")).to_be_hidden()
     if SHOTS:
         page.screenshot(path=f"{SHOTS}/web-note-filing.png")
     page.locator(".filing-in button", has_text="Take out").click()
-    expect(page.locator(".coll-crumbs")).to_contain_text("Add to collection")
+    expect(page.locator(".coll-crumbs")).to_have_count(0)
     page.set_viewport_size({"width": 390, "height": 844})
     page.goto("/inbox/")
     if SHOTS:

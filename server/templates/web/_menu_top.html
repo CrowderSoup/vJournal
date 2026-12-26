@@ -1,0 +1,3 @@
+{# The first items of a note's or a list's menu, in the native app's order. #}
+<form method="post" action="{% url 'toggle-pin' file.id %}">{% csrf_token %}<button class="frame-popover-item" type="submit"><svg class="i sm"><use href="#i-pin"/></svg>{% if pinned %}Unpin from home{% else %}Pin to home{% endif %}</button></form>
+{% if filing %}<button class="frame-popover-item" type="button" popovertarget="filing"><svg class="i sm"><use href="#i-folder"/></svg>Collections…</button>{% endif %}

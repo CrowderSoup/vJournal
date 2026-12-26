@@ -1,63 +1,37 @@
 {% extends "base.html" %}
-{% load static %}
+{% load names static %}
 {% block title %}{{ state.doc.title }} · vJournal{% endblock %}
-{% block body_class %}{% if can_edit %}has-add-bar{% endif %}{% endblock %}
-{% block topbar %}
-  <div class="topbar">
-    <a class="round" href="{% url 'lists' %}" data-back aria-label="Back"><svg class="i"><use href="#i-back"/></svg></a>
-    <span class="spacer"></span>
-    <span class="chip plain" data-live hidden><span class="live-dot"></span><span data-live-text>Live</span></span>
-    <span class="spacer"></span>
-    <details class="sheet">
-      <summary class="round" aria-label="List options"><svg class="i"><use href="#i-more"/></svg></summary>
-      <div class="sheet-panel" role="dialog" aria-label="List options">
-        <p class="sheet-title">{{ state.doc.title }}</p>
-        {% if can_edit %}
-          <form class="row" method="post" action="{% url 'list-op' state.file.id %}" data-op data-autosave>
-            {% csrf_token %}<input type="hidden" name="op" value="set_title">
-            <input type="text" name="title" value="{{ state.doc.title }}" required maxlength="200" aria-label="List name" data-autofocus enterkeyhint="done">
-            <button class="btn nojs-only" type="submit">Rename</button>
-          </form>
-        {% endif %}
-        {% if can_edit %}
-          <form class="row" method="post" action="{% url 'list-tags' state.file.id %}" data-tag-add-form data-item-title="{{ state.doc.title }}">
-            {% csrf_token %}
-            <input type="text" name="add" placeholder="Add tag (e.g. vfitness)" aria-label="Add tag" autocomplete="off" autocapitalize="none" spellcheck="false" required>
-            <button class="btn quiet" type="submit">Tag</button>
-          </form>
-        {% endif %}
-        <div class="sheet-actions">
-          <form method="post" action="{% url 'toggle-pin' state.file.id %}">{% csrf_token %}<button class="btn quiet{% if pinned %} pinned{% endif %}" type="submit"><svg class="i"><use href="#i-pin"/></svg>{% if pinned %}Unpin from home{% else %}Pin to home{% endif %}</button></form>
-          {% if is_owner %}<a class="btn quiet" href="{% url 'share' 'list' state.file.id %}"><svg class="i"><use href="#i-share"/></svg>Share…</a>{% endif %}
-          {% if is_owner %}
-            <form method="post" action="{% url 'delete-list' state.file.id %}">
-              {% csrf_token %}
-              <button class="btn danger" type="submit"><svg class="i"><use href="#i-trash"/></svg>Delete list</button>
-            </form>
-          {% endif %}
-          {% if not can_edit %}<p class="muted" style="margin:0">{{ state.file.owner.username }} shared this with you to view. You can't change it.</p>{% endif %}
-        </div>
-      </div>
-    </details>
-  </div>
-{% endblock %}
-{% block content %}
-  <div class="page-head">
-    {% if collection_crumbs or filing %}
-      <nav class="coll-crumbs" aria-label="Collections">
-        {% for cc in collection_crumbs %}
-          <a class="coll-crumb" href="{% url 'collection' cc.id %}">
-            <span class="coll-dot" data-colour="{{ cc.colour }}" aria-hidden="true"></span>
-            <span>{{ cc.name }}</span>
-          </a>
-        {% endfor %}
-        {% include "web/_filing.html" %}
-          </nav>
-    {% endif %}
+{% block body_class %}open-page{% endblock %}
+{% block stage %}
+<div class="stage frame-main{% if markdown %} writing{% endif %}" id="main">
+  <header class="notebar">
+    {% include "web/_notebar_back.html" %}
+    <span class="notebar-title" aria-hidden="true" data-title>{{ state.doc.title }}</span>
+    <div class="notebar-end">
+      {# Only when live updates stop: working, it says nothing. #}
+      <span class="chip plain" data-live role="status" hidden><span class="live-dot"></span><span data-live-text></span></span>
+      {% if not can_edit %}<span class="chip plain"><svg class="i sm"><use href="#i-lock"/></svg>Read-only</span>
+      {% elif markdown %}
+        <span class="save-state" role="status" data-saving></span>
+        <button class="chip danger" type="button" data-save hidden>Not saved · Retry</button>
+      {% endif %}
+      {% include "web/_bar_buttons.html" %}
+    </div>
+  </header>
+  <main class="main note-page">
+  {% include "web/_messages.html" %}
+  {% if markdown and can_edit %}
+    <div class="notice" role="alert" data-save-problem hidden>
+      <p><strong>Couldn't save this yet.</strong> <span data-save-problem-text></span> Your text is still here.</p>
+      <div><button class="btn quiet" type="button" data-load-theirs hidden>Load theirs instead</button></div>
+    </div>
+  {% endif %}
+  <header class="note-head">
+    {% include "web/_coll_crumbs.html" %}
     <h1 data-title>{{ state.doc.title }}</h1>
-    <p class="muted">{% if not is_owner %}{{ state.file.owner.username }}'s list{% if state.file.folder %} · {{ state.file.folder.path }}{% endif %}{% elif state.file.folder %}{{ state.file.folder.path }}{% else %}Your list{% endif %}{% if shared_with %} · shared with {{ shared_with }}{% endif %}{% if not can_edit %} · read-only{% endif %}</p>
-    {% if stored_tags %}
-      <div class="tags" style="margin-top:6px">
+    {% if stored_tags or not is_owner %}
+      <div class="tags">
+        {% if not is_owner %}<span class="chip plain"><svg class="i sm"><use href="#i-people"/></svg>{{ state.file.owner.username }}'s list</span>{% endif %}
         {% for name in stored_tags %}
           {% if can_edit %}
             <form method="post" action="{% url 'list-tags' state.file.id %}" class="tag-form">{% csrf_token %}<input type="hidden" name="remove" value="{{ name }}"><a class="tag" href="{% url 'search' %}?tag={{ name|urlencode }}">#{{ name }}</a><button class="tag-x" type="submit" aria-label="Remove #{{ name }}"><svg class="i sm"><use href="#i-close"/></svg></button></form>
@@ -67,8 +41,24 @@
         {% endfor %}
       </div>
     {% endif %}
-  </div>
+    {% if can_edit and not markdown %}
+      {# "Add a tag…" in the menu shows it (app.js); without JavaScript it's always here. #}
+      <form class="row tag-add" method="post" action="{% url 'list-tags' state.file.id %}" data-tag-add-form data-item-title="{{ state.doc.title }}">
+        {% csrf_token %}
+        <input type="text" name="add" placeholder="Add a tag, like trip" aria-label="Add a tag" autocomplete="off" autocapitalize="none" spellcheck="false" enterkeyhint="done" required>
+        <button class="btn" type="submit">Add</button>
+      </form>
+    {% endif %}
+    {% if markdown %}<p class="as-markdown">{% if can_edit %}Editing as Markdown{% else %}As Markdown{% endif %} <a class="chip" href="{% url 'list' state.file.id %}" data-back-to-list>Back to the list</a></p>{% endif %}
+  </header>
 
+  {% if markdown %}
+    <form id="editor" class="note-editor"{% if can_edit %} method="post" action="{% url 'list-markdown' state.file.id %}"{% endif %} data-editor="{{ state.file.id }}" data-inline{% if not can_edit %} data-readonly{% endif %} data-editor-script="{% static 'web/editor.js' %}" data-note-url="{% url 'list-markdown' state.file.id %}" data-search-url="{% url 'search' %}" data-revision="{{ state.revision }}">
+      {% if can_edit %}{% csrf_token %}<input type="hidden" name="base_revision" value="{{ state.revision }}">{% endif %}
+      <textarea class="editor" name="text" aria-label="List text" spellcheck="true" autocapitalize="sentences" data-text{% if not can_edit %} readonly{% endif %}>{{ text }}</textarea>
+    </form>
+    {% if can_edit %}<p class="muted editor-help" data-draft-note hidden><span data-draft-text>Brought back what you hadn't saved.</span> <button type="button" class="linkish" data-discard-draft>Discard it</button></p>{% endif %}
+  {% else %}
   {# @vjournal/list draws the list (static/web/list.js), as the native app does. #}
   <div id="items" data-list="{{ state.file.id }}" data-revision="{{ state.revision }}"
        data-op-url="{% url 'list-op' state.file.id %}"
@@ -78,9 +68,41 @@
     <noscript><p class="empty">This list needs JavaScript.</p></noscript>
   </div>
   {{ list_data|json_script:"list-data" }}
+  {% endif %}
   {{ shared_collections|json_script:"shared-collections-data" }}
   {{ existing_tag_keys|json_script:"existing-tags-data" }}
-  {% if can_edit %}<div class="add-bar" data-add-bar></div>{% endif %}
+  {% if can_edit and not markdown %}<div class="add-bar" data-add-bar></div>{% endif %}
+  {% include "web/_side_panel.html" with kind="list" %}
+  </main>
+
+  <dialog class="sheet action-menu" id="page-menu" popover aria-label="More">
+    {% include "web/_menu_top.html" with file=state.file %}
+    {% if can_edit and not markdown %}
+      <button class="frame-popover-item" type="button" data-tag-open hidden><svg class="i sm"><use href="#i-hash"/></svg>Add a tag…</button>
+      <button class="frame-popover-item" type="button" popovertarget="rename"><svg class="i sm"><use href="#i-edit"/></svg>Rename…</button>
+    {% endif %}
+    {% if is_owner %}<a class="frame-popover-item" href="{% url 'share' 'list' state.file.id %}"><svg class="i sm"><use href="#i-share"/></svg>Share…</a>{% endif %}
+    {% if markdown %}<a class="frame-popover-item" href="{% url 'list' state.file.id %}" data-back-to-list><svg class="i sm"><use href="#i-list"/></svg>Back to the list</a>
+    {% else %}<a class="frame-popover-item" href="{% url 'list-markdown' state.file.id %}" data-replace><svg class="i sm"><use href="#i-code"/></svg>{% if can_edit %}Edit as Markdown{% else %}Show the Markdown{% endif %}</a>{% endif %}
+    <button class="frame-popover-item" type="button" data-panel-open hidden><svg class="i sm"><use href="#i-panel"/></svg>Links and details</button>
+    <div class="frame-popover-divider"></div>
+    {% if is_owner %}
+      <form method="post" action="{% url 'delete-list' state.file.id %}"{% if markdown %} data-delete-note data-name="{{ state.doc.title }}"{% endif %}>{% csrf_token %}{% if markdown %}<input type="hidden" name="base_revision" value="{{ state.revision }}">{% endif %}<input type="hidden" name="next" value="{{ back.url }}"><button class="frame-popover-item menu-delete" type="submit"><svg class="i sm"><use href="#i-trash"/></svg>Delete list</button></form>
+    {% else %}<p class="menu-foot">Only {{ state.file.owner.username }} can delete this list.</p>{% endif %}
+    <p class="menu-foot"><span{% if markdown and can_edit %} data-save-state{% endif %}>{% if can_edit %}Saved{% else %}Read-only{% endif %}</span> · <time datetime="{{ state.file.updated_at|date:'c' }}">Edited {{ state.file.updated_at|changed:"mid" }}</time></p>
+  </dialog>
+  {% include "web/_filing.html" %}
+  {% if can_edit and not markdown %}
+    <dialog class="sheet" id="rename" popover aria-label="Rename">
+      <p class="sheet-title">Rename</p>
+      <form class="row" method="post" action="{% url 'list-op' state.file.id %}" data-op data-autosave>
+        {% csrf_token %}<input type="hidden" name="op" value="set_title">
+        <input type="text" name="title" value="{{ state.doc.title }}" required maxlength="200" aria-label="Name" enterkeyhint="done" autofocus>
+        <button class="btn" type="submit">Rename</button>
+      </form>
+    </dialog>
+  {% endif %}
   {% include "web/_share_warning_modal.html" %}
-  <script src="{% static 'web/list.js' %}" defer></script>
+  {% if not markdown %}<script src="{% static 'web/list.js' %}" defer></script>{% endif %}
+</div>
 {% endblock %}

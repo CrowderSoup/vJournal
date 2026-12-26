@@ -1,7 +1,10 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
+  import { goto } from '$app/navigation';
+  import { page } from '$app/state';
   import logo from '@vjournal/theme/logo.svg';
   import { swipeSheetsClosed } from '@vjournal/theme/sheet.ts';
+  import { UNDO_MS } from '@vjournal/theme/page.ts';
   import Editor from '#lib/Editor.svelte';
   import Icon from '#lib/Icon.svelte';
   import { serialRunner } from '#lib/serial.ts';
@@ -12,18 +15,24 @@
   import ShareWarningModal from '#lib/ShareWarningModal.svelte';
   import TagsView from '#lib/TagsView.svelte';
   import InboxView from '#lib/InboxView.svelte';
+  import NoteBar from '#lib/NoteBar.svelte';
+  import ActionMenu from '#lib/ActionMenu.svelte';
+  import { backStack } from '#lib/back.ts';
+  import { undoable } from '#lib/undo.ts';
   import { modal } from '#lib/modal.ts';
   import {
     cleanSection,
     collectionItemCount,
     collectionTagsOn,
     collectionsForFile,
+    entryTitle,
     extractNoteTags,
     filingTag,
     newlySharedCollections,
     unfiledEntries,
   } from '#lib/collections.ts';
   import {
+    isHidden,
     recentMore,
     recentTree,
     tabOf,
@@ -38,22 +47,27 @@
     type ThemeChoice,
   } from '#lib/theme.ts';
   import { ftsQuery, newListText } from '#lib/list.ts';
+  import ShareModal from '#lib/ShareModal.svelte';
   import { LinkResolver } from '#lib/links.ts';
   import {
+    applyOp,
     itemNoteName,
     itemNoteText,
     noteSnippet,
+    parse as parseList,
+    serialize as serializeList,
     type Item,
     type NoteInfo,
   } from '@vjournal/list';
   import { noteHost } from '#lib/host.ts';
   import { opensWithTitle } from '#lib/title.ts';
-  import { linksOut, properties } from '#lib/panel.ts';
+  import { linkContexts, linksOut, properties } from '#lib/panel.ts';
   import {
     CHANGES,
     KINDS,
     NO_FILTERS,
     SORTS,
+    changedMid,
     kindIcon,
     metaLine,
     results as searchResults,
@@ -92,7 +106,7 @@
     type EmbeddedInfo,
     type LoginStep,
   } from '#lib/backend.ts';
-  import type { Collection, FileTags } from '#lib/types.ts';
+  import type { Collection, FileShares, FileTags } from '#lib/types.ts';
   import type {
     Entry,
     Note,
@@ -165,6 +179,9 @@
   } | null>(null);
   let collectionModalBusy = $state(false);
   let collectionModalError = $state('');
+  // New, from the bar: a note or a list, by name.
+  let creating = $state<'note' | 'list' | null>(null);
+  let newName = $state('');
   let newTag = $state('');
   let shareWarning = $state<{
     itemTitle: string;
@@ -191,25 +208,33 @@
   // file changed after every save, ours included, and again once a sync has
   // sent it: that echo isn't someone else's edit.
   const written: Record<string, string> = {};
-  let filter = $state('');
+  let sidebarQuery = $state('');
   // Which kind Show more and the Notes and Lists places open.
   let tab = $state<Tab>('notes');
   // Show more: the whole tab, newest edit first, in the main pane.
-  let browse = $state<Tab | null>(null);
+  let browse = $state<Tab | 'all' | null>(null);
   let conflictOnly = $state(false);
   let mode = $state<'source' | 'list'>('source');
   let backlinks = $state<Entry[]>([]);
   // The note's side panel: closed until asked for. Notes like it come from
   // the server, once per note, when the panel opens.
   let panel = $state(false);
-  let similar = $state<{ id: string; path: string; title: string }[] | null>(
-    null,
-  );
-  let similarProblem = $state('');
+  // The open note's menu (its ⋯), and a list's box for adding a tag.
+  let menu = $state(false);
+  let menuButton = $state<HTMLButtonElement>();
+  let tagging = $state(false);
+  let similar = $state<{ id: string; path: string; title: string }[]>([]);
   let similarFor = '';
-  const props = $derived(note ? properties(note.content) : []);
+  // Its own value: `note` is new with every save.
+  const openAt = $derived(note?.path);
+  const current = $derived(entries.find((entry) => entry.path === note?.path));
+  // A list's frontmatter only says it's a list, and its notes are on their
+  // items: neither is worth a block in its panel.
+  const props = $derived(
+    note && current?.kind !== 'list' ? properties(note.content) : [],
+  );
   const outgoing = $derived(
-    note
+    note && current?.kind !== 'list'
       ? linksOut(
           note.content,
           note.path,
@@ -220,11 +245,12 @@
       : [],
   );
   $effect(() => {
-    const path = note?.path;
+    const path = openAt;
     if (!panel || !path || similarFor === path) return;
     similarFor = path;
-    similar = null;
-    similarProblem = '';
+    similar = [];
+    // The server compares notes with notes.
+    if (!path.endsWith('.md')) return;
     rpc<{ id: string; path: string; title: string }[]>({
       method: 'related',
       params: { path },
@@ -233,11 +259,145 @@
         if (note?.path === path) similar = found;
       })
       .catch(() => {
-        if (note?.path !== path) return;
-        similar = [];
-        similarProblem = 'Available when online.';
+        if (note?.path === path) similarFor = ''; // offline: next time
       });
   });
+  // The lines that link here, under each note that does, once the panel is
+  // open. Only from notes on this computer: it's not worth a download.
+  let contexts = $state.raw<Record<string, string[]>>({});
+  $effect(() => {
+    const target = openAt;
+    if (!panel || !target) return;
+    const from = backlinks.filter((e) => e.local).slice(0, 50);
+    const resolver = untrack(
+      () => new LinkResolver(entries.map((e) => e.path)),
+    );
+    void Promise.all(
+      from.map(async (e): Promise<[string, string[]]> => {
+        const { content } = await rpc<Note>({
+          method: 'read_note',
+          params: { path: e.path },
+        }).catch(() => ({ content: '' }));
+        return [e.id, linkContexts(content, e.path, target, resolver)];
+      }),
+    ).then((found) => {
+      if (note?.path === target) contexts = Object.fromEntries(found);
+    });
+  });
+  // Who your list is shared with: for its Share sheet and its panel.
+  let shares = $state.raw<(FileShares & { path: string }) | null>(null);
+  let sharing = $state(false);
+  let shareBusy = $state(false);
+  let shareProblem = $state('');
+  async function askShares(
+    call:
+      | { method: 'file_shares' }
+      | { method: 'share_file'; username: string; role: string }
+      | { method: 'unshare_file'; username: string },
+  ) {
+    const path = note?.path;
+    if (!path) return false;
+    const { method, ...rest } = call;
+    shareBusy = true;
+    shareProblem = '';
+    try {
+      const now = await rpc<FileShares>({
+        method,
+        params: { path, ...rest },
+      } as Parameters<typeof request>[1]);
+      if (note?.path === path) shares = { ...now, path };
+      return true;
+    } catch (cause) {
+      if (note?.path === path) shareProblem = describe(cause);
+      return false;
+    } finally {
+      shareBusy = false;
+    }
+  }
+  $effect(() => {
+    if (!panel || current?.kind !== 'list' || current.role !== 'owner') return;
+    const path = current.path;
+    untrack(() => {
+      if (shares?.path !== path) void askShares({ method: 'file_shares' });
+    });
+  });
+  function openShare() {
+    menu = false;
+    if (shares?.path !== note?.path) shares = null;
+    sharing = true;
+    void askShares({ method: 'file_shares' });
+  }
+  // Rename…, from the menu: a note's file name, or a list's title, as on
+  // the web.
+  let renaming = $state(false);
+  let renameTo = $state('');
+  let renameProblem = $state('');
+  let renameBusy = $state(false);
+  function openRename() {
+    menu = false;
+    renameProblem = '';
+    renameTo =
+      current?.kind === 'list'
+        ? title
+        : (note?.path.split('/').at(-1) ?? '').replace(/\.md$/, '');
+    renaming = true;
+  }
+  async function renameOpen(event: SubmitEvent) {
+    event.preventDefault();
+    const entry = current;
+    const name = renameTo.trim();
+    if (!note || !entry || !name || renameBusy) return;
+    if (entry.kind === 'list') {
+      try {
+        const doc = parseList(buffer, { missingIds: 'leave' });
+        applyOp(doc, { op: 'set_title', title: name });
+        edit(serializeList(doc));
+        renaming = false;
+      } catch (cause) {
+        renameProblem = describe(cause);
+      }
+      return;
+    }
+    renameBusy = true;
+    try {
+      // What's typed is saved first, under the name it was typed in.
+      if (saveTimer) clearTimeout(saveTimer);
+      await save();
+      if (note?.path !== entry.path) return;
+      if (drafts[entry.path]) {
+        renameProblem = "It has changes that aren't saved yet. Try again.";
+        return;
+      }
+      await deletion.flush(); // it may have had this name
+      const renamed = await rpc<Note>({
+        method: 'rename_note',
+        params: { path: entry.path, name },
+      });
+      syncState = requested(syncState);
+      renaming = false;
+      follow(entry.path, renamed.path);
+      await refresh(true);
+    } catch (cause) {
+      renameProblem = describe(cause);
+    } finally {
+      renameBusy = false;
+    }
+  }
+  /** A note has another name now, here or from a sync: stay with it, and
+   * with what's typed in it. */
+  function follow(old: string, path: string) {
+    if (old === path) return;
+    entries = entries.map((e) => (e.path === old ? { ...e, path } : e));
+    const draft = drafts[old];
+    if (draft) {
+      drafts[path] = { ...draft, note: { ...draft.note, path } };
+      delete drafts[old];
+    }
+    delete failed[old];
+    if (written[old] !== undefined) written[path] = written[old];
+    delete written[old];
+    if (note?.path === old) note = { ...note, path };
+  }
   function openPath(path: string) {
     const entry = entries.find((e) => e.path === path);
     if (entry) void open(entry);
@@ -254,8 +414,29 @@
   // What the daemon's index found for the query (everything, for none).
   let found = $state<SearchHit[]>([]);
   let filters = $state<Filters>({ ...NO_FILTERS });
+  // The Notes and Lists places: pages of their own, as on the web.
+  const place = $derived(
+    !query.trim() && (browse === 'notes' || browse === 'lists') ? browse : null,
+  );
   // The results view: something typed in the home box, or Show more.
-  const viewing = $derived(!note && (!!query.trim() || browse !== null));
+  const viewing = $derived(
+    !note && !place && (!!query.trim() || browse !== null),
+  );
+  const PLACE_PAGE = 100; // the web's NOTES_PAGE
+  let placeSearch = $state('');
+  let placePage = $state(1);
+  const placeRows = $derived(
+    place
+      ? entries
+          .filter(
+            (e) =>
+              !isHidden(e) &&
+              (place === 'lists') === (e.kind === 'list') &&
+              (place === 'lists' || e.role === 'owner' || e.revision === 0),
+          )
+          .sort((a, b) => (b.modified_at ?? 0) - (a.modified_at ?? 0))
+      : [],
+  );
   const rows = $derived(
     switcher || viewing
       ? searchResults(
@@ -286,7 +467,14 @@
   let refreshTimer: ReturnType<typeof setTimeout> | undefined;
   const dirty = $derived(note !== null && buffer !== note.content);
   const dirtyCount = $derived(Object.keys(drafts).length);
-  const current = $derived(entries.find((entry) => entry.path === note?.path));
+  // A list's are at its top, where they can be taken off.
+  const noteTags = $derived(
+    note && current?.kind !== 'list' ? [...extractNoteTags(buffer)] : [],
+  );
+  // Until its first sync a new note has no owner on record: it's yours.
+  const mine = $derived(
+    !!current && (current.role === 'owner' || current.revision === 0),
+  );
   const noteCrumbs = $derived(
     collectionsForFile(
       collections,
@@ -314,6 +502,28 @@
         ?.replace(/\.(md|list)$/, '') ||
       'Your next thought',
   );
+  /** Where Back from the open note or file goes, by name. */
+  const backLabel = $derived(
+    showInbox
+      ? 'Inbox'
+      : activeCollection
+        ? activeCollection.name
+        : showTags
+          ? 'Tags'
+          : query.trim()
+            ? 'Search'
+            : browse && filters.tag
+              ? `#${filters.tag}`
+              : browse === 'notes'
+                ? 'Notes'
+                : browse === 'lists'
+                  ? 'Lists'
+                  : browse === 'shared'
+                    ? 'Shared'
+                    : browse === 'all'
+                      ? 'Search'
+                      : 'Home',
+  );
   const conflictTree = $derived({
     label: '',
     path: '',
@@ -322,9 +532,9 @@
   });
   // The sidebar's sections: Recent (yours, notes and lists together) and
   // Shared (a tree by person). Pinned is the home screen's pins.
-  const recent = $derived(recentTree(entries, filter));
-  const recentHasMore = $derived(recentMore(entries, filter));
-  const sharedTree = $derived(tabTree(entries, 'shared', filter));
+  const recent = $derived(recentTree(entries));
+  const recentHasMore = $derived(recentMore(entries));
+  const sharedTree = $derived(tabTree(entries, 'shared'));
   /** The rest of this tab, as the empty search does: newest edit first. */
   function showMore() {
     flushSave();
@@ -332,6 +542,8 @@
     account = false;
     file = null;
     browse = tab;
+    placePage = 1;
+    placeSearch = '';
     filters = {
       ...NO_FILTERS,
       kind: tab === 'notes' ? 'notes' : tab === 'lists' ? 'lists' : '',
@@ -568,6 +780,13 @@
     }
     if (problems.length) error = problems.join('; ');
   }
+  function openFiling() {
+    menu = false;
+    filingSection = '';
+    filingCollectionId = filingChoices[0]?.id ?? '';
+    filingProblem = '';
+    filingSheet = true;
+  }
   function openTags() {
     flushSave();
     showInbox = false;
@@ -614,7 +833,128 @@
     loading = false;
     drawer = false;
     panel = false;
+    menu = false;
+    // The list it was opened from, where you left it.
+    void tick().then(() => scrollTo(0, leftAt));
   }
+  let leftAt = 0;
+  // Deleting is one tap and an Undo, not a question. The daemon is told once
+  // the Undo has gone, with the exact version that was open: changed since
+  // (another device), the note is kept.
+  type Gone = { entry: Entry; name: string; hash: string; vault: string };
+  let deleted = $state.raw<Gone | null>(null);
+  // Gone from the screen, not yet from the daemon's list.
+  const leaving = new Set<string>();
+  const deletion = undoable<Gone>(UNDO_MS, async (gone) => {
+    if (deleted === gone) deleted = null;
+    try {
+      await request(gone.vault, {
+        method: 'delete_note',
+        params: { path: gone.entry.path, if_hash: gone.hash },
+      });
+    } catch (cause) {
+      const why = describe(cause);
+      error = /\b409\b/.test(why)
+        ? `“${gone.name}” changed somewhere else, so it was kept.`
+        : `“${gone.name}” wasn't deleted: ${why}`;
+    }
+    leaving.delete(gone.entry.id);
+    if (gone.vault === connectedVault) await refresh(true).catch(() => {});
+  });
+  async function deleteOpen() {
+    menu = false;
+    const entry = current;
+    if (!note || !entry || !mine) return;
+    const name = title;
+    // What's typed is saved first, so what comes back is all of it.
+    if (saveTimer) clearTimeout(saveTimer);
+    await save();
+    if (note?.path !== entry.path) return;
+    if (drafts[entry.path]) {
+      error = `“${name}” has changes that aren't saved yet, so it wasn't deleted.`;
+      return;
+    }
+    const gone = { entry, name, hash: note.hash, vault: connectedVault };
+    leaving.add(entry.id);
+    entries = entries.filter((e) => e.id !== entry.id);
+    closeNote();
+    deletion.schedule(gone);
+    deleted = gone;
+  }
+  async function undoDelete() {
+    const gone = deletion.undo();
+    deleted = null;
+    if (!gone) return;
+    leaving.delete(gone.entry.id);
+    try {
+      await refresh(true);
+      const entry = entries.find((e) => e.id === gone.entry.id);
+      if (entry) await open(entry);
+    } catch (cause) {
+      error = describe(cause);
+    }
+  }
+  // Android's Back closes what's open, a layer at a time (#lib/back.ts).
+  const depth = $derived(
+    (settings ||
+    showInbox ||
+    showTags ||
+    activeCollection ||
+    browse ||
+    query.trim()
+      ? 1
+      : 0) +
+      (note || file || loading ? 1 : 0) +
+      (menu ||
+      panel ||
+      drawer ||
+      account ||
+      switcher ||
+      creating ||
+      filingSheet ||
+      renaming ||
+      sharing ||
+      collectionModal ||
+      shareWarning
+        ? 1
+        : 0),
+  );
+  function closeTop() {
+    const itemSheet = document.querySelector<HTMLDialogElement>(
+      'dialog.item-sheet[open]',
+    );
+    if (itemSheet) itemSheet.close();
+    else if (shareWarning) shareWarning.oncancel();
+    else if (collectionModal) collectionModal = null;
+    else if (creating) creating = null;
+    else if (filingSheet) filingSheet = false;
+    else if (renaming) renaming = false;
+    else if (sharing) sharing = false;
+    else if (switcher) switcher = false;
+    else if (menu) menu = false;
+    else if (account) account = false;
+    else if (drawer) drawer = false;
+    else if (panel) panel = false;
+    else if (note || file || loading) closeNote();
+    else if (settings) settings = false;
+    else if (activeCollection) collectionBack();
+    else home();
+  }
+  const back = backStack({
+    depth: () => depth,
+    close: closeTop,
+    push: (n) =>
+      void goto('', { state: { layer: n }, shallow: true, reset: false }),
+    go: (by) => history.go(by),
+  });
+  $effect(() => {
+    void depth;
+    untrack(back.settle);
+  });
+  $effect(() => {
+    const at = (page.state as { layer?: number }).layer ?? 0;
+    untrack(() => back.arrived(at));
+  });
   /** The bar's Notes and Lists: every one, newest edit first, as the web's
    * Notes and Lists pages. */
   function browseTab(next: Tab) {
@@ -623,6 +963,14 @@
     showInbox = false;
     tab = next;
     showMore();
+  }
+  /** The web's Search page: what matches, or for nothing typed everything,
+   * newest edit first. */
+  function searchFor(text: string) {
+    home();
+    browse = 'all';
+    query = text;
+    sidebarQuery = '';
   }
   /** Today: today's daily note, made the first time it's opened. */
   function openToday() {
@@ -649,9 +997,6 @@
   $effect(() => {
     document.documentElement.classList.toggle('frame-browse-open', drawer);
   });
-  // New, from the bar: a note or a list, by name.
-  let creating = $state<'note' | 'list' | null>(null);
-  let newName = $state('');
   async function createNew(event: SubmitEvent) {
     event.preventDefault();
     const kind = creating;
@@ -665,6 +1010,7 @@
     }
     error = '';
     try {
+      await deletion.flush(); // it may have had this name
       const initialContent =
         kind === 'list'
           ? newListText(name)
@@ -745,7 +1091,12 @@
     });
     if (own !== session) return;
     status = nextStatus;
-    if (nextEntries) entries = nextEntries;
+    if (nextEntries) {
+      const open = current;
+      const now = open && nextEntries.find((entry) => entry.id === open.id);
+      if (open && now && now.path !== open.path) follow(open.path, now.path);
+      entries = nextEntries.filter((entry) => !leaving.has(entry.id));
+    }
     conflicts = nextConflicts;
     homePins = nextPins;
     collections = nextCollections;
@@ -755,8 +1106,12 @@
     const own = session;
     const targets = [
       path,
-      path.replace(/\.md$/, ''),
-      path.split('/').at(-1)!.replace(/\.md$/, ''),
+      path.replace(/\.(md|list)$/, ''),
+      path.split('/').at(-1)!,
+      path
+        .split('/')
+        .at(-1)!
+        .replace(/\.(md|list)$/, ''),
     ];
     const ids = new Set(
       (
@@ -837,6 +1192,7 @@
   ) {
     const existing = itemNoteEntry(listPath, item);
     if (existing) return void (await open(existing));
+    await deletion.flush();
     const listName = listPath
       .split('/')
       .at(-1)!
@@ -873,12 +1229,13 @@
   /** Every note, file and list with a tag, as the web's ?tag= search. */
   function showTag(tag: string) {
     home();
-    browse = 'notes';
+    browse = 'all';
     filters = { ...NO_FILTERS, tag };
   }
   /** An image or a PDF: its preview, its tags, and the notes it's in. */
   async function openFile(entry: Entry) {
     flushSave();
+    if (!note && !file) leftAt = scrollY;
     settings = false;
     account = false;
     drawer = false;
@@ -973,6 +1330,7 @@
       });
       listTags = res.tags;
       listTagDraft = '';
+      tagging = false;
       await refresh(true);
     } catch (cause) {
       error = describe(cause);
@@ -1025,7 +1383,7 @@
     }
   }
   async function shareCollectionModal(username: string, role: string) {
-    if (!collectionModal?.collection) return;
+    if (!collectionModal?.collection) return false;
     collectionModalBusy = true;
     collectionModalError = '';
     try {
@@ -1035,8 +1393,10 @@
       });
       collections = collections.map((c) => (c.id === updated.id ? updated : c));
       collectionModal = { ...collectionModal, collection: updated };
+      return true;
     } catch (cause) {
       collectionModalError = describe(cause);
+      return false;
     } finally {
       collectionModalBusy = false;
     }
@@ -1089,6 +1449,12 @@
   async function open(entry: Entry, focus = false) {
     if (entry.kind === 'attachment') return void openFile(entry);
     flushSave();
+    if (!note && !file) leftAt = scrollY;
+    const from = note?.path;
+    menu = false;
+    tagging = false;
+    renaming = false;
+    sharing = false;
     settings = false;
     account = false;
     file = null;
@@ -1124,6 +1490,10 @@
       }
       remoteChanged = Boolean(draft);
       backlinks = [];
+      if (from !== entry.path) {
+        await tick();
+        scrollTo(0, 0);
+      }
       await refresh();
       await getBacklinks(entry.path);
     } catch (cause) {
@@ -1138,6 +1508,7 @@
     const path = todayPath(new Date());
     error = '';
     try {
+      await deletion.flush();
       await rpc<Note>({
         method: 'write_note',
         params: { path, content: '', if_hash: null },
@@ -1341,6 +1712,7 @@
       !confirm('Changing vaults clears unsaved buffers. Continue?')
     )
       return;
+    void deletion.flush();
     const own = ++session;
     opening++;
     cancel();
@@ -1422,6 +1794,7 @@
         account = false;
         return;
       }
+      if (panel && !switcher) panel = false;
       if (!note && !switcher) query = '';
       switcher = false;
       drawer = false;
@@ -1542,7 +1915,9 @@
       });
     // A phone can stop a hidden app at any time: save before it does.
     const hidden = () => {
-      if (document.visibilityState === 'hidden') flushSave();
+      if (document.visibilityState !== 'hidden') return;
+      flushSave();
+      void deletion.flush();
     };
     document.addEventListener('visibilitychange', hidden);
     window.addEventListener('pagehide', flushSave);
@@ -1732,8 +2107,130 @@
   </section>
 {/snippet}
 
-{#snippet collectionCrumbs()}
-  {#if filingCrumbs.length || (filingEntry?.role === 'owner' && ownCollections.length)}
+{#snippet placeRow(entry: Entry, meta: string)}<button
+    class="row-link"
+    onclick={() => void open(entry)}
+    ><span class="badge" class:list={entry.kind === 'list'}
+      ><Icon name={kindIcon(entry)} size="sm" /></span
+    ><span class="text"
+      ><span class="title"
+        >{entry.kind === 'attachment'
+          ? entry.path.split('/').at(-1)
+          : entryTitle(entry)}</span
+      >{#if meta}<span class="meta">{meta}</span>{/if}</span
+    >{#if !entry.local}<span class="end" title="Downloads when opened"
+        ><Icon name="cloud" size="sm" /></span
+      >{:else if entry.kind === 'list'}<span class="end"
+        ><Icon name="chevron" size="sm" /></span
+      >{/if}</button
+  >{/snippet}
+
+<!-- The web's Notes and Lists pages (templates/web/notes.html, lists.html). -->
+{#snippet placePageView()}
+  {@const lists = place === 'lists'}
+  <main class="main">
+    <div class="topbar">
+      <h1 class="title tab">{lists ? 'Lists' : 'Notes'}</h1>
+      <button
+        class="round"
+        aria-label={lists ? 'New list' : 'New note'}
+        onclick={() => {
+          newName = '';
+          creating = lists ? 'list' : 'note';
+        }}><Icon name="plus" /></button
+      >
+    </div>
+    {@render messages()}
+    {#if lists}
+      {@const own = placeRows.filter(
+        (e) => e.role === 'owner' || e.revision === 0,
+      )}
+      {@const theirs = placeRows.filter((e) => !own.includes(e))}
+      {#if own.length}<div class="section" style="margin-top:4px">
+          <div class="card">
+            {#each own as entry (entry.id)}{@render placeRow(entry, '')}{/each}
+          </div>
+        </div>{:else if !theirs.length}<p class="empty">
+          No lists yet. Start one: groceries, packing, chores.
+        </p>{/if}
+      {#if theirs.length}<div class="section">
+          <span class="label">Shared with you</span>
+          <div class="card">
+            {#each theirs as entry (entry.id)}{@render placeRow(
+                entry,
+                `${entry.path.split('/')[1]}'s${entry.role === 'read' ? ' · read-only' : ''}`,
+              )}{/each}
+          </div>
+        </div>{/if}
+    {:else}
+      <form
+        class="searchbox compact"
+        role="search"
+        style="margin:4px 0 8px"
+        onsubmit={(event) => {
+          event.preventDefault();
+          searchFor(placeSearch);
+        }}
+      >
+        <Icon name="search" size="sm" /><input
+          type="search"
+          bind:value={placeSearch}
+          placeholder="Search notes"
+          aria-label="Search notes"
+          autocomplete="off"
+          enterkeyhint="search"
+        />
+      </form>
+      <div class="row" style="flex-wrap:wrap;margin:0 0 6px">
+        <button class="btn quiet" onclick={openToday}
+          ><Icon name="calendar" />Today</button
+        ><button class="btn quiet" onclick={openTags}
+          ><Icon name="hash" />Tags</button
+        >
+      </div>
+      {#if placeRows.length}<div class="section">
+          <span class="label"
+            >Recently changed{placeRows.length > PLACE_PAGE
+              ? ` · ${placeRows.length}`
+              : ''}</span
+          >
+          <div class="card">
+            {#each placeRows.slice((placePage - 1) * PLACE_PAGE, placePage * PLACE_PAGE) as entry (entry.id)}{@render placeRow(
+                entry,
+                entry.modified_at
+                  ? `Edited ${changedMid(entry.modified_at, Date.now())}`
+                  : '',
+              )}{/each}
+          </div>
+        </div>
+        {#if placeRows.length > PLACE_PAGE}<div
+            class="row"
+            style="justify-content:space-between;margin-top:8px"
+          >
+            {#if placePage > 1}<button
+                class="btn quiet"
+                onclick={() => {
+                  placePage--;
+                  scrollTo(0, 0);
+                }}>Newer</button
+              >{:else}<span></span>{/if}
+            {#if placePage * PLACE_PAGE < placeRows.length}<button
+                class="btn quiet"
+                onclick={() => {
+                  placePage++;
+                  scrollTo(0, 0);
+                }}>Older</button
+              >{/if}
+          </div>{/if}
+      {:else}<p class="empty">
+          No notes yet. Start today's note or write something.
+        </p>{/if}
+    {/if}
+  </main>
+{/snippet}
+
+{#snippet collectionCrumbs(withAdd = false)}
+  {#if filingCrumbs.length || (withAdd && filingEntry?.role === 'owner' && ownCollections.length)}
     <nav class="coll-crumbs" aria-label="Collections">
       {#each filingCrumbs as cc (cc.collection.id)}
         <button
@@ -1753,16 +2250,8 @@
           {/if}
         </button>
       {/each}
-      {#if filingEntry?.role === 'owner' && ownCollections.length}
-        <button
-          type="button"
-          class="coll-crumb"
-          onclick={() => {
-            filingSection = '';
-            filingCollectionId = filingChoices[0]?.id ?? '';
-            filingProblem = '';
-            filingSheet = true;
-          }}
+      {#if withAdd && filingEntry?.role === 'owner' && ownCollections.length}
+        <button type="button" class="coll-crumb" onclick={openFiling}
           ><Icon name="plus" size="sm" /><span
             >{filingCrumbs.some((c) => c.collection.role === 'owner')
               ? 'Collections'
@@ -1926,15 +2415,23 @@
         >
       </div>
       <div class="frame-sidebar-scroll">
-        <label class="frame-search"
-          ><Icon name="search" size="sm" /><input
-            type="search"
-            bind:value={filter}
-            aria-label="Filter notes and lists"
-            placeholder="Filter notes and lists"
-            autocomplete="off"
-          /></label
+        <form
+          class="frame-search"
+          role="search"
+          onsubmit={(event) => {
+            event.preventDefault();
+            searchFor(sidebarQuery);
+          }}
         >
+          <Icon name="search" size="sm" /><input
+            type="search"
+            bind:value={sidebarQuery}
+            aria-label="Search notes and lists"
+            placeholder="Search notes and lists"
+            autocomplete="off"
+            enterkeyhint="search"
+          />
+        </form>
         <div class="frame-places">
           <button
             class="frame-link"
@@ -1986,11 +2483,6 @@
             ><Icon name="hash" size="sm" /><span class="name">Tags</span
             ></button
           >
-          <button class="frame-link" onclick={find}
-            ><Icon name="search" size="sm" /><span class="name"
-              >Find a note</span
-            ><span class="frame-count frame-pinned-only">Ctrl K</span></button
-          >
           {#if conflicts.length || conflictOnly}<button
               class="frame-link"
               aria-current={conflictOnly ? 'page' : undefined}
@@ -2000,7 +2492,7 @@
               ><span class="frame-count">{conflicts.length}</span></button
             >{/if}
         </div>
-        {#if !conflictOnly && !filter}
+        {#if !conflictOnly}
           <details class="frame-section" open>
             <summary>Collections</summary>
             {#if hasOwnCollection}
@@ -2064,10 +2556,7 @@
             />
           </div>
         {:else}
-          {#if sidebarPins.length && !filter}<details
-              class="frame-section"
-              open
-            >
+          {#if sidebarPins.length}<details class="frame-section" open>
               <summary>Pinned</summary>
               {#each sidebarPins as tile (tile.key)}<button
                   class="frame-link"
@@ -2085,7 +2574,7 @@
           <details class="frame-section" open>
             <summary>Recent</summary>
             {#if !recent.files.length}<p class="muted empty-tab">
-                {filter ? 'Nothing matches.' : 'No notes or lists yet.'}
+                Nothing yet.
               </p>{/if}
             <Tree
               tree={recent}
@@ -2094,20 +2583,29 @@
             />
             {#if recentHasMore}<button
                 class="frame-link frame-add"
-                onclick={() => browseTab('notes')}>Show more</button
+                onclick={() => searchFor('')}>Show more</button
               >{/if}
+            <button
+              class="frame-link frame-add"
+              onclick={() => {
+                drawer = false;
+                error = '';
+                creating = 'list';
+              }}
+              ><Icon name="plus" size="sm" /><span class="name">New list</span
+              ></button
+            >
           </details>
           <details class="frame-section" open>
             <summary>Shared</summary>
             {#if !sharedTree.children.length && !sharedTree.files.length}<p
                 class="muted empty-tab"
               >
-                {filter ? 'Nothing matches.' : "Nothing's shared with you yet."}
+                Nothing's shared with you yet.
               </p>{/if}
             <Tree
               tree={sharedTree}
               selected={note?.path ?? ''}
-              expand={!!filter}
               onopen={(entry) => void open(entry)}
             />
           </details>
@@ -2195,40 +2693,37 @@
       role="presentation"
       onclick={() => (drawer = false)}
     ></div>
-    <div class="stage frame-main">
+    <div class="stage frame-main" class:writing={note && mode === 'source'}>
       {#if note}
-        <main class="main">
-          <div class="topbar sticky">
-            <button class="round" aria-label="Back" onclick={closeNote}
-              ><Icon name="back" /></button
-            >
-            <span class="title muted"
-              >{folderOf(note.path).at(-1) ?? 'Vault'}</span
-            >
-            <button
-              class="round"
-              aria-label="Links, properties and notes like this"
-              aria-controls="side-panel"
-              aria-expanded={panel}
-              onclick={() => (panel = !panel)}><Icon name="panel" /></button
-            >
-            {#if current && (current.kind === 'note' || current.kind === 'list') && !conflictPaths.has(current.path)}<button
-                class="round"
-                aria-label={pinned ? 'Unpin from home' : 'Pin to home'}
-                aria-pressed={pinned}
-                title={pinned ? 'Unpin from home' : 'Pin to home'}
-                onclick={() => void setPins(togglePin(homePins, current!.id))}
-                ><Icon name="pin" /></button
-              >{/if}
-            {#if note.readonly}<span class="chip copper">Read-only</span
-              >{:else if saveProblem}<button
-                class="btn quiet"
-                title={saveProblem}
-                onclick={retrySave}>Not saved · Retry</button
-              >{:else}<span class="save-state" role="status" aria-live="polite"
-                >{dirty || saving ? 'Saving…' : 'Saved'}</span
-              >{/if}
-          </div>
+        <NoteBar back={backLabel} {title} onback={closeNote}>
+          {#if note.readonly}<span class="chip plain"
+              ><Icon name="lock" size="sm" />Read-only</span
+            >{:else if saveProblem}<button
+              class="chip danger"
+              title={saveProblem}
+              onclick={retrySave}>Not saved · Retry</button
+            >{:else}<span class="save-state" role="status"
+              >{#if saving}<span class="save-slow">Saving…</span>{/if}</span
+            >{/if}
+          <button
+            class="bar-button wide-only"
+            aria-label="Links and details"
+            title="Links and details"
+            aria-controls="side-panel"
+            aria-expanded={panel}
+            onclick={() => (panel = !panel)}><Icon name="panel" /></button
+          >
+          <button
+            class="bar-button"
+            bind:this={menuButton}
+            aria-label="More: pin, collections, delete"
+            title="More"
+            aria-haspopup="dialog"
+            aria-expanded={menu}
+            onclick={() => (menu = true)}><Icon name="more-h" /></button
+          >
+        </NoteBar>
+        <main class="main note-page">
           {@render messages()}
           {#if saveProblem}<div class="notice" role="alert">
               <p>
@@ -2253,84 +2748,73 @@
             </div>{/if}
           <header class="note-head">
             {@render collectionCrumbs()}
-            {#if folderOf(note.path).length}<p class="crumbs">
-                {folderOf(note.path).join(' / ')}
-              </p>{/if}
             <!-- The note opens with its title as a heading: don't show it twice. -->
             {#if !opensWithTitle(note.content, title)}<h1>{title}</h1>{/if}
-            <div class="tags">
-              {#if current?.kind === 'list'}<span class="chip"
-                  ><Icon name="list" size="sm" />List</span
-                >{/if}
-              {#if current?.kind === 'list'}
-                {#each listTags as t (t)}
-                  {#if !note.readonly}
-                    <span class="tag-form">
-                      <button
-                        type="button"
-                        class="tag"
-                        onclick={() => showTag(t)}>#{t}</button
-                      >
-                      <button
+            {#if listTags.length || (current && (!mine || conflictPaths.has(current.path)))}<div
+                class="tags"
+              >
+                {#if current && !mine}<span class="chip plain"
+                    ><Icon name="people" size="sm" />{note.path.split('/')[1]}'s {current?.kind ===
+                    'list'
+                      ? 'list'
+                      : 'note'}</span
+                  >{/if}
+                {#if current && conflictPaths.has(current.path)}<span
+                    class="chip danger">Conflict copy</span
+                  >{/if}
+                {#each listTags as t (t)}<span class="tag-form"
+                    ><button
+                      type="button"
+                      class="tag"
+                      onclick={() => showTag(t)}>#{t}</button
+                    >{#if !note.readonly}<button
                         type="button"
                         class="tag-x"
                         aria-label="Remove #{t}"
                         onclick={() => void retagList([], [t])}
-                      >
-                        <Icon name="close" size="sm" />
-                      </button>
-                    </span>
-                  {:else}
-                    <button type="button" class="tag" onclick={() => showTag(t)}
-                      >#{t}</button
-                    >
-                  {/if}
-                {/each}
-              {/if}
-              {#if current?.role === 'read'}<span class="chip plain"
-                  >Shared with you · read-only</span
-                >{:else if current?.role === 'edit'}<span class="chip plain"
-                  >Shared with you</span
-                >{/if}
-              {#if current && conflictPaths.has(current.path)}<span
-                  class="chip danger">Conflict copy</span
-                >{/if}
-            </div>
-            {#if current?.kind === 'list' && !note.readonly}
+                        ><Icon name="close" size="sm" /></button
+                      >{/if}</span
+                  >{/each}
+              </div>{/if}
+            {#if tagging && current?.kind === 'list' && mode === 'list' && !note.readonly}
               <form
-                class="row"
-                style="margin-top:8px;max-width:340px"
+                class="row tag-add"
                 onsubmit={(e) => {
                   e.preventDefault();
                   const added = listTagDraft
-                    .replace(/,/g, ' ')
-                    .split(/\s+/)
-                    .map((t) => t.replace(/^#/, '').trim())
+                    .split(/[\s,]+/)
+                    .map((t) => t.replace(/^#/, ''))
                     .filter(Boolean);
                   if (added.length) void retagList(added, []);
+                  else tagging = false;
                 }}
               >
+                <!-- svelte-ignore a11y_autofocus -->
                 <input
                   type="text"
                   bind:value={listTagDraft}
-                  placeholder="Add tag (e.g. vfitness)"
-                  aria-label="Add tag to list"
+                  placeholder="Add a tag, like trip"
+                  aria-label="Add a tag"
                   autocomplete="off"
+                  autocapitalize="none"
+                  spellcheck="false"
+                  enterkeyhint="done"
+                  autofocus
+                  onkeydown={(e) => {
+                    if (e.key === 'Escape') tagging = false;
+                  }}
                 />
-                <button class="btn quiet" type="submit">Tag</button>
+                <button class="btn" type="submit">Add</button>
               </form>
             {/if}
-            {#if current?.kind === 'list'}<div class="tabs" role="tablist">
-                <button
-                  role="tab"
-                  aria-selected={mode === 'list'}
-                  onclick={() => (mode = 'list')}>List</button
-                ><button
-                  role="tab"
-                  aria-selected={mode === 'source'}
-                  onclick={() => (mode = 'source')}>Markdown</button
+            {#if current?.kind === 'list' && mode === 'source'}<p
+                class="as-markdown"
+              >
+                {note.readonly ? 'As Markdown' : 'Editing as Markdown'}
+                <button class="chip" onclick={() => (mode = 'list')}
+                  >Back to the list</button
                 >
-              </div>{/if}
+              </p>{/if}
           </header>
           {#if loading}<p class="muted" role="status">Opening…</p>{/if}
           {#key note.path}{#if mode === 'list'}<ListView
@@ -2352,10 +2836,12 @@
             class="side-panel"
             class:open={panel}
             id="side-panel"
-            aria-label="About this note"
+            aria-label="About this {current?.kind === 'list' ? 'list' : 'note'}"
           >
             <div class="side-panel-head">
-              <h2>About this note</h2>
+              <h2>
+                About this {current?.kind === 'list' ? 'list' : 'note'}
+              </h2>
               <button
                 class="round"
                 aria-label="Close"
@@ -2370,17 +2856,14 @@
               >
               {#if backlinks.length}<div class="card">
                   {#each backlinks as link (link.id)}<button
-                      class="row-link"
+                      class="row-link backlink"
                       onclick={() => void open(link)}
-                      ><span class="badge {link.kind === 'list' ? 'list' : ''}"
-                        ><Icon
-                          name={link.kind === 'list' ? 'list' : 'note'}
-                          size="sm"
-                        /></span
                       ><span class="text"
                         ><span class="title">{link.title || link.path}</span
-                        ><span class="meta">{link.path}</span></span
-                      ><Icon name="chevron" size="sm" /></button
+                        >{#each contexts[link.id] ?? [] as line, i (i)}<span
+                            class="snippet">{line}</span
+                          >{/each}</span
+                      ></button
                     >{/each}
                 </div>{:else}<p class="muted backlinks-empty">
                   No other notes link here.
@@ -2396,13 +2879,15 @@
                     >{/each}
                 </div>
               </section>{/if}
-            <section class="side-block">
-              <span class="label">Like this</span>
-              {#if similar === null}<p class="muted backlinks-empty">
-                  Looking…
-                </p>{:else if similarProblem}<p class="muted backlinks-empty">
-                  {similarProblem}
-                </p>{:else if similar.length}<div class="card">
+            {#if shares && shares.path === note.path && shares.people.length}<section
+                class="side-block"
+              >
+                <span class="label">Shared with</span>
+                <p style="margin:0 4px">{shares.people.join(', ')}</p>
+              </section>{/if}
+            {#if similar.length}<section class="side-block">
+                <span class="label">Like this</span>
+                <div class="card">
                   {#each similar as link (link.id)}<button
                       class="row-link"
                       onclick={() => openPath(link.path)}
@@ -2411,10 +2896,17 @@
                         ><span class="title">{link.title}</span></span
                       ></button
                     >{/each}
-                </div>{:else}<p class="muted backlinks-empty">
-                  Nothing close yet.
-                </p>{/if}
-            </section>
+                </div>
+              </section>{/if}
+            {#if noteTags.length}<section class="side-block">
+                <span class="label">Tags</span>
+                <div class="tags">
+                  {#each noteTags as tag (tag)}<button
+                      class="tag"
+                      onclick={() => showTag(tag)}>#{tag}</button
+                    >{/each}
+                </div>
+              </section>{/if}
             {#if props.length}<section class="side-block">
                 <span class="label">Properties</span>
                 <dl class="props card">
@@ -2430,6 +2922,92 @@
               <button class="btn quiet" onclick={retrySave}>Try again</button>
             </p>{/if}
         </main>
+        {#if menu}{@const kind = current?.kind === 'list' ? 'list' : 'note'}
+          <ActionMenu
+            label="More"
+            anchor={menuButton}
+            onclose={() => (menu = false)}
+          >
+            {#if current && !conflictPaths.has(current.path)}<button
+                class="frame-popover-item"
+                onclick={() => {
+                  menu = false;
+                  void setPins(togglePin(homePins, current!.id));
+                }}
+                ><Icon name="pin" size="sm" />{pinned
+                  ? 'Unpin from home'
+                  : 'Pin to home'}</button
+              >{/if}
+            {#if current?.role === 'owner' && ownCollections.length}<button
+                class="frame-popover-item"
+                onclick={openFiling}
+                ><Icon name="folder" size="sm" />Collections…</button
+              >{/if}
+            {#if kind === 'list' && !note.readonly && mode === 'list'}<button
+                class="frame-popover-item"
+                onclick={() => {
+                  menu = false;
+                  tagging = true;
+                  scrollTo(0, 0);
+                }}><Icon name="hash" size="sm" />Add a tag…</button
+              >{/if}
+            {#if kind === 'list' ? !note.readonly && mode === 'list' : mine}<button
+                class="frame-popover-item"
+                onclick={openRename}
+                ><Icon name="edit" size="sm" />Rename…</button
+              >{/if}
+            {#if kind === 'list' && mine}<button
+                class="frame-popover-item"
+                onclick={openShare}
+                ><Icon name="share" size="sm" />Share…</button
+              >{/if}
+            {#if kind === 'list'}<button
+                class="frame-popover-item"
+                onclick={() => {
+                  menu = false;
+                  mode = mode === 'list' ? 'source' : 'list';
+                }}
+                ><Icon
+                  name={mode === 'list' ? 'code' : 'list'}
+                  size="sm"
+                />{mode === 'list'
+                  ? note.readonly
+                    ? 'Show the Markdown'
+                    : 'Edit as Markdown'
+                  : 'Back to the list'}</button
+              >{/if}
+            <button
+              class="frame-popover-item"
+              onclick={() => {
+                menu = false;
+                panel = true;
+              }}><Icon name="panel" size="sm" />Links and details</button
+            >
+            <div class="frame-popover-divider"></div>
+            {#if mine}<button
+                class="frame-popover-item menu-delete"
+                onclick={() => void deleteOpen()}
+                ><Icon name="trash" size="sm" />Delete {kind}</button
+              >{:else}<p class="menu-foot">
+                Only {note.path.split('/')[1]} can delete this {kind}.
+              </p>{/if}
+            <p class="menu-foot">
+              {[
+                note.readonly
+                  ? 'Read-only'
+                  : saveProblem
+                    ? 'Not saved yet'
+                    : dirty || saving
+                      ? 'Saving…'
+                      : 'Saved',
+                current?.modified_at
+                  ? `Edited ${changedMid(current.modified_at, Date.now())}`
+                  : '',
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            </p>
+          </ActionMenu>{/if}
       {:else if file}
         {@const name = file.path.split('/').at(-1) ?? file.path}
         {@const src =
@@ -2437,20 +3015,12 @@
             ? vaultImageUrl(connectedVault, file.path)
             : null}
         {@const canTag = file.role === 'owner' || file.role === 'edit'}
+        <NoteBar back={backLabel} title={name} onback={closeNote} />
         <main class="main">
-          <div class="topbar sticky">
-            <button class="round" aria-label="Back" onclick={closeNote}
-              ><Icon name="back" /></button
-            >
-            <span class="title muted"
-              >{kindIcon(file) === 'image' ? 'Image' : 'File'}</span
-            >
-            <span class="round ghost" aria-hidden="true"></span>
-          </div>
           {@render messages()}
           <article class="paper file-page">
             <header class="note-head">
-              {@render collectionCrumbs()}
+              {@render collectionCrumbs(true)}
               <h1>{name}</h1>
               {#if file.role === 'read'}<div class="tags">
                   <span class="chip plain">Shared with you · read-only</span>
@@ -2700,8 +3270,8 @@
                         <div class="frame-settings-row">
                           <div class="frame-settings-row-copy">
                             <p class="frame-settings-row-desc">
-                              Nothing pinned. Pin a note or a list with the pin
-                              button at its top.
+                              Nothing pinned. Open a note or a list and choose
+                              Pin to home in its ⋯ menu.
                             </p>
                           </div>
                         </div>
@@ -2905,62 +3475,84 @@
           }}
         />
       {:else}
-        <div class="scene home-scene" class:searching={viewing}>
-          {#if !viewing}{@render hills()}{/if}
-          <main class="main home" class:searching={viewing}>
-            <!-- No top bar, as on the web: the sidebar and its sync and
+        {#if place}{@render placePageView()}{:else}
+          <div class="scene home-scene" class:searching={viewing}>
+            {#if !viewing}{@render hills()}{/if}
+            <main class="main home" class:searching={viewing}>
+              <!-- No top bar, as on the web: the sidebar and its sync and
                  settings menu are Browse, in the bar. -->
-            {@render messages()}
-            <div class="hero">
-              {#if !viewing}<h1 class="wordmark">
-                  <img src={logo} alt="" />vJournal
-                </h1>{/if}
-              <!-- Search is its own screen, as on the web: back, the box,
+              {@render messages()}
+              <div class="hero">
+                {#if !viewing}<h1 class="wordmark">
+                    <img src={logo} alt="" />vJournal
+                  </h1>{/if}
+                <!-- Search is its own screen, as on the web: back, the box,
                    then filters and results. Only home shows the pins. The
                    box stays the same element, so typing keeps its focus. -->
-              <div class="search-row">
-                {#if viewing}<button
-                    class="round"
-                    aria-label="Back"
-                    onclick={home}><Icon name="back" /></button
-                  >{/if}
-                <label class="searchbox"
-                  ><Icon name="search" /><input
-                    type="search"
-                    bind:this={homeSearch}
-                    bind:value={query}
-                    onkeydown={paletteKey}
-                    aria-label="Search notes and lists"
-                    placeholder="Search notes and lists"
-                    autocomplete="off"
-                    enterkeyhint="search"
-                  /><kbd class="wide-only">Ctrl K</kbd></label
-                >
+                <div class="search-row">
+                  {#if viewing}<button
+                      class="round ghost"
+                      aria-label="Back"
+                      onclick={home}><Icon name="back" /></button
+                    >{/if}
+                  <label class="searchbox"
+                    ><Icon name="search" /><input
+                      type="search"
+                      bind:this={homeSearch}
+                      bind:value={query}
+                      onkeydown={paletteKey}
+                      aria-label="Search notes and lists"
+                      placeholder="Search notes and lists"
+                      autocomplete="off"
+                      enterkeyhint="search"
+                    /><kbd class="wide-only">Ctrl K</kbd></label
+                  >
+                </div>
+                {#if !viewing}<nav class="shortcuts" aria-label="Shortcuts">
+                    {#if !homePins.includes(TODAY)}<button onclick={openToday}
+                        ><Icon name="calendar" /><span>Today's note</span
+                        ></button
+                      >{/if}
+                    <button onclick={() => browseTab('notes')}
+                      ><Icon name="note" /><span>Notes</span></button
+                    >
+                    <button onclick={() => browseTab('lists')}
+                      ><Icon name="list" /><span>Lists</span></button
+                    >
+                    <button onclick={() => browseTab('shared')}
+                      ><Icon name="people" /><span>Shared</span></button
+                    >
+                    <button onclick={openTags}
+                      ><Icon name="hash" /><span>Tags</span></button
+                    >
+                  </nav>
+                  <p class="muted status-line">
+                    <span class="live-dot {syncInfo.dot}"></span>{syncInfo.text} ·
+                    {status.files}
+                    {status.files === 1 ? 'note' : 'notes'}{#if dirtyCount}
+                      · {dirtyCount} unsaved{/if}
+                  </p>
+                  {#if syncInfo.detail}<p class="muted status-detail">
+                      {syncInfo.detail}
+                    </p>{/if}{/if}
               </div>
-              {#if !viewing}<p class="muted status-line">
-                  <span class="live-dot {syncInfo.dot}"></span>{syncInfo.text} ·
-                  {status.files}
-                  {status.files === 1 ? 'note' : 'notes'}{#if dirtyCount}
-                    · {dirtyCount} unsaved{/if}
-                </p>
-                {#if syncInfo.detail}<p class="muted status-detail">
-                    {syncInfo.detail}
-                  </p>{/if}{/if}
-            </div>
-            {#if !viewing && homeTiles.length}<div class="quick">
-                {#each homeTiles as tile (tile.key)}<button
-                    class="pill"
-                    onclick={() => void openTile(tile)}
-                    ><Icon
-                      name={tile.kind === 'today' ? 'calendar' : tile.kind}
-                    /><span class="name">{tile.title}</span></button
-                  >{/each}
-              </div>{/if}
-            {#if viewing}{@render resultsView()}{/if}
-          </main>
-        </div>
+              {#if !viewing && homeTiles.length}<div class="quick">
+                  {#each homeTiles as tile (tile.key)}<button
+                      class="pill"
+                      onclick={() => void openTile(tile)}
+                      ><Icon
+                        name={tile.kind === 'today' ? 'calendar' : tile.kind}
+                      /><span class="name">{tile.title}</span></button
+                    >{/each}
+                </div>{/if}
+              {#if viewing}{@render resultsView()}{/if}
+            </main>
+          </div>
+        {/if}
         <nav class="bottombar narrow-only" aria-label="App">
-          <button aria-current={!viewing ? 'page' : undefined} onclick={home}
+          <button
+            aria-current={!viewing && !place ? 'page' : undefined}
+            onclick={home}
             ><Icon name="home" size="lg" /><span>Home</span></button
           ><button
             aria-current={browse === 'notes' && !query.trim()
@@ -2993,6 +3585,11 @@
   </div>
 {/if}
 
+{#if deleted}<div class="toast" role="status">
+    <span>“{deleted.name}” deleted</span><button
+      onclick={() => void undoDelete()}>Undo</button
+    >
+  </div>{/if}
 {#if switcher && connection === 'online'}<dialog
     class="sheet top switcher"
     use:modal
@@ -3057,6 +3654,36 @@
         >{creating === 'list' ? 'Start the list' : 'Start writing'}</button
       >
     </form>
+  </dialog>{/if}
+{#if renaming && note}<dialog
+    class="sheet"
+    use:modal
+    oncancel={() => (renaming = false)}
+    onclick={(event) => {
+      if (event.target === event.currentTarget) renaming = false;
+    }}
+    aria-label="Rename"
+  >
+    <p class="sheet-title">Rename</p>
+    <form class="row" onsubmit={renameOpen}>
+      <!-- svelte-ignore a11y_autofocus -->
+      <input
+        type="text"
+        bind:value={renameTo}
+        required
+        maxlength="200"
+        autocomplete="off"
+        aria-label="Name"
+        spellcheck="false"
+        enterkeyhint="done"
+        autofocus
+      />
+      <button class="btn" type="submit" disabled={renameBusy}>Rename</button>
+    </form>
+    {#if renameProblem}<p class="error" role="alert">{renameProblem}</p>{/if}
+    {#if current?.kind !== 'list'}<p class="muted" style="margin:0 4px">
+        Links written with its old name won't find it.
+      </p>{/if}
   </dialog>{/if}
 {#if filingSheet && filingEntry}<dialog
     class="sheet"
@@ -3133,7 +3760,19 @@
       {/if}
     </div>
   </dialog>{/if}
-{#if collectionModal}
+{#if collectionModal?.mode === 'share' && collectionModal.collection}
+  <ShareModal
+    name={collectionModal.collection.name}
+    about="Every note, list and file tagged #{collectionModal.collection
+      .tag} is shared with these people, including ones tagged later."
+    shares={collectionModal.collection.shares}
+    busy={collectionModalBusy}
+    error={collectionModalError}
+    onclose={() => (collectionModal = null)}
+    onshare={shareCollectionModal}
+    onunshare={(u) => void unshareCollectionModal(u)}
+  />
+{:else if collectionModal && collectionModal.mode !== 'share'}
   <CollectionModal
     mode={collectionModal.mode}
     initialTag={collectionModal.tag ?? ''}
@@ -3153,8 +3792,20 @@
     error={collectionModalError}
     onclose={() => (collectionModal = null)}
     onsave={(payload) => void saveCollectionModal(payload)}
-    onshare={(u, r) => void shareCollectionModal(u, r)}
-    onunshare={(u) => void unshareCollectionModal(u)}
+  />
+{/if}
+{#if sharing && note}
+  <ShareModal
+    name={title}
+    about="A list."
+    shares={shares?.path === note.path ? shares.shares : null}
+    busy={shareBusy}
+    error={shareProblem}
+    onclose={() => (sharing = false)}
+    onshare={(username, role) =>
+      askShares({ method: 'share_file', username, role })}
+    onunshare={(username) =>
+      void askShares({ method: 'unshare_file', username })}
   />
 {/if}
 {#if shareWarning}
@@ -3233,7 +3884,7 @@
     display: flex;
     flex-direction: column;
     min-height: 100dvh;
-    max-width: 36rem;
+    max-width: calc(36rem + 2 * var(--gutter));
   }
   .hero {
     display: grid;
@@ -3291,25 +3942,6 @@
     grid-column: 1 / -1;
     justify-self: center;
     padding: 0 28px;
-  }
-  .note-head {
-    display: grid;
-    gap: 12px;
-    margin: 6px 4px 22px;
-  }
-  .note-head h1 {
-    margin: 0;
-    font-size: clamp(1.9rem, 6.5vw, 2.7rem);
-    font-weight: 800;
-    letter-spacing: -0.035em;
-    line-height: 1.06;
-    overflow-wrap: anywhere;
-  }
-  .note-head .tabs {
-    justify-self: start;
-  }
-  .tags:empty {
-    display: none;
   }
   .backlinks-empty,
   .unsaved-elsewhere {

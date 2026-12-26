@@ -1,8 +1,6 @@
-{# The Collections sheet on a note, list or file page (views._filing). #}
+{# The Collections sheet on a note, list or file page (views._filing), opened by popovertarget="filing". #}
 {% if filing %}
-<details class="sheet">
-  <summary class="coll-crumb" style="cursor:pointer"><svg class="i sm"><use href="#i-plus"/></svg><span>{% if filing.in %}Collections{% else %}Add to collection{% endif %}</span></summary>
-  <div class="sheet-panel" role="dialog" aria-label="Collections">
+<dialog class="sheet" id="filing" popover aria-label="Collections">
     <p class="sheet-title">Collections</p>
     <div class="filing">
       {% for cc in filing.in %}
@@ -35,6 +33,5 @@
       <p class="muted" style="margin:0">It's in all your collections.</p>
       {% endif %}
     </div>
-  </div>
-</details>
+</dialog>
 {% endif %}

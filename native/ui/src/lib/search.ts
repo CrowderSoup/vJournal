@@ -162,6 +162,13 @@ export function changedLabel(ms: number | undefined, now: number): string {
   });
 }
 
+/** The same in the middle of a sentence: "Edited today". */
+export function changedMid(ms: number | undefined, now: number): string {
+  return changedLabel(ms, now).replace(/^(Today|Yesterday)$/, (day) =>
+    day.toLowerCase(),
+  );
+}
+
 /** A result's second line: whose and what it is, a list's items, when it
  * changed, and up to three tags. */
 export function metaLine(row: Result, now: number): string {

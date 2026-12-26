@@ -78,8 +78,6 @@
     },
     '.cm-content': {
       caretColor: 'var(--teal)',
-      padding: '22px 20px 48px',
-      minHeight: 'calc(100dvh - 260px)',
     },
     '.cm-line': { padding: '0' },
     '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--teal)' },
@@ -100,7 +98,7 @@
           journalMarkdown(),
           livePreview(),
           hostedEditor(host),
-          toolbar(),
+          toolbar({ float: true }),
           history(),
           drawSelection(),
           dropCursor(),

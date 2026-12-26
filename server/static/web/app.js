@@ -58,7 +58,10 @@
     const back = event.target.closest("[data-back]");
     if (back && history.length > 1 && document.referrer) {
       try {
-        if (new URL(document.referrer).origin === location.origin) { event.preventDefault(); history.back(); return; }
+        const from = new URL(document.referrer);
+        // A note's Back names a page (views._back): only go back in history if it's that one.
+        const named = !back.matches(".notebar-back") || from.pathname + from.search === back.pathname + back.search;
+        if (from.origin === location.origin && named) { event.preventDefault(); history.back(); return; }
       } catch (_) { /* fall through to the link */ }
     }
 
@@ -114,10 +117,11 @@
       if (root.classList.contains("frame-browse-open")) closeBrowse();
       return;
     }
-    // "/" jumps to search, unless you're typing.
-    if (event.key === "/" && !event.metaKey && !event.ctrlKey && !event.altKey) {
+    // "/" jumps to search, unless you're typing. Ctrl K does anywhere.
+    const ctrlK = (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "k";
+    if (ctrlK || (event.key === "/" && !event.metaKey && !event.ctrlKey && !event.altKey)) {
       const typing = event.target.closest?.("input, textarea, select, [contenteditable]");
-      if (typing) return;
+      if (typing && !ctrlK) return;
       // The page's own search, or the sidebar's where it's showing.
       const box = document.querySelector("[data-live-search] input[name=q], .hero input[name=q]")
         || [...document.querySelectorAll(".frame-search input[name=q]")].find((input) => input.offsetParent);
@@ -208,7 +212,7 @@
   // any --gone--> gone, for good: access was taken away, so stop asking.
   const states = {
     connecting: null, // the badge stays as it was until there's news
-    live: { badge: "live", text: "Live" },
+    live: { badge: "live", text: "" }, // as it should be: says nothing
     reconnecting: { badge: "offline", text: "Reconnecting…" },
     closed: { badge: "offline", text: "Reconnecting…" },
     gone: { badge: "offline", text: "You no longer have access" },
@@ -221,7 +225,7 @@
     state = next;
     const shown = states[next];
     if (!badge || !shown) return;
-    badge.hidden = false;
+    badge.hidden = next === "live";
     badge.dataset.state = shown.badge;
     if (label) label.textContent = shown.text;
   };
@@ -256,39 +260,12 @@
   });
 })();
 
-// --- keep the add bar above the on-screen keyboard -------------------------------
-// Android Chrome shrinks the layout for the keyboard (interactive-widget=
-// resizes-content in base.html), but iOS Safari only shrinks the visual
-// viewport and leaves fixed elements behind the keyboard, so lift the bar by
-// however much is covered.
-(() => {
-  const bar = document.querySelector(".add-bar");
-  const vv = window.visualViewport;
-  if (!bar) return;
-  // The bar grows with a long item and with the section line. Keep the
-  // list's bottom padding in step so the last item can scroll clear of it.
-  if (window.ResizeObserver) {
-    new ResizeObserver(() => document.documentElement.style.setProperty("--add-h", `${bar.offsetHeight}px`)).observe(bar);
-  }
-  if (!vv) return;
-  const fixed = () => getComputedStyle(bar).position === "fixed";
-  const place = () => {
-    if (!fixed()) { bar.style.transform = ""; return; }
-    const covered = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
-    bar.style.transform = covered ? `translateY(-${covered}px)` : "";
-    bar.classList.toggle("keyboard", covered > 0);
-  };
-  vv.addEventListener("resize", place);
-  vv.addEventListener("scroll", place);
-  place();
-})();
-
 // --- editing a note ------------------------------------------------------------
 // The note page is the editor, as in the native app: the server renders the
 // note, and this mounts the live editor over it (form[data-inline]), read-only
 // for readers. The note saves itself as you write (a pause, leaving the page,
-// the phone hiding it), and the bar says Saving… or Saved where Save was. Without this script the page is the rendered note, and Edit is a
-// textarea that posts, at /edit. A direct visit to /edit (a new tab, or a
+// the phone hiding it), and says so only when that's slow or fails. Without
+// this script the page is the rendered note, and Edit is a textarea that posts, at /edit. A direct visit to /edit (a new tab, or a
 // conflict) still works that way, and a save replaces that history entry with
 // the note. editor.js draws the markdown as you type. The textarea stays in
 // the form and is what gets saved.
@@ -359,10 +336,22 @@ function loadEditor(src) {
     const inline = form.hasAttribute("data-inline");
     const readonly = form.hasAttribute("data-readonly");
     const saveButton = inline ? document.querySelector("[data-save]") : null;
+    const slowSave = inline ? document.querySelector("[data-saving]") : null;
+    const saveState = inline ? document.querySelector("[data-save-state]") : null;
     const conflict = form.hasAttribute("data-conflict");
     const baseInput = form.querySelector("[name=base_revision]");
     const draftText = draftNote?.querySelector("[data-draft-text]");
     const noteUrl = form.dataset.noteUrl;
+    // Why the last save was refused, where the page has somewhere to say it
+    // (a list edited as Markdown): the text stays here either way.
+    const problem = document.querySelector("[data-save-problem]");
+    const theirs = problem?.querySelector("[data-load-theirs]");
+    const explain = (why, changed = false) => {
+      if (!problem) return;
+      problem.hidden = !why;
+      problem.querySelector("[data-save-problem-text]").textContent = why;
+      theirs.hidden = !changed;
+    };
     let submitting = false;
     let live = null;
     const norm = (value) => (value || "").replace(/\r\n/g, "\n");
@@ -377,13 +366,11 @@ function loadEditor(src) {
       document.querySelector("[data-rendered]")?.setAttribute("hidden", "");
       // The note opens with its title as a heading: don't show it twice.
       document.querySelector("[data-title-in-text]")?.setAttribute("hidden", "");
-      document.querySelector("[data-edit]")?.setAttribute("hidden", "");
-      if (saveButton) saveButton.hidden = false;
     };
     if (readonly) {
       loadEditor(form.dataset.editorScript).then((api) => {
         if (signal.aborted) return;
-        try { live = api.mount(text, { readonly: true, inline: true }); } catch (_) { return; }
+        try { live = api.mount(text, { readonly: true }); } catch (_) { return; }
         showEditor();
         live.placeEnd(); // off the title, which would show its #
       }).catch(() => {});
@@ -426,13 +413,20 @@ function loadEditor(src) {
     let failed = false;
     let autosave;
     const isDirty = () => norm(text.value) !== norm(serverText) || String(baseInput?.value) !== String(revision);
-    // Saving… or Saved, as in the native app; Not saved · Retry after a failure.
+    // As in the native app: Saving… only once it's slow (.save-slow), Not
+    // saved · Retry after a failure. The ⋯ menu always says which it is.
     const showDirty = () => {
       if (!saveButton) return;
       const dirty = isDirty();
-      saveButton.classList.toggle("failed", failed && !saving);
-      saveButton.disabled = !(failed && !saving);
-      saveButton.textContent = saving || (dirty && !failed) ? "Saving…" : failed ? "Not saved · Retry" : "Saved";
+      const lost = failed && !saving;
+      saveButton.hidden = !lost;
+      if (saveState) saveState.textContent = lost ? "Not saved yet" : saving || dirty ? "Saving…" : "Saved";
+      if (slowSave && saving !== !!slowSave.firstChild) {
+        const slow = document.createElement("span");
+        slow.className = "save-slow";
+        slow.textContent = "Saving…";
+        slowSave.replaceChildren(...(saving ? [slow] : []));
+      }
     };
     // On the note page, a change saves itself after a pause in the typing.
     const scheduleSave = (delay = 900) => {
@@ -462,6 +456,23 @@ function loadEditor(src) {
       event.preventDefault();
       location.replace(event.currentTarget.href);
     }, { signal });
+    theirs?.addEventListener("click", () => {
+      store.clear();
+      text.value = serverText;
+      submitting = true;
+      location.reload();
+    }, { signal });
+    // A list edited as Markdown, back to the list: with what was typed saved.
+    document.querySelectorAll("[data-back-to-list]").forEach((link) => link.addEventListener("click", async (event) => {
+      event.preventDefault();
+      clearTimeout(autosave);
+      link.closest("[popover]")?.hidePopover();
+      if (!saving && isDirty()) await send({});
+      while (saving) await new Promise((resolve) => setTimeout(resolve, 50));
+      if (signal.aborted || isDirty()) return; // the page says why
+      submitting = true;
+      location.replace(link.href);
+    }, { signal }));
     document.querySelector("[data-cancel]")?.addEventListener("click", (event) => {
       event.preventDefault();
       flush();
@@ -531,6 +542,7 @@ function loadEditor(src) {
         // Saved: keep editing, from the revision the server now holds.
         submitting = false;
         failed = false;
+        explain("");
         revision = resp.headers.get("X-Revision");
         form.dataset.revision = revision;
         if (baseInput) baseInput.value = revision;
@@ -543,8 +555,16 @@ function loadEditor(src) {
         return;
       }
       if (resp.status === 204) { showSavedNote(); return; }
-      if (resp.status === 409 && resp.headers.get("content-type")?.includes("application/json")) {
+      if ((resp.status === 409 || resp.status === 400) && resp.headers.get("content-type")?.includes("application/json")) {
         const data = await resp.json().catch(() => null);
+        if (data?.error) {
+          submitting = false;
+          failed = true;
+          again = false;
+          explain(data.error, data.changed);
+          showDirty();
+          return;
+        }
         if (data?.needs_share_confirm && window.vjournalShareConfirm) {
           submitting = false;
           const ok = await window.vjournalShareConfirm(data.title || "this note", "note", data.collections || []);
@@ -557,7 +577,7 @@ function loadEditor(src) {
               form.append(input);
             }
             input.value = "1";
-            await save();
+            await send({});
             input.value = "";
           } else {
             // Keep unsaved text locally without re-prompting until edited again.
@@ -594,6 +614,24 @@ function loadEditor(src) {
     form.addEventListener("submit", (event) => {
       event.preventDefault();
       send({});
+    }, { signal });
+    // Deleting saves what's typed first, so what Undo brings back is all of it.
+    document.querySelector("[data-delete-note]")?.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const remove = event.currentTarget;
+      if (!saving && isDirty()) await send({});
+      while (saving) await new Promise((resolve) => setTimeout(resolve, 50));
+      if (signal.aborted) return; // it changed somewhere else: compare first
+      if (isDirty()) {
+        window.dispatchEvent(new CustomEvent("vjournal:problem", {
+          detail: `“${remove.dataset.name}” has changes that aren't saved yet, so it wasn't deleted.`,
+        }));
+        return;
+      }
+      clearTimeout(autosave);
+      submitting = true;
+      remove.elements.base_revision.value = revision;
+      remove.submit();
     }, { signal });
     window.addEventListener("beforeunload", (event) => {
       flush();
@@ -633,6 +671,8 @@ function loadEditor(src) {
     // The note page opens to read: the cursor goes in on a tap, or straight
     // away for a note just made (?edit=1).
     const wantsFocus = !inline || new URLSearchParams(location.search).get("edit") === "1";
+    // The editor didn't load: keep the rendered note, and Edit, which goes to /edit.
+    const offerEdit = () => document.querySelector("[data-edit]")?.classList.remove("nojs-only");
     const focusWriting = () => {
       if (signal.aborted) return;
       showEditor();
@@ -652,12 +692,12 @@ function loadEditor(src) {
     if (form.dataset.editorScript) {
       loadEditor(form.dataset.editorScript).then((api) => {
         if (signal.aborted) return;
-        try { live = api.mount(text, { inline }); }
+        try { live = api.mount(text); }
         catch (_) { live = null; }
-        if (!live && inline) return; // keep the rendered note; Edit still works
+        if (!live && inline) { offerEdit(); return; }
         if (signal.aborted) { live?.destroy(); live = null; return; }
         focusWriting();
-      }).catch(() => { if (!inline) focusWriting(); });
+      }).catch(() => { if (inline) offerEdit(); else focusWriting(); });
     } else if (!inline) focusWriting();
     signal.addEventListener("abort", () => { live?.destroy(); live = null; });
 
@@ -712,6 +752,14 @@ function loadEditor(src) {
       if (mode === "opening") enter("viewing");
     }
   }
+
+  // The same page another way (a list as Markdown): not a step for Back.
+  document.addEventListener("click", (event) => {
+    const link = event.target.closest("a[data-replace]");
+    if (!link || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+    event.preventDefault();
+    location.replace(link.href);
+  });
 
   // Edit stays on this page. The link still goes to /edit without this script.
   document.addEventListener("click", (event) => {
@@ -776,7 +824,7 @@ window.addEventListener("vjournal:problem", (event) => {
   if (!box) {
     box = document.createElement("div");
     box.className = "messages";
-    document.getElementById("main")?.prepend(box);
+    (document.querySelector("#main .note-page") || document.getElementById("main"))?.prepend(box);
   }
   const line = document.createElement("p");
   line.className = "error";
@@ -792,14 +840,18 @@ window.addEventListener("vjournal:problem", (event) => {
 (() => {
   const panel = document.querySelector("[data-side-panel]");
   const toggle = document.querySelector("[data-panel-toggle]");
+  const item = document.querySelector("[data-panel-open]"); // the menu's
   if (!panel || !toggle) return;
   document.body.classList.add("panelled");
   toggle.hidden = false;
+  if (item) item.hidden = false;
+  // On a phone the bar has no panel button: go back to the menu's.
+  const leave = () => (toggle.offsetParent ? toggle : document.querySelector("[data-menu-button]"))?.focus();
   let asked = false;
   const set = (open) => {
     panel.classList.toggle("open", open);
     toggle.setAttribute("aria-expanded", String(open));
-    if (open && !asked) {
+    if (open && !asked && panel.dataset.relatedUrl) {
       asked = true;
       fetch(panel.dataset.relatedUrl, { headers: { Accept: "application/json" } })
         .then((r) => (r.ok ? r.json() : { similar: [] }))
@@ -821,10 +873,26 @@ window.addEventListener("vjournal:problem", (event) => {
     if (open) panel.querySelector("[data-panel-close]")?.focus();
   };
   toggle.addEventListener("click", () => set(!panel.classList.contains("open")));
-  panel.querySelector("[data-panel-close]")?.addEventListener("click", () => { set(false); toggle.focus(); });
+  item?.addEventListener("click", () => set(true));
+  panel.querySelector("[data-panel-close]")?.addEventListener("click", () => { set(false); leave(); });
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && panel.classList.contains("open")) { set(false); toggle.focus(); }
+    if (event.key === "Escape" && panel.classList.contains("open") && !document.querySelector(":popover-open")) { set(false); leave(); }
   });
+})();
+
+// --- a list's "Add a tag…": the box for it, under the title ---------------------------
+(() => {
+  const item = document.querySelector("[data-tag-open]");
+  const form = document.querySelector(".tag-add");
+  if (!item || !form) return;
+  const field = form.querySelector("input[name=add]");
+  item.hidden = false;
+  item.addEventListener("click", () => {
+    form.classList.add("open");
+    window.scrollTo(0, 0);
+    field.focus();
+  });
+  field.addEventListener("keydown", (event) => { if (event.key === "Escape") form.classList.remove("open"); });
 })();
 
 // --- Collections: section expanders, Make a collection modal, share warning ---

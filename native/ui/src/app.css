@@ -105,55 +105,22 @@ code {
 .has-bar .main {
   padding-bottom: calc(var(--bar-h) + var(--bar-gap) + 32px);
 }
-
-/* Only on a phone-sized window, or only on a wide one: the frame's
-   breakpoint (packages/theme/frame.css). */
-.wide-only {
-  display: none !important;
-}
+/* The sidebar is there instead of the bar. */
 @media (min-width: 900px) {
-  .narrow-only {
-    display: none !important;
-  }
-  .wide-only {
-    display: revert !important;
+  .has-bar .main {
+    padding-bottom: 48px;
   }
 }
 
-.topbar {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-height: 56px;
-  margin-bottom: 8px;
-}
 .topbar.sticky {
   position: sticky;
   top: 0;
   z-index: 20;
   margin: calc(-12px - env(safe-area-inset-top, 0px)) calc(-1 * var(--gutter))
     8px;
-  padding: calc(6px + env(safe-area-inset-top, 0px)) var(--gutter) 6px;
+  padding: calc(12px + env(safe-area-inset-top, 0px)) var(--gutter) 0;
   background: var(--paper);
 }
-.topbar .title {
-  flex: 1;
-  min-width: 0;
-  text-align: center;
-  font-weight: 700;
-  font-size: 1.05rem;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.topbar .spacer {
-  flex: 1;
-}
-.topbar .btn {
-  min-height: 44px;
-  padding: 0 18px;
-}
-
 /* .bottombar is shared: packages/theme/components.css. */
 
 /* --- sidebar contents (the slots are packages/theme/frame.css) ------------ */
@@ -334,21 +301,6 @@ textarea.input:focus {
 
 /* --- cards and rows ----------------------------------------------------------- */
 
-/* A page's heading block (Tags), as the web app draws it: clear of the card
-   below it. */
-.page-head {
-  display: grid;
-  gap: 4px;
-  padding: 0 4px;
-  margin-bottom: 16px;
-}
-.page-head h1 {
-  margin-bottom: 4px;
-}
-.page-head .muted {
-  margin: 0;
-}
-
 .search-results {
   width: 100%;
 }
@@ -432,27 +384,6 @@ textarea.input:focus {
   height: 44px;
 }
 
-/* --- the editor: Markdown drawn as it reads (classes from preview.ts) ------ */
-
-/* Its look is the shared theme's (packages/theme/editor.css); these are the
-   app's own: room for the note's header, and the wikilink completions. */
-.editor-live {
-  min-height: calc(100dvh - 260px);
-}
-.editor-live .cm-tooltip {
-  background: var(--card);
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  box-shadow: var(--shadow-md);
-  overflow: hidden;
-  font-family: var(--font-ui);
-  font-size: 0.92rem;
-}
-.editor-live .cm-tooltip-autocomplete > ul > li[aria-selected] {
-  background: var(--teal-soft);
-  color: var(--ink);
-}
-
 .tabs {
   display: inline-flex;
   gap: 4px;
@@ -485,11 +416,6 @@ textarea.input:focus {
 }
 .notice p {
   margin: 0;
-}
-
-/* The editor's toolbar sticks under the note's own sticky top bar. */
-.main .editor-live {
-  --toolbar-top: 60px;
 }
 
 /* New, from the phone's bar: a note or a list, by name. */

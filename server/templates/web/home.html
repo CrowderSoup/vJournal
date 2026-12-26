@@ -13,6 +13,7 @@
       <form class="searchbox" action="{% url 'search' %}" method="get" role="search">
         <svg class="i"><use href="#i-search"/></svg>
         <input type="search" name="q" placeholder="{% if shell.has_notes %}Search notes and lists{% else %}Search lists{% endif %}" aria-label="Search" autocomplete="off" enterkeyhint="search">
+        <kbd class="wide-only">Ctrl K</kbd>
       </form>
       <nav class="shortcuts" aria-label="Shortcuts">
         {% for s in shortcuts %}<a href="{{ s.url }}"><svg class="i"><use href="#i-{{ s.icon }}"/></svg><span>{{ s.label }}</span></a>{% endfor %}

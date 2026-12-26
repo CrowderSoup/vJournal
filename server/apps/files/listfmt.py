@@ -227,6 +227,28 @@ def parse(text: str) -> ListDoc:
     return doc
 
 
+def parse_edited(text: str, before: ListDoc) -> ListDoc:
+    """`text` as someone typed it over `before`. An item typed without an id
+    keeps the one it was given at an earlier save: the one of the same text,
+    or else the one in the same place, that the text doesn't name. So a list
+    saved while it's being typed doesn't give its new items a new id each
+    time."""
+    named = set(re.findall(r"^- \[.\] .* \^([a-z0-9]+)\r?$", text, re.M))
+    doc = parse(text)
+    spare = {n: item for n, item in enumerate(before.items) if item.id not in named}
+    new = [(n, item) for n, item in enumerate(doc.items) if item.id not in named]
+    for same_place in (False, True):
+        for n, item in list(new):
+            if same_place:
+                at = n if n in spare else None
+            else:
+                at = next((k for k, old in spare.items() if (old.text, old.section) == (item.text, item.section)), None)
+            if at is not None:
+                item.id = spare.pop(at).id
+                new.remove((n, item))
+    return doc
+
+
 def serialize(doc: ListDoc) -> str:
     out = ["---", "type: list", f"title: {_quote(doc.title)}"]
     out += [f"{k}: {v}" if v else f"{k}:" for k, v in doc.extra.items()]

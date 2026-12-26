@@ -28,7 +28,7 @@ from .models import Collection, File, Link, NoteMeta, Share, Tag
 from .notes import note_title
 from .paths import display_path
 from .storage import get_store
-from .syncjournal import sync_atomic
+from .syncjournal import list_titles, sync_atomic
 
 VALID_COLOURS = tuple(Collection.Colour.values)
 MAX_NAME_LEN = 120
@@ -647,10 +647,11 @@ def collection_contents(user, entry: CollectionEntry) -> CollectionContents:
         .order_by("-updated_at", "name")
     )
     progress = _list_progress(list_files)
+    list_names = list_titles(list_files)
     lists_out = [
         CollectionList(
             file=f,
-            title=f.name.removesuffix(".list"),
+            title=list_names[f.pk],
             done=progress.get(f.pk, (0, 0))[0],
             total=progress.get(f.pk, (0, 0))[1],
             tags=[n for n, _ in tag_map.get(f.pk, [])],
@@ -908,10 +909,11 @@ def unfiled(user) -> list[InboxItem]:
         tag_names.setdefault(fid, []).append(name)
     note_ids = [f.pk for f in files if f.kind == File.Kind.NOTE]
     fms = dict(NoteMeta.objects.filter(file_id__in=note_ids).values_list("file_id", "frontmatter"))
+    list_names = list_titles(f for f in files if f.kind == File.Kind.LIST)
     return [
         InboxItem(
             file=f,
-            title=note_title(f, fms.get(f.pk) or {}) if f.kind == File.Kind.NOTE else f.name.removesuffix(".list"),
+            title=note_title(f, fms.get(f.pk) or {}) if f.kind == File.Kind.NOTE else list_names[f.pk],
             tags=tag_names.get(f.pk, []),
             updated_at=f.updated_at,
         )

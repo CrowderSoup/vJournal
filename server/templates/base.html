@@ -30,13 +30,14 @@
 {% block frame %}
 <div class="app{% if shell %} frame{% endif %}">
   {% if shell %}{% include "web/_sidebar.html" %}<div class="frame-scrim" data-browse-close></div>{% endif %}
-  <main class="main frame-main {% block main_class %}{% endblock %}" id="main">
+  {% block stage %}<main class="main frame-main {% block main_class %}{% endblock %}" id="main">
     {% block topbar %}{% endblock %}
-    {% if messages %}<div class="messages" role="status">{% for message in messages %}<p class="{{ message.tags }}">{{ message }}</p>{% endfor %}</div>{% endif %}
+    {% include "web/_messages.html" %}
     {% block content %}{% endblock %}
-  </main>
+  </main>{% endblock %}
   {% if shell %}{% include "web/_bottombar.html" %}{% endif %}
 </div>
+{% if shell %}{% include "web/_undo.html" %}{% endif %}
 {% endblock %}
 </body>
 </html>

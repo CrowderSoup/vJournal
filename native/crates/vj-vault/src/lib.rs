@@ -153,6 +153,21 @@ impl Vault {
         self.echoes.remove(path);
         Ok(())
     }
+    /// Give a file another name in the folder it's in, "a.md" to "A.md"
+    /// included. The caller has checked that nothing else has the name.
+    pub fn rename(&mut self, path: &str, new: &str) -> Result<()> {
+        let from = self.resolve(path)?;
+        let parent = from.parent().context("missing parent")?.to_path_buf();
+        let new = path::normalize(new)?;
+        let name = new.rsplit('/').next().context("missing name")?;
+        fs::rename(&from, parent.join(name))?;
+        #[cfg(unix)]
+        File::open(&parent)?.sync_all()?;
+        if let Some(echo) = self.echoes.remove(path) {
+            self.echoes.insert(new, echo);
+        }
+        Ok(())
+    }
     /// Local preimages are durable safety backups, not a substitute for server revisions.
     fn preserve(&self, relative: &str, bytes: &[u8]) -> Result<()> {
         let digest = self.stage(bytes)?;

@@ -435,6 +435,89 @@ select:focus {
   padding: 1px 6px;
 }
 
+/* A page's top: Back and its name in the middle, or on a tab (Notes, Lists)
+   its name on the left and what you can add on the right. */
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 56px;
+  margin-bottom: 8px;
+}
+.topbar .title {
+  flex: 1;
+  margin: 0;
+  min-width: 0;
+  text-align: center;
+  font-weight: 700;
+  font-size: 1.05rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.topbar .title.tab {
+  text-align: left;
+  font-size: 1.45rem;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+.topbar .spacer {
+  flex: 1;
+}
+.topbar .btn {
+  min-height: 44px;
+  padding: 0 18px;
+}
+/* A page's heading block, clear of the card below it. */
+.page-head {
+  display: grid;
+  gap: 4px;
+  padding: 0 4px;
+  margin-bottom: 14px;
+}
+.page-head h1 {
+  margin: 0;
+  font-size: clamp(1.8rem, 6vw, 2.2rem);
+  font-weight: 800;
+  letter-spacing: -0.025em;
+  line-height: 1.1;
+}
+.page-head .muted {
+  margin: 0;
+}
+
+/* Home's shortcuts: what they are, said, not only drawn. Chips that wrap. */
+.shortcuts {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+}
+.shortcuts > * {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 14px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--glass);
+  color: var(--ink);
+  text-decoration: none;
+  font-size: 0.92rem;
+  font-weight: 650;
+}
+.shortcuts .i {
+  width: 18px;
+  height: 18px;
+  color: var(--teal);
+}
+.shortcuts > :hover {
+  border-color: var(--teal);
+  color: var(--teal);
+}
+
 /* Buttons. A disabled one (Saved) steps back. */
 .btn {
   display: inline-flex;
@@ -650,7 +733,7 @@ img.file-preview {
   }
 }
 
-/* Notes and lists save themselves; this says so, quietly, where Save was. */
+/* Notes and lists save themselves; this says so when it's slow (page.css). */
 .save-state {
   font-family: var(--font-ui);
   font-size: 0.85rem;
@@ -659,18 +742,6 @@ img.file-preview {
   padding: 0 6px;
   white-space: nowrap;
 }
-button.save-state {
-  border: 0;
-  background: none;
-  cursor: default;
-  min-height: 32px;
-}
-button.save-state.failed {
-  color: var(--danger);
-  cursor: pointer;
-  text-decoration: underline;
-}
-
 /* The phone's bar, in both apps: Home, Notes, New, Lists, Search, each a
    page of its own, with its name under the icon. */
 .bottombar {
@@ -1089,7 +1160,9 @@ dialog.sheet {
   box-shadow: var(--shadow-lg);
   animation: sheet-rise 0.2s ease;
 }
-dialog.sheet:not([open]) {
+/* The native app mounts one to open it; the web's are popovers, which open
+   without JavaScript. */
+dialog.sheet:not([open], :popover-open) {
   display: none;
 }
 dialog.sheet::backdrop {

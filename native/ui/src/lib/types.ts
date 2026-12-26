@@ -6,6 +6,11 @@ export interface CollectionShare {
   display_name: string;
   role: Role;
 }
+/** Who a list is shared with; `people` counts its folders' too. */
+export interface FileShares {
+  shares: CollectionShare[];
+  people: string[];
+}
 export interface Collection {
   id: string;
   tag: string;
@@ -118,6 +123,14 @@ export type Call =
       method: 'write_note';
       params: { path: string; content: string; if_hash: string | null };
     }
+  | { method: 'delete_note'; params: { path: string; if_hash: string } }
+  | { method: 'rename_note'; params: { path: string; name: string } }
+  | { method: 'file_shares'; params: { path: string } }
+  | {
+      method: 'share_file';
+      params: { path: string; username: string; role: string };
+    }
+  | { method: 'unshare_file'; params: { path: string; username: string } }
   | { method: 'set_folders'; params: { folders: string[] | null } }
   | { method: 'related'; params: { path: string } }
   | {

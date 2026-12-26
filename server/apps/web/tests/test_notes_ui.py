@@ -199,7 +199,7 @@ def test_the_note_page_is_the_editor(me, vault):
     assert 'data-inline' in page and "data-readonly" not in page
     assert f'name="base_revision" value="{home.revision}"' in page
     assert "Go to [[Plan]]. ![[pic.png]]" in page  # the text, for the editor
-    assert 'data-save' in page
+    assert 'data-save ' in page
     # A save from the page says which revision the note is at now.
     saved = me.post(
         f"/n/{home.id}/edit",

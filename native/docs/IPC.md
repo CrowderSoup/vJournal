@@ -32,6 +32,8 @@ credentials itself. No HTTP/TCP listener and no OAuth tokens in the protocol.
 Responses carry matching integer ID and either `result` or `error:{code,message}`.
 Typed calls: `status`, `sync_now`, `conflicts`, `files`, `search {query}`,
 `backlinks {target}`, `read_note {path}`, `write_note {path,content,if_hash}`,
+`delete_note {path,if_hash}`, `rename_note {path,name}`,
+`file_shares {path}`, `share_file {path,username,role}`, `unshare_file {path,username}`,
 `get_folders`, `set_folders {folders}`, `get_home_pins`, `set_home_pins {pins}`,
 `download {path}`, `evict {path}`, `retag_note {path,add,remove}`. Home pins are the server's (`api/pins`), cached in
 the index; `set_home_pins` keeps them locally and wakes sync to send them.
@@ -65,6 +67,20 @@ stream continues. Timed-out queue entries are discarded before later dispatch.
   it can't take out safely (frontmatter the server can't rewrite) yields 422, changing
   nothing. Frontmatter outside strict YAML that the server reads is filed as it is
   there, not refused as `write_note` refuses it.
+- `delete_note` removes a note or list you own if it's still the exact version last read
+  (409 if not, 403 if it's someone else's, 404 if it's gone). The file goes at once, a
+  copy stays in local recovery, and the next sync deletes the server's, so it works
+  offline. `files` leaves it out from then on. The app calls it only once its Undo has
+  gone: restoring after a sync would make a new file, without the old ID or shares.
+- `rename_note` renames a note you own in the folder it's in and answers the Note at its
+  new path (403 if it's someone else's, 422 for a name that can't be used). A name you
+  already use gets a number, as the server's do, and the server has the last word when it
+  syncs. It works offline and keeps the ID, history and shares. A list's name is its
+  title, in its text: `write_note` changes it.
+- `file_shares`, `share_file` and `unshare_file` ask the server who a list of yours is
+  shared with, and change it. They need a connection (503) and answer
+  `{shares:[{username,display_name,role}],people:[username]}`; `people` also counts who
+  has it through a folder.
 - A timeout can have an uncertain outcome: re-read before retrying, retaining the
   unsaved editor buffer. Successful save returns the new hash and exact content.
 - Search uses local SQLite FTS5 query syntax (invalid syntax422). Search hits carry `item_note` for a note on a list item

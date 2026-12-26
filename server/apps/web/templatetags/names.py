@@ -6,6 +6,8 @@ from django import template
 from django.utils import timezone
 from django.utils.formats import date_format
 
+from apps.files.syncjournal import list_titles
+
 register = template.Library()
 
 
@@ -20,6 +22,12 @@ def stripsuffix(value, suffix: str) -> str:
     if suffix and text.lower().endswith(str(suffix).lower()):
         return text[: -len(suffix)]
     return text
+
+
+@register.filter
+def list_title(file) -> str:
+    """What a list is called: its title, not its file name."""
+    return list_titles([file])[file.pk]
 
 
 @register.filter

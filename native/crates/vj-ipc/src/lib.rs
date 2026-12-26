@@ -149,6 +149,36 @@ pub enum Call {
         content: String,
         if_hash: Option<String>,
     },
+    /// Delete a note or list you own, if it's still what the app last read.
+    /// The file goes at once and the server's copy with the next sync, which
+    /// keeps it in Recently deleted. Works offline.
+    DeleteNote {
+        path: String,
+        if_hash: String,
+    },
+    /// Give a note you own another name ("Garden plan", without .md), in the
+    /// folder it's in. A name you already use gets a number. Works offline.
+    /// Answers the Note at its new path.
+    RenameNote {
+        path: String,
+        name: String,
+    },
+    /// Who a list of yours is shared with, from the server:
+    /// `{shares: [{username, display_name, role}], people: [username]}`.
+    FileShares {
+        path: String,
+    },
+    /// Share a list of yours ("edit" or "read"), or change someone's access.
+    ShareFile {
+        path: String,
+        username: String,
+        role: String,
+    },
+    /// Take someone's access to a list away.
+    UnshareFile {
+        path: String,
+        username: String,
+    },
     Subscribe,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -525,6 +555,13 @@ impl Client {
     }
     pub async fn read_note(&self, path: &str) -> Result<Note> {
         self.typed(Call::ReadNote { path: path.into() }).await
+    }
+    pub async fn delete_note(&self, path: &str, if_hash: &str) -> Result<Value> {
+        self.typed(Call::DeleteNote {
+            path: path.into(),
+            if_hash: if_hash.into(),
+        })
+        .await
     }
     pub async fn write_note(
         &self,

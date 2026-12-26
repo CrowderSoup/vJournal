@@ -54,6 +54,32 @@ describe('memory-only browser backend', () => {
       }),
     ).rejects.toThrow('409');
   });
+  it('deletes only the version that was read, and only your own', async () => {
+    const mock = createMock();
+    const read = (path: string) =>
+      mock.request<Note>({ method: 'read_note', params: { path } });
+    const drop = (path: string, if_hash: string) =>
+      mock.request({ method: 'delete_note', params: { path, if_hash } });
+    const theirs = await read('Shared/alex/Plans.md');
+    await expect(drop(theirs.path, theirs.hash)).rejects.toThrow('403');
+    const mine = await read('Notes/Welcome.md');
+    await expect(drop(mine.path, theirs.hash)).rejects.toThrow('409');
+    await drop(mine.path, mine.hash);
+    const left = await mock.request<Entry[]>({ method: 'files' });
+    expect(left.some((file) => file.path === mine.path)).toBe(false);
+  });
+  it('renames only your own note, numbering a name that is taken', async () => {
+    const mock = createMock();
+    const rename = (path: string, name: string) =>
+      mock.request<Note>({ method: 'rename_note', params: { path, name } });
+    await expect(rename('Shared/alex/Plans.md', 'Mine')).rejects.toThrow('403');
+    await expect(rename('Notes/Welcome.md', 'a/b')).rejects.toThrow('422');
+    expect((await rename('Notes/Welcome.md', 'Field notes')).path).toBe(
+      'Notes/Field notes 2.md',
+    );
+    const files = await mock.request<Entry[]>({ method: 'files' });
+    expect(files.some((file) => file.path === 'Notes/Welcome.md')).toBe(false);
+  });
   it('searches remote metadata title but not unmaterialized body, then opens lazily', async () => {
     const mock = createMock();
     expect(

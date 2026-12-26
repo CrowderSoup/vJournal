@@ -447,6 +447,8 @@ fn finish(
             match &request.call {
                 Call::WriteNote { path, .. }
                 | Call::RetagNote { path, .. }
+                | Call::DeleteNote { path, .. }
+                | Call::RenameNote { path, .. }
                 | Call::Download { path }
                 | Call::Evict { path } => ipc.emit(Event::FileChanged { path: path.clone() }),
                 Call::ReadNote { path } | Call::AttachmentPath { path } if lazy_read => {
@@ -481,7 +483,10 @@ pub fn status(index: &Index) -> Result<Status> {
     let files = index.list()?;
     Ok(Status {
         cursor: index.cursor()?,
-        files: files.len(),
+        files: files
+            .iter()
+            .filter(|f| f.state != vj_index::State::PendingDelete)
+            .count(),
         queued: files.iter().filter(|f| f.state.is_queued()).count(),
         conflicts: index.conflicts()?.len(),
         metadata_only: files
@@ -499,6 +504,8 @@ fn answer_from_index(index: &Index, call: &Call) -> Option<Result<Value>> {
                 index
                     .list()?
                     .into_iter()
+                    // Deleted here, and only waiting to tell the server.
+                    .filter(|f| f.state != vj_index::State::PendingDelete)
                     .map(|f| Entry {
                         id: f.meta.id,
                         path: f.meta.path,
@@ -643,6 +650,25 @@ async fn handle(engine: &mut Engine, call: &Call) -> Result<(Value, bool)> {
                 .map_err(collection_rpc_error)?;
             serde_json::to_value(updated)?
         }
+        Call::FileShares { path } => {
+            let id = shareable(&engine.index, path)?;
+            let shares = engine.api.file_shares(&id).await;
+            serde_json::to_value(shares.map_err(share_rpc_error)?)?
+        }
+        Call::ShareFile {
+            path,
+            username,
+            role,
+        } => {
+            let id = shareable(&engine.index, path)?;
+            let shares = engine.api.share_file(&id, username, role).await;
+            serde_json::to_value(shares.map_err(share_rpc_error)?)?
+        }
+        Call::UnshareFile { path, username } => {
+            let id = shareable(&engine.index, path)?;
+            let shares = engine.api.unshare_file(&id, username).await;
+            serde_json::to_value(shares.map_err(share_rpc_error)?)?
+        }
         Call::Download { path } => serde_json::to_value(engine.download(path).await?)?,
         Call::Evict { path } => {
             engine.evict(path)?;
@@ -769,6 +795,16 @@ async fn handle(engine: &mut Engine, call: &Call) -> Result<(Value, bool)> {
             engine.scan()?;
             serde_json::to_value(read_note(&engine.vault, &engine.index, &path)?)?
         }
+        Call::DeleteNote { path, if_hash } => {
+            engine.scan()?;
+            delete_note(engine, path, if_hash)?;
+            serde_json::json!({"deleted": true})
+        }
+        Call::RenameNote { path, name } => {
+            engine.scan()?;
+            let path = rename_note(engine, path, name)?;
+            serde_json::to_value(read_note(&engine.vault, &engine.index, &path)?)?
+        }
         Call::RetagNote { path, add, remove } => {
             engine.scan()?;
             let path = text_path(path)?;
@@ -813,12 +849,45 @@ fn collection_rpc_error(error: anyhow::Error) -> anyhow::Error {
     }
 }
 
+/// The ID of a list this person can share: their own, on the server.
+fn shareable(index: &Index, path: &str) -> Result<String> {
+    let file = index
+        .by_path(path)?
+        .filter(|f| f.state != vj_index::State::PendingDelete)
+        .ok_or_else(|| RpcError::new(404, "list not found"))?;
+    if file.meta.kind != Kind::List {
+        return Err(RpcError::new(422, "only lists are shared on their own").into());
+    }
+    if file.meta.revision == 0 {
+        return Err(RpcError::new(503, "it hasn't synced yet; try again once it has").into());
+    }
+    if file.meta.role != vj_model::Role::Owner {
+        return Err(RpcError::new(403, "only its owner can share it").into());
+    }
+    Ok(file.meta.id.to_string())
+}
+fn share_rpc_error(error: ApiError) -> anyhow::Error {
+    match error {
+        ApiError::Status(s) if s.as_u16() == 403 => {
+            RpcError::new(403, "only its owner can share it")
+        }
+        ApiError::Status(s) if s.as_u16() == 422 => RpcError::new(
+            422,
+            "nobody to share with has that username (they need to have signed in to vJournal once)",
+        ),
+        _ => RpcError::new(503, "sharing needs a connection to the server"),
+    }
+    .into()
+}
+
 fn wakes_sync(call: &Call) -> bool {
     matches!(
         call,
         Call::SyncNow
             | Call::WriteNote { .. }
             | Call::RetagNote { .. }
+            | Call::DeleteNote { .. }
+            | Call::RenameNote { .. }
             | Call::SetFolders { .. }
             | Call::SetHomePins { .. }
             | Call::ShareCollection { .. }
@@ -896,6 +965,102 @@ fn write_text_checked(
     }
     vault.write(&path, content.as_bytes())?;
     Ok(path)
+}
+/// Delete a note or list, if it's still what the app read (`if_hash`): words
+/// from another device are never deleted unseen.
+fn delete_note(engine: &mut Engine, path: &str, if_hash: &str) -> Result<()> {
+    let path = text_path(path)?;
+    let file = engine
+        .index
+        .by_path(&path)?
+        .filter(|f| f.state != vj_index::State::PendingDelete)
+        .ok_or_else(|| RpcError::new(404, "note not found"))?;
+    // The server refuses anyone else's, and the sync would bring it back. One
+    // it hasn't seen yet was made here, whatever its role says until then.
+    if file.meta.revision > 0 && file.meta.role != vj_model::Role::Owner {
+        return Err(RpcError::new(403, "only its owner can delete it").into());
+    }
+    if file.state == vj_index::State::MetadataOnly {
+        return Err(RpcError::new(409, "download/read this note before deleting it").into());
+    }
+    let current = engine.vault.read(&path)?;
+    if current.as_deref().map(hash).as_deref() != Some(if_hash) {
+        return Err(RpcError::new(409, "note changed; re-read before deleting").into());
+    }
+    engine.delete(&path)
+}
+/// Rename a note in the folder it's in. Returns its new path.
+fn rename_note(engine: &mut Engine, path: &str, name: &str) -> Result<String> {
+    let path = text_path(path)?;
+    if kind_for_path(&path) != Some(Kind::Note) {
+        return Err(RpcError::new(422, "a list's name is its title").into());
+    }
+    let file = engine
+        .index
+        .by_path(&path)?
+        .filter(|f| f.state != vj_index::State::PendingDelete)
+        .ok_or_else(|| RpcError::new(404, "note not found"))?;
+    if file.meta.revision > 0 && file.meta.role != vj_model::Role::Owner {
+        return Err(RpcError::new(403, "only its owner can rename it").into());
+    }
+    if file.state == vj_index::State::MetadataOnly {
+        return Err(RpcError::new(409, "download/read this note before renaming it").into());
+    }
+    let bad = || RpcError::new(422, "that name can't be used");
+    let name = name.trim();
+    let stem = match name.len().checked_sub(3).and_then(|at| name.get(at..)) {
+        Some(end) if end.eq_ignore_ascii_case(".md") => name[..name.len() - 3].trim(),
+        _ => name,
+    };
+    let folder = file.meta.path.rsplit_once('/').map_or("", |(dir, _)| dir);
+    let at = |stem: &str| {
+        let path = if folder.is_empty() {
+            format!("{stem}.md")
+        } else {
+            format!("{folder}/{stem}.md")
+        };
+        // The server takes only names every platform can hold.
+        path::normalize_for(&path, true)
+    };
+    // 240: room for a number and .md in the 255 bytes a file name can have.
+    if stem.is_empty() || stem.len() > 240 || stem.contains(['/', '\\']) {
+        return Err(bad().into());
+    }
+    let wanted = at(stem).map_err(|_| bad())?;
+    if vj_vault::ignored(std::path::Path::new(&wanted)) {
+        return Err(bad().into());
+    }
+    if wanted == file.meta.path {
+        return Ok(wanted);
+    }
+    // Names are unique per person, in any folder: the first free one, as the
+    // server's (names.free_name), which has the last word when it syncs.
+    let last = |p: &str| p.rsplit('/').next().unwrap_or(p).to_lowercase();
+    let taken: BTreeSet<String> = engine
+        .index
+        .list()?
+        .into_iter()
+        .filter(|f| f.meta.id != file.meta.id)
+        .filter(|f| f.meta.role == vj_model::Role::Owner || f.meta.revision == 0)
+        .map(|f| last(&f.meta.path))
+        .collect();
+    let (base, mut n) = match stem.rsplit_once(' ') {
+        Some((base, n)) if !base.trim().is_empty() => match n.parse::<u32>() {
+            Ok(n) => (base, n.saturating_add(1)),
+            Err(_) => (stem, 2),
+        },
+        _ => (stem, 2),
+    };
+    let mut new = wanted;
+    while taken.contains(&last(&new))
+        || (engine.vault.resolve(&new)?.exists()
+            && !engine.vault.same_file(&new, &file.meta.path)?)
+    {
+        new = at(&format!("{base} {n}")).map_err(|_| bad())?;
+        n = n.checked_add(1).ok_or_else(bad)?;
+    }
+    engine.rename(&file.meta.path, &new)?;
+    Ok(new)
 }
 /// Retag a note's text and save it from the exact bytes read, so an edit
 /// made in between is never overwritten (the save fails with 409 instead).
@@ -1032,6 +1197,95 @@ mod tests {
         assert!(write(&mut e, "N.md", "blind overwrite", None)
             .await
             .is_err());
+    }
+    #[tokio::test]
+    async fn deletes_only_what_was_read_and_only_your_own() {
+        let (_dir, mut e) = engine();
+        let code =
+            |r: Result<(Value, bool)>| r.unwrap_err().downcast_ref::<RpcError>().unwrap().code;
+        let call = |if_hash: &str| Call::DeleteNote {
+            path: "N.md".into(),
+            if_hash: if_hash.into(),
+        };
+        assert_eq!(code(handle(&mut e, &call("x")).await), 404);
+        let old = write(&mut e, "N.md", "old", None).await.unwrap();
+        let new = write(&mut e, "N.md", "new", Some(old.hash.clone()))
+            .await
+            .unwrap();
+        assert_eq!(code(handle(&mut e, &call(&old.hash)).await), 409);
+        let mut file = e.index.by_path("N.md").unwrap().unwrap();
+        file.meta.revision = 1;
+        for role in [vj_model::Role::Write, vj_model::Role::Read] {
+            file.meta.role = role;
+            e.index.save(&file).unwrap();
+            assert_eq!(code(handle(&mut e, &call(&new.hash)).await), 403);
+        }
+        assert_eq!(e.vault.read("N.md").unwrap().unwrap(), b"new");
+        file.meta.role = vj_model::Role::Owner;
+        e.index.save(&file).unwrap();
+        let (_, wake) = handle(&mut e, &call(&new.hash)).await.unwrap();
+        assert!(wake);
+        assert!(e.vault.read("N.md").unwrap().is_none());
+        let (files, _) = handle(&mut e, &Call::Files).await.unwrap();
+        assert_eq!(files, serde_json::json!([]));
+        // A copy of what it said stays in local recovery.
+        assert_eq!(e.vault.staged(&new.hash).unwrap(), b"new");
+        // One the server hasn't seen yet is yours to delete too.
+        let fresh = write(&mut e, "Fresh.md", "oops", None).await.unwrap();
+        let call = Call::DeleteNote {
+            path: "Fresh.md".into(),
+            if_hash: fresh.hash,
+        };
+        handle(&mut e, &call).await.unwrap();
+        assert!(e.index.by_path("Fresh.md").unwrap().is_none());
+    }
+    #[tokio::test]
+    async fn renames_only_your_own_and_never_over_another() {
+        let (_dir, mut e) = engine();
+        let code =
+            |r: Result<(Value, bool)>| r.unwrap_err().downcast_ref::<RpcError>().unwrap().code;
+        let call = |path: &str, name: &str| Call::RenameNote {
+            path: path.into(),
+            name: name.into(),
+        };
+        write(&mut e, "Notes/A.md", "", None).await.unwrap();
+        write(&mut e, "Notes/Plan.md", "", None).await.unwrap();
+        let id = e.index.by_path("Notes/A.md").unwrap().unwrap().meta.id;
+        assert_eq!(code(handle(&mut e, &call("Notes/No.md", "X")).await), 404);
+        for bad in ["", " ", ".md", "a/b", "a\\b", "../x", ".x", "what?", "con"] {
+            assert_eq!(
+                code(handle(&mut e, &call("Notes/A.md", bad)).await),
+                422,
+                "{bad}"
+            );
+        }
+        let mut now = "Notes/A.md".to_string();
+        // Taken gets a number, whatever its case; its own name in another
+        // case is free, and .md can be typed or not.
+        for (name, path) in [
+            ("plan", "Notes/plan 2.md"),
+            ("PLAN 2.md", "Notes/PLAN 2.md"),
+            ("Garden", "Notes/Garden.md"),
+            ("Garden", "Notes/Garden.md"),
+        ] {
+            let (value, wake) = handle(&mut e, &call(&now, name)).await.unwrap();
+            assert!(wake);
+            now = serde_json::from_value::<Note>(value).unwrap().path;
+            assert_eq!(now, path);
+            assert_eq!(e.index.by_path(path).unwrap().unwrap().meta.id, id);
+        }
+        assert_eq!(
+            e.vault.scan().unwrap(),
+            vec!["Notes/Garden.md", "Notes/Plan.md"]
+        );
+        let mut file = e.index.by_path("Notes/Garden.md").unwrap().unwrap();
+        file.meta.revision = 1;
+        file.meta.role = vj_model::Role::Write;
+        e.index.save(&file).unwrap();
+        assert_eq!(
+            code(handle(&mut e, &call("Notes/Garden.md", "Mine")).await),
+            403
+        );
     }
     #[tokio::test]
     async fn read_only_and_case_collision_fail_before_write() {

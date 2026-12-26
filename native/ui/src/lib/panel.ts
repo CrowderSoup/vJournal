@@ -4,6 +4,7 @@
 
 import { frontmatterEnd } from '@vjournal/editor';
 import { LinkResolver } from './links';
+import { plainSnippet } from './search';
 
 // Shown elsewhere: the title is the heading, tags are chips.
 const HIDDEN = new Set(['title', 'tags', 'tag', 'aliases']);
@@ -52,6 +53,38 @@ export function linksOut(
     const path = resolver.resolve(target, source);
     if (path && path !== source && path.endsWith('.md') && !out.includes(path))
       out.push(path);
+  }
+  return out;
+}
+
+// A link's line, no longer than this around it (reading.CONTEXT_CHARS).
+const CONTEXT_CHARS = 200;
+
+/** The first two lines of `text` (the note at `source`) that link to
+ * `target`, as "Linked from" shows them on the web (reading._context). */
+export function linkContexts(
+  text: string,
+  source: string,
+  target: string,
+  resolver: LinkResolver,
+): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(/\[\[([^\]\n]+)\]\]/g)) {
+    const name = m[1].replace(/\\\|/g, '|').split('|')[0].split('#')[0].trim();
+    if (!name || resolver.resolve(name, source) !== target) continue;
+    const start = text.lastIndexOf('\n', m.index) + 1;
+    const end = text.indexOf('\n', m.index);
+    let line = text.slice(start, end < 0 ? text.length : end);
+    if (line.trim().length > CONTEXT_CHARS) {
+      const from = Math.max(0, m.index - start - CONTEXT_CHARS / 2);
+      const to = from + CONTEXT_CHARS;
+      line =
+        (from ? '…' : '') +
+        line.slice(from, to).trim() +
+        (to < line.length ? '…' : '');
+    }
+    out.push(plainSnippet(line));
+    if (out.length === 2) break;
   }
   return out;
 }
