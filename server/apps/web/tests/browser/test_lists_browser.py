@@ -167,3 +167,16 @@ def test_sections_are_made_renamed_moved_and_removed(open_as, aaron, groceries):
         page.get_by_role("button", name="Clear 1 checked").click()
     assert layout(aaron, groceries) == [(None, []), ("Fridge", ["Butter"]), ("Drinks", [])]
     assert page.js_errors == []
+
+
+def test_the_end_of_a_list_scrolls_clear_of_the_add_box(open_as, aaron, groceries):
+    services.edit_list(aaron, groceries.id, [{"op": "add", "text": f"Item {n}", "section": "Pantry"} for n in range(30)])
+    page = open_list(open_as, aaron, groceries)
+    page.set_viewport_size({"width": 390, "height": 844})
+    # An iPhone's home bar, which the add box sits above.
+    page.context.new_cdp_session(page).send("Emulation.setSafeAreaInsetsOverride", {"insets": {"bottom": 34}})
+    add_bar = page.locator("[data-add-bar]")
+    page.wait_for_function("innerHeight - document.querySelector('[data-add-bar]').getBoundingClientRect().bottom >= 50")
+    page.evaluate("scrollTo(0, document.documentElement.scrollHeight)")
+    button = page.get_by_role("button", name="Add a section").bounding_box()
+    assert add_bar.bounding_box()["y"] - (button["y"] + button["height"]) >= 24

@@ -232,7 +232,10 @@
   bottom: 8px;
 }
 .main.note-page:has(> .add-bar:not(:empty)) {
-  padding-bottom: calc(var(--add-h, 58px) + 48px);
+  /* The box, what it's lifted by (the phone's home bar too), and a gap. */
+  padding-bottom: calc(
+    var(--add-h, 58px) + 48px + env(safe-area-inset-bottom, 0px)
+  );
 }
 @media (min-width: 900px) {
   .add-bar {
