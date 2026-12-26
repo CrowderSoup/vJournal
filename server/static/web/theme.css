@@ -3742,7 +3742,7 @@ button.frame-link {
   bottom: 8px;
 }
 .main.note-page:has(> .add-bar:not(:empty)) {
-  padding-bottom: calc(var(--add-h, 58px) + 48px);
+  padding-bottom: calc(var(--add-h, 58px) + 48px + env(safe-area-inset-bottom, 0px));
 }
 @media (min-width: 900px) {
   .add-bar {
